@@ -31,6 +31,21 @@ locals {
     "arn:aws:lambda:${var.aws_region}:${data.aws_caller_identity.current.account_id}:function:${local.prefix}-${name}"
   ]
 
+  lambda_artifact_bucket_arn = "arn:aws:s3:::webbpulse-lambda-artifacts-${data.aws_caller_identity.current.account_id}-${var.aws_region}"
+
+  github_actions_lambda_artifact_statements = [
+    {
+      sid       = "LambdaArtifactObjects"
+      actions   = ["s3:GetObject", "s3:PutObject"]
+      resources = ["${local.lambda_artifact_bucket_arn}/lambda/*"]
+    },
+    {
+      sid       = "LambdaArtifactList"
+      actions   = ["s3:ListBucket"]
+      resources = [local.lambda_artifact_bucket_arn]
+    },
+  ]
+
   github_actions_codeartifact_statements = [
     {
       sid       = "CodeArtifactToken"
@@ -144,7 +159,7 @@ module "github_actions_role" {
     distribution_arns = [module.frontend.distribution_arn]
   }
 
-  policy_statements = concat(local.github_actions_codeartifact_statements, local.github_actions_ecr_public_statements, local.github_actions_gate_statements, local.github_actions_e2e_statements)
+  policy_statements = concat(local.github_actions_codeartifact_statements, local.github_actions_ecr_public_statements, local.github_actions_gate_statements, local.github_actions_e2e_statements, local.github_actions_lambda_artifact_statements)
 }
 
 module "github_actions_ci_role" {
