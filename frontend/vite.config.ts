@@ -2,6 +2,8 @@ import { defineConfig, loadEnv, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react-swc';
 import tailwindcss from '@tailwindcss/vite';
 
+import { themeBootAsset } from './src/theme/bootAsset.ts';
+
 /**
  * Emits the Terraform service discovery document: the module and provider
  * registries and the `tfe.v2` API a `cloud {}` block drives, all on the API
@@ -35,12 +37,42 @@ function terraformDiscovery(apiBaseUrl: string | undefined): Plugin {
   };
 }
 
+/**
+ * Serves the theme boot script as a same-origin file and loads it first in
+ * `<head>`, so the first frame is painted in the stored theme under a CSP
+ * whose `script-src` is `'self'` with no inline scripts allowed.
+ */
+function themeBoot(): Plugin {
+  const asset = themeBootAsset();
+  const path = `/${asset.fileName}`;
+  return {
+    name: 'theme-boot',
+    configureServer(server) {
+      server.middlewares.use(path, (_request, response) => {
+        response.setHeader('Content-Type', 'text/javascript');
+        response.end(asset.source);
+      });
+    },
+    generateBundle() {
+      this.emitFile({
+        type: 'asset',
+        fileName: asset.fileName,
+        source: asset.source,
+      });
+    },
+    transformIndexHtml() {
+      return [{ tag: 'script', attrs: { src: path }, injectTo: 'head' }];
+    },
+  };
+}
+
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, '.', 'VITE_');
   return {
     plugins: [
       react(),
       tailwindcss(),
+      themeBoot(),
       terraformDiscovery(env.VITE_API_BASE_URL),
     ],
     server: {

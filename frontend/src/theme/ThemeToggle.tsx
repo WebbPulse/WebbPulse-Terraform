@@ -1,6 +1,6 @@
 /** The control that switches between the dark default and the light theme. */
 
-import { useTheme } from './themeContext';
+import { useTheme } from './theme';
 
 /** Props for {@link ThemeToggle}. */
 export interface ThemeToggleProps {
@@ -11,19 +11,19 @@ export interface ThemeToggleProps {
 export function ThemeToggle({
   className = '',
 }: ThemeToggleProps): React.ReactElement {
-  const { theme, toggleTheme } = useTheme();
-  const target = theme === 'dark' ? 'light' : 'dark';
+  const { resolved, toggle } = useTheme();
+  const target = resolved === 'dark' ? 'light' : 'dark';
   return (
     <button
       type="button"
       data-testid="theme-toggle"
-      data-theme={theme}
+      data-theme={resolved}
       aria-label={`Switch to the ${target} theme`}
       title={`Switch to the ${target} theme`}
-      onClick={toggleTheme}
+      onClick={toggle}
       className={`inline-flex size-7 shrink-0 items-center justify-center rounded-md text-text-muted transition-colors hover:bg-raised hover:text-text-strong focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none ${className}`}
     >
-      {theme === 'dark' ? <SunIcon /> : <MoonIcon />}
+      {resolved === 'dark' ? <SunIcon /> : <MoonIcon />}
     </button>
   );
 }
