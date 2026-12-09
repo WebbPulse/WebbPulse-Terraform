@@ -191,11 +191,6 @@ resource "aws_iam_role_policy_attachment" "lambda_api_deploy" {
   policy_arn = aws_iam_policy.lambda_api_deploy[0].arn
 }
 
-output "lambda_deploy_targets" {
-  description = "Function name to the aliases the deploy job moves, as JSON, for the LAMBDA_DEPLOY_TARGETS environment variable. Empty until the -api and -worker functions exist, which keeps the zip deploy off until then"
-  value       = local.lambda_api_enabled ? jsonencode(module.lambda_api[0].deploy_targets) : ""
-}
-
 output "lambda_api_function_names" {
   description = "The -api function and each worker's name, empty until lambda_api_bootstrap_artifact_key is set"
   value       = local.lambda_api_enabled ? merge({ api = module.lambda_api[0].function_name }, { for key, worker in module.lambda_api[0].workers : key => worker.function_name }) : {}

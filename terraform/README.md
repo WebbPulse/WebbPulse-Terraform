@@ -170,7 +170,7 @@ Everything else takes its default or comes from `env/<environment>.tfvars`.
 | `runner_image_tag` | The runner image tag the task definitions point at. Unlike a Lambda image it is not ignored, so a revision follows it |
 | `route53_zone_id`, `route53_write_role_arn` | The parent zone and the role that writes into it, both required when `staging_profile` is `full` |
 | `staging_access_gate`, `staging_access_users` | Delivered to staging by the WebbPulse-Platform factory; merged with `access_gate` and `access_gate_users` from the tfvars |
-| `lambda_api_bootstrap_artifact_key` | `""` until the backend deploy has uploaded a zip, then the `s3-key` its zip job reported; it creates `-api` and `-worker` and is read only at create time. Then set `LAMBDA_DEPLOY_TARGETS` on the GitHub environment from the `lambda_deploy_targets` output so the deploy job updates them |
+| `lambda_api_bootstrap_artifact_key` | `""` until the backend deploy has uploaded a zip, then the `s3-key` its zip job reported; it creates `-api` and `-worker` and is read only at create time. The deploy job updates them from then on; until they exist it skips them |
 | `adopt_spans_log_group` | `false` until the first span is written, then `true`; see Transaction Search |
 | `e2e_run_role_workspace_ids` | Staging only, in `env/staging.tfvars`: durable workspace ids the e2e run role trusts besides the suite's `e2e-` named workspaces |
 | `example_workspace_id` | The `ws-` id of the example workspace. Non-empty creates the example run role for the first end to end run; empty, the default, creates nothing. See `examples/first-run/README.md` |
