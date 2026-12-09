@@ -10,6 +10,7 @@ from typing import Annotated, Any, Final, Literal, Optional
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator, model_validator
 
 from ....common.core.auth import RUN_API_TOKEN_SCOPES
+from ....common.runs.session_policy import is_organization_role_arn
 from ....common.runs.workspace_runs import RunStatus
 from ....common.workspaces.projects import DEFAULT_PROJECT_ID, PROJECT_ID_PATTERN
 
@@ -29,7 +30,10 @@ TRIGGER_PATTERN_MAX_LENGTH: Final = 255
 _BRANCH_FORBIDDEN: Final = re.compile(r"[\x00-\x20\x7f~^:?*\[\\]|\.\.|@\{|//")
 
 PLAN_ASSUME_ROLE_ARN_PATTERN: Final = re.compile(r"^arn:aws:iam::[0-9]{12}:role/[A-Za-z0-9+=,.@_/-]+$")
-"""An exact IAM role ARN, the same shape `external_run_role_arns` accepts in Terraform. No wildcards."""
+"""An exact IAM role ARN, the same shape `external_run_role_arns` accepts in Terraform. No wildcards.
+
+`plan_assume_role_arns` also accepts `session_policy.ORGANIZATION_ROLE_ARN_PATTERN`, the
+same shape with `*` for the account."""
 
 PLAN_ASSUME_ROLE_ARNS_MAX: Final = 25
 """How many reader roles one workspace may name. The session policy size check is the real limit."""
@@ -124,21 +128,39 @@ def validate_plan_role_arn(value: str) -> str:
 
 
 def validate_plan_assume_role_arns(values: list[str]) -> list[str]:
-    """Trimmed exact role ARNs, refusing wildcards, oversized entries and repeats.
+    """Trimmed reader role ARNs, refusing role name and path wildcards, oversized entries and repeats.
 
-    These are the only roles a plan session may assume, so a pattern would widen
-    what a plan can reach past what the person named, and a repeat usually means a
-    typo in the other entry.
+    These are the only roles a plan session may assume, so a pattern in the role
+    name or path would widen what a plan can reach past what the person named,
+    and a repeat usually means a typo in the other entry. The account alone may be
+    `*`, as in `arn:aws:iam::*:role/OrganizationAccountReadOnlyRole`: one reader
+    role name in every account of the organization. Naming it per account
+    overflows the plan's session policy past about a dozen accounts, and the
+    session policy bounds the wildcard to the control plane's organization with
+    `aws:ResourceOrgID`, so the entry reaches only roles of exactly that name in
+    accounts the organization already governs. A deployment with no organization
+    id configured refuses such an entry when the workspace is saved.
+
+    Args:
+        values: The ARNs as given.
+
+    Returns:
+        The trimmed ARNs, in order.
+
+    Raises:
+        ValueError: An entry is oversized, repeated, or anything but an exact role ARN or an
+            account wildcard with an exact role name.
     """
     cleaned: list[str] = []
     for value in values:
         arn = value.strip()
         if len(arn) > PLAN_ASSUME_ROLE_ARN_MAX_LENGTH:
             raise ValueError(f"a plan assume role ARN is longer than {PLAN_ASSUME_ROLE_ARN_MAX_LENGTH} characters")
-        if not PLAN_ASSUME_ROLE_ARN_PATTERN.match(arn):
+        if not PLAN_ASSUME_ROLE_ARN_PATTERN.match(arn) and not is_organization_role_arn(arn):
             raise ValueError(
                 "plan_assume_role_arns entries must be exact IAM role ARNs of the form "
-                "arn:aws:iam::<12 digit account id>:role/<name>, with no wildcards"
+                "arn:aws:iam::<12 digit account id>:role/<name>, or arn:aws:iam::*:role/<name> for one role "
+                "name across the organization; the role name and path take no wildcards"
             )
         if arn in cleaned:
             raise ValueError(f"plan_assume_role_arns repeats {arn}")

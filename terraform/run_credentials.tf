@@ -9,6 +9,17 @@ variable "run_credentials_duration_seconds" {
   }
 }
 
+variable "organization_id" {
+  description = "The AWS Organizations id an organization wide plan reader role, arn:aws:iam::*:role/<name> in a workspace's plan_assume_role_arns, is bounded to through aws:ResourceOrgID. Every account of the estate, both stages included, is in this one organization. Empty refuses such entries."
+  type        = string
+  default     = "o-dagzjjexew"
+
+  validation {
+    condition     = var.organization_id == "" || can(regex("^o-[a-z0-9]{10,32}$", var.organization_id))
+    error_message = "organization_id must be an AWS Organizations id of the form o-<10 to 32 lowercase letters or digits>, or empty."
+  }
+}
+
 variable "external_run_role_arns" {
   description = "Exact ARNs of run roles outside the <prefix>-workspace-* naming that the vending role may also assume, such as the WebbPulse-Platform factory's <Workspace>-Terraform roles. Each role still has to trust the vending role with the workspace id as its external id. Wildcards are refused so the grant never widens past the roles named here."
   type        = list(string)

@@ -124,6 +124,10 @@ never retried untagged (`aws_connect.TRUST_VERSION` "3").
   `PLAN_EXTRA_READ_ACTIONS`. Readers plus secrets must fit STS's 2,048-char
   inline policy limit (422 `PLAN_SESSION_POLICY_TOO_LARGE`).
 - `plan_assume_role_arns` grants `sts:AssumeRole` to exact reader ARNs in plan.
+  `arn:aws:iam::*:role/<exact name>` is also accepted (account wildcard only) and
+  renders in its own statement conditioned on `aws:ResourceOrgID` =
+  `ORGANIZATION_ID` (`var.organization_id`); unset, it is a 422
+  `ORGANIZATION_ID_UNSET`.
   Configs pick reader or writer with this, and `ephemeral = true` is required
   because a saved plan stores every other variable, so the apply would keep
   `plan` (needs Terraform 1.10 / OpenTofu 1.11):
