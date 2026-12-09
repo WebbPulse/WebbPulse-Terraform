@@ -12,10 +12,11 @@ from __future__ import annotations
 from functools import lru_cache
 from typing import Any
 
-from pydantic import model_validator
+from pydantic import field_validator, model_validator
 from webbpulse.config import BaseServiceSettings
 
 from ..db import tables
+from ..runs.session_policy import ORGANIZATION_ID_PATTERN
 
 VARIABLES_MASTER_KEY_ENTRY = "variables_master_key"
 """The app secret's key holding the base64 HKDF master key for sensitive variables."""
@@ -208,6 +209,13 @@ class Settings(BaseServiceSettings):
     block. Required outside the local stack: `terraform init` rejects an empty
     `kms_key_id` rather than falling back to the bucket's default encryption."""
 
+    ORGANIZATION_ID: str = ""
+    """The AWS Organizations id, `o-...`, an organization wide reader role is bounded to.
+
+    A workspace may name `arn:aws:iam::*:role/<name>` in `plan_assume_role_arns`, and
+    its plan session then may assume that role only where `aws:ResourceOrgID` equals
+    this. Unset, such an entry is refused with a 422 rather than rendered unbounded."""
+
     AWS_REGION_NAME: str = "us-west-2"
 
     DYNAMODB_ENDPOINT_URL: str = ""
@@ -217,6 +225,25 @@ class Settings(BaseServiceSettings):
     LOG_LEVEL: str = "INFO"
 
     _variables_master_key: str = ""
+
+    @field_validator("ORGANIZATION_ID")
+    @classmethod
+    def _validate_organization_id(cls, value: str) -> str:
+        """A trimmed organization id, or empty, refusing anything else so a typo cannot bound nothing.
+
+        Args:
+            value: The raw `ORGANIZATION_ID`.
+
+        Returns:
+            The trimmed id, `""` when unset.
+
+        Raises:
+            ValueError: The value is set but is not an organization id.
+        """
+        candidate = value.strip()
+        if candidate and not ORGANIZATION_ID_PATTERN.match(candidate):
+            raise ValueError("ORGANIZATION_ID must be an AWS Organizations id of the form o-<10 to 32 characters>")
+        return candidate
 
     @model_validator(mode="before")
     @classmethod

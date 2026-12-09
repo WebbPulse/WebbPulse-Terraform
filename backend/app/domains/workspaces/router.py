@@ -18,6 +18,7 @@ from webbpulse.integrations.github import GitHubError, GitHubRateLimited
 from webbpulse.messages import forbidden
 
 from ...common import audit
+from ...common.composition.settings import get_settings
 from ...common.core.auth import (
     ADMIN,
     CONFIGS_READ,
@@ -89,6 +90,10 @@ RUN_ROLE_FIELDS = ("run_role_arn", "pending_run_role_arn", "plan_role_arn", "pla
 
 PLAN_SESSION_POLICY_TOO_LARGE_CODE = "PLAN_SESSION_POLICY_TOO_LARGE"
 """The stable code a create or edit refuses with when reader roles and secrets overflow the plan session policy."""
+
+ORGANIZATION_ID_UNSET_CODE = "ORGANIZATION_ID_UNSET"
+"""The stable code a create or edit refuses with when it names an organization wide reader role on a
+deployment with no organization id to bound it."""
 
 RUN_API_TOKEN_FIELD = "run_api_token_scopes"
 """The PATCH field that grants a workspace's runs control plane API scopes, admin and step-up only."""
@@ -357,7 +362,9 @@ def update_workspace(
     every plan, a pull request plan included, may reach, so it takes `admin`, or a run
     token holding the factory grant, as well as the step-up. The reader roles and the
     plan secrets together must fit the plan's session policy, or the edit is a 422
-    `PLAN_SESSION_POLICY_TOO_LARGE`.
+    `PLAN_SESSION_POLICY_TOO_LARGE`. An organization wide reader role,
+    `arn:aws:iam::*:role/<name>`, on a deployment with no `ORGANIZATION_ID` is a 422
+    `ORGANIZATION_ID_UNSET`.
 
     Changing `run_api_token_scopes` hands every later run of this workspace a key on
     this API, so it takes `admin` as well as the step-up.
@@ -443,8 +450,34 @@ def _after(changes: dict[str, Any], existing: dict[str, Any], field: str) -> lis
 
 
 def _ensure_plan_policy_fits(plan_assume_role_arns: list[str], plan_secret_arns: list[str]) -> None:
-    """Refuse reader roles and plan secrets that would overflow a plan's session policy."""
-    if not session_policy.plan_policy_fits(plan_assume_role_arns, plan_secret_arns):
+    """Refuse reader roles and plan secrets that would overflow a plan's session policy.
+
+    An organization wide reader role is refused first when no organization id is configured,
+    since its statement could not be bounded to the organization.
+
+    Args:
+        plan_assume_role_arns: The reader roles the workspace will hold.
+        plan_secret_arns: The plan secrets the workspace will hold.
+
+    Raises:
+        HTTPException: A 422 `ORGANIZATION_ID_UNSET` or `PLAN_SESSION_POLICY_TOO_LARGE`.
+    """
+    try:
+        fits = session_policy.plan_policy_fits(
+            plan_assume_role_arns, plan_secret_arns, organization_id=get_settings().ORGANIZATION_ID
+        )
+    except session_policy.OrganizationIdRequired as error:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail={
+                "message": (
+                    "An organization wide reader role (arn:aws:iam::*:role/<name>) needs the control plane's "
+                    "ORGANIZATION_ID, which this deployment does not set. Name the role per account instead."
+                ),
+                "error_code": ORGANIZATION_ID_UNSET_CODE,
+            },
+        ) from error
+    if not fits:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail={
