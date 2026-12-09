@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
   aConfigVersion,
@@ -10,6 +10,7 @@ import {
 } from '../test-helpers/fixtures';
 import { mockFetch } from '../test-helpers/mockFetch';
 import { TerraformApi, describeError, uploadConfigTarball } from './client';
+import { GATE_REDIRECT_MARK_KEY } from './gateDenial';
 
 const BASE = 'https://api.staging.terraform.webbpulse.com/api/v1';
 
@@ -534,6 +535,168 @@ describe('TerraformApi failures', () => {
     expect(describeError(new Error(''))).toBe(
       'The request failed. Please try again.'
     );
+  });
+});
+
+const GATEWAY_DENIAL = { status: 403, body: { message: 'Forbidden' } };
+
+const REFRESHED = {
+  status: 200,
+  body: { access_token: 'fresh-token', expires_in: 3600 },
+};
+
+/** An API over a route table whose gate sign-in navigations are recorded. */
+function gatedApiOver(routes: Parameters<typeof mockFetch>[0]): {
+  api: TerraformApi;
+  transport: ReturnType<typeof mockFetch>;
+  navigations: string[];
+} {
+  const transport = mockFetch(routes);
+  const navigations: string[] = [];
+  return {
+    api: new TerraformApi({
+      baseUrl: BASE,
+      fetch: transport.fetch,
+      retries: 0,
+      navigate: (url) => {
+        navigations.push(url);
+      },
+    }),
+    transport,
+    navigations,
+  };
+}
+
+/** How many requests in a recording went to a method and path. */
+function countOf(
+  transport: ReturnType<typeof mockFetch>,
+  method: string,
+  path: string
+): number {
+  return transport.requests.filter(
+    (request) => request.method === method && request.path === path
+  ).length;
+}
+
+describe('TerraformApi authorizer denials', () => {
+  afterEach(() => {
+    window.sessionStorage.removeItem(GATE_REDIRECT_MARK_KEY);
+  });
+
+  it('refreshes once and replays once on a bare authorizer 403', async () => {
+    let attempts = 0;
+    const { api, transport, navigations } = gatedApiOver({
+      'POST /api/auth/refresh': REFRESHED,
+      'GET /api/v1/workspaces': () => {
+        attempts += 1;
+        return attempts === 1
+          ? GATEWAY_DENIAL
+          : { body: { items: [aWorkspace()] } };
+      },
+    });
+
+    const result = await api.listWorkspaces();
+
+    expect(result.items).toHaveLength(1);
+    expect(countOf(transport, 'POST', '/api/auth/refresh')).toBe(1);
+    expect(countOf(transport, 'GET', '/api/v1/workspaces')).toBe(2);
+    expect(transport.requests.at(-1)?.headers.get('authorization')).toBe(
+      'Bearer fresh-token'
+    );
+    expect(navigations).toEqual([]);
+  });
+
+  it('sends the page to the gate sign-in once when the replay is still denied', async () => {
+    const { api, transport, navigations } = gatedApiOver({
+      'POST /api/auth/refresh': REFRESHED,
+      'GET /api/v1/workspaces': GATEWAY_DENIAL,
+    });
+
+    const first = await api.listWorkspaces().catch((thrown: unknown) => thrown);
+    const second = await api
+      .listWorkspaces()
+      .catch((thrown: unknown) => thrown);
+
+    expect(first).toMatchObject({ status: 403 });
+    expect(second).toMatchObject({ status: 403 });
+    expect(countOf(transport, 'GET', '/api/v1/workspaces')).toBe(4);
+    expect(countOf(transport, 'POST', '/api/auth/refresh')).toBe(2);
+    expect(navigations).toEqual([
+      `/_auth/login?next=${encodeURIComponent(
+        `${window.location.pathname}${window.location.search}${window.location.hash}`
+      )}`,
+    ]);
+  });
+
+  it('does not navigate when the refresh finds no session', async () => {
+    const { api, transport, navigations } = gatedApiOver({
+      'POST /api/auth/refresh': {
+        status: 401,
+        body: {
+          success: false,
+          status: 401,
+          message: 'No session.',
+          request_id: 'r-3',
+        },
+      },
+      'GET /api/v1/workspaces': GATEWAY_DENIAL,
+    });
+
+    const error = await api.listWorkspaces().catch((thrown: unknown) => thrown);
+
+    expect(error).toMatchObject({ status: 403 });
+    expect(countOf(transport, 'GET', '/api/v1/workspaces')).toBe(1);
+    expect(navigations).toEqual([]);
+  });
+
+  it('passes an app 403 through without a refresh or a replay', async () => {
+    const { api, transport, navigations } = gatedApiOver({
+      'POST /api/auth/refresh': REFRESHED,
+      'GET /api/v1/workspaces': {
+        status: 403,
+        body: {
+          success: false,
+          status: 403,
+          message: 'Forbidden',
+          request_id: 'r-4',
+        },
+      },
+    });
+
+    const error = await api.listWorkspaces().catch((thrown: unknown) => thrown);
+
+    expect(describeError(error)).toBe('Forbidden');
+    expect(countOf(transport, 'POST', '/api/auth/refresh')).toBe(0);
+    expect(countOf(transport, 'GET', '/api/v1/workspaces')).toBe(1);
+    expect(navigations).toEqual([]);
+  });
+
+  it('keeps refreshing and replaying once on a 401', async () => {
+    let attempts = 0;
+    const { api, transport, navigations } = gatedApiOver({
+      'POST /api/auth/refresh': REFRESHED,
+      'GET /api/v1/workspaces': () => {
+        attempts += 1;
+        return attempts === 1
+          ? {
+              status: 401,
+              body: {
+                success: false,
+                status: 401,
+                message: 'Token expired.',
+                request_id: 'r-5',
+              },
+            }
+          : { body: { items: [] } };
+      },
+    });
+
+    const result = await api.listWorkspaces();
+
+    expect(result.items).toHaveLength(0);
+    expect(countOf(transport, 'POST', '/api/auth/refresh')).toBe(1);
+    expect(countOf(transport, 'GET', '/api/v1/workspaces')).toBe(2);
+    expect(navigations).toEqual([]);
   });
 });
 

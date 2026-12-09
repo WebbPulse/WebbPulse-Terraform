@@ -1,7 +1,6 @@
 /** The typed client for the control plane API, and the auth client beside it. */
 
 import {
-  createApiClient,
   type ApiClient,
   type AuthTokenProvider,
   type RequestOptions,
@@ -79,6 +78,7 @@ import type {
   WebhookConfig,
   WorkspaceUpdate,
 } from './types';
+import { browserGateSignIn, GateAwareApiClient } from './gateDenial';
 
 const config = loadAppConfig(import.meta.env, {
   defaultApiBaseUrl:
@@ -151,6 +151,11 @@ export interface TerraformApiOptions {
   retries?: number;
   /** Injected for tests. Defaults to `navigator.credentials`. */
   webAuthn?: WebAuthnAdapter;
+  /**
+   * Performs the full navigation to the access gate's sign-in when a refreshed
+   * replay is still denied. Injected for tests. Defaults to `location.assign`.
+   */
+  navigate?: (url: string) => void;
 }
 
 /**
@@ -182,10 +187,11 @@ export class TerraformApi {
         ...(options.retries === undefined ? {} : { retries: options.retries }),
       },
     });
-    this.client = createApiClient({
+    this.client = new GateAwareApiClient({
       baseUrl,
       credentials,
       auth: this.auth satisfies AuthTokenProvider,
+      onGateSessionEnded: browserGateSignIn(options.navigate),
       ...(options.fetch === undefined ? {} : { fetch: options.fetch }),
       ...(options.retries === undefined ? {} : { retries: options.retries }),
     });
