@@ -33,7 +33,7 @@ applies this root locally against the same state object (see Break-glass).
 | `s3.tf` | The state bucket and the artifacts bucket, each with its own KMS key. The artifacts bucket sends EventBridge notifications and `ingest/` expires after 3 days. Published modules under `registry/modules/` never expire |
 | `ecr.tf` | `webbpulse-terraform/{workspaces,runs,github,registry,runner}` |
 | `lambda_domains.tf` | The `workspaces`, `runs`, `github` and `registry` functions, their roles and inline policies |
-| `lambda_api.tf` | The zip `-api` function (Root A behind the Lambda Web Adapter) and the `-worker` function, on the shared `lambda-api` module, their roles and the app-owned managed policies they share, and the deploy role's publish grant. No routes or event sources point at them yet |
+| `lambda_api.tf` | The zip `-api` function (Root A behind the Lambda Web Adapter) and the `-worker` function, on the shared `lambda-api` module, their roles and the app-owned managed policies they share, the deploy role's publish grant, and one disabled event source mapping per worker alias that mirrors the domain functions' mapping for the same source. No routes point at them yet |
 | `apigateway.tf` | The HTTP API, the route keys and the JWT authorizer. The runner routes, the GitHub webhook route, the `/v1/modules/` and `/v1/providers/` registry protocol routes and `POST /v1/oauth/token` carry `authorization_type = "NONE"`, so neither the identity JWT nor the access gate applies; each verifies its own token in the function |
 | `identity.tf`, `app_secrets.tf` | The identity platform module and the single JSON `app` secret |
 | `vpc.tf`, `ecs.tf`, `runner_logs.tf` | The public-only VPC, the Fargate cluster and the two phase task definitions, the runner log group |
@@ -171,6 +171,7 @@ Everything else takes its default or comes from `env/<environment>.tfvars`.
 | `route53_zone_id`, `route53_write_role_arn` | The parent zone and the role that writes into it, both required when `staging_profile` is `full` |
 | `staging_access_gate`, `staging_access_users` | Delivered to staging by the WebbPulse-Platform factory; merged with `access_gate` and `access_gate_users` from the tfvars |
 | `lambda_api_enabled` | `false` until the backend deploy's zip job has run in the environment and seeded `lambda/webbpulse-terraform-api/bootstrap.zip`, then `true`; it creates `-api` and `-worker` from that object, which is read only at create time. The deploy job updates them from then on; until they exist it skips them |
+| `lambda_api_consumers_enabled` | `false` until the cutover. `true` enables the worker's event source mappings, disables the domain functions' mappings for the same queues and runs stream in the same apply, and moves the identity users stream and its read grant to the `-api` function's `live` alias. Needs `lambda_api_enabled` and a deployed worker |
 | `adopt_spans_log_group` | `false` until the first span is written, then `true`; see Transaction Search |
 | `e2e_run_role_workspace_ids` | Staging only, in `env/staging.tfvars`: durable workspace ids the e2e run role trusts besides the suite's `e2e-` named workspaces |
 | `example_workspace_id` | The `ws-` id of the example workspace. Non-empty creates the example run role for the first end to end run; empty, the default, creates nothing. See `examples/first-run/README.md` |

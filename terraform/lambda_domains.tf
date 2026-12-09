@@ -22,36 +22,43 @@ locals {
           queue_arn                       = module.run_confirmations.queue_arn
           batch_size                      = 1
           maximum_batching_window_seconds = 0
+          enabled                         = local.lambda_domain_consumers_enabled
         }
         run_task_failures = {
           queue_arn                       = module.run_task_failures.queue_arn
           batch_size                      = 1
           maximum_batching_window_seconds = 0
+          enabled                         = local.lambda_domain_consumers_enabled
         }
         vcs_ingest = {
           queue_arn                       = module.vcs_ingest.queue_arn
           batch_size                      = 1
           maximum_batching_window_seconds = 0
+          enabled                         = local.lambda_domain_consumers_enabled
         }
         github_webhooks = {
           queue_arn                       = module.github_webhooks.queue_arn
           batch_size                      = 1
           maximum_batching_window_seconds = 0
+          enabled                         = local.lambda_domain_consumers_enabled
         }
         workspace_cleanup = {
           queue_arn                       = module.workspace_cleanup.queue_arn
           batch_size                      = 1
           maximum_batching_window_seconds = 0
+          enabled                         = local.lambda_domain_consumers_enabled
         }
         aws_connect = {
           queue_arn                       = module.aws_connect.queue_arn
           batch_size                      = 1
           maximum_batching_window_seconds = 0
+          enabled                         = local.lambda_domain_consumers_enabled
         }
         run_notifications = {
           queue_arn                       = module.run_notifications.queue_arn
           batch_size                      = 1
           maximum_batching_window_seconds = 0
+          enabled                         = local.lambda_domain_consumers_enabled
         }
       }
       stream_sources = {
@@ -60,6 +67,7 @@ locals {
           batch_size                         = 10
           maximum_batching_window_in_seconds = 1
           maximum_retry_attempts             = 2
+          enabled                            = local.lambda_domain_consumers_enabled
           filter_patterns = [
             jsonencode({
               eventName = ["INSERT", "MODIFY"]
@@ -113,6 +121,7 @@ locals {
           queue_arn                       = module.registry_ingest.queue_arn
           batch_size                      = 1
           maximum_batching_window_seconds = 0
+          enabled                         = local.lambda_domain_consumers_enabled
         }
       }
       stream_sources = {}
@@ -192,7 +201,7 @@ module "lambda_domain" {
   for_each = local.lambda_domains
 
   source  = "terraform.webbpulse.com/WebbPulse/platform-modules/aws//modules/lambda-function"
-  version = "~> 2.39"
+  version = "~> 2.49"
 
   function_name = "${local.prefix}-${each.key}"
   role_name     = "${local.prefix}-${each.key}-lambda"

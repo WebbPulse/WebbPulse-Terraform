@@ -8,17 +8,58 @@ locals {
   lambda_api_role_arn    = "arn:aws:iam::${data.aws_caller_identity.current.account_id}:role/${local.prefix}-api"
   lambda_worker_role_arn = "arn:aws:iam::${data.aws_caller_identity.current.account_id}:role/${local.prefix}-worker"
 
-  lambda_api_worker_aliases = [
-    "run-confirmations",
-    "run-task-failures",
-    "vcs-ingest",
-    "github-webhooks",
-    "workspace-cleanup",
-    "aws-connect",
-    "run-notifications",
-    "vcs-run-reports",
-    "registry-ingest",
-  ]
+  lambda_api_consumers_enabled = local.lambda_api_enabled && var.lambda_api_consumers_enabled
+
+  lambda_domain_consumers_enabled = !local.lambda_api_consumers_enabled
+
+  lambda_worker_timeout = local.registry_timeout
+
+  lambda_api_worker_aliases = sort(keys(local.lambda_worker_event_sources))
+
+  lambda_worker_queue_settings = {
+    run-confirmations = { maximum_concurrency = 10, queue_visibility_timeout_seconds = local.lambda_domain_timeout * 6, minimum_visibility_multiplier = 1 }
+    run-task-failures = { maximum_concurrency = 5, queue_visibility_timeout_seconds = local.lambda_domain_timeout * 6, minimum_visibility_multiplier = 1 }
+    vcs-ingest        = { maximum_concurrency = 5, queue_visibility_timeout_seconds = local.lambda_domain_timeout * 6, minimum_visibility_multiplier = 1 }
+    github-webhooks   = { maximum_concurrency = 10, queue_visibility_timeout_seconds = local.lambda_domain_timeout * 6, minimum_visibility_multiplier = 1 }
+    workspace-cleanup = { maximum_concurrency = 2, queue_visibility_timeout_seconds = local.lambda_domain_timeout * 6, minimum_visibility_multiplier = 1 }
+    aws-connect       = { maximum_concurrency = 2, queue_visibility_timeout_seconds = local.lambda_domain_timeout * 6, minimum_visibility_multiplier = 1 }
+    run-notifications = { maximum_concurrency = 5, queue_visibility_timeout_seconds = local.lambda_domain_timeout * 6, minimum_visibility_multiplier = 1 }
+    registry-ingest   = { maximum_concurrency = 2, queue_visibility_timeout_seconds = local.registry_timeout * 6, minimum_visibility_multiplier = 6 }
+  }
+
+  lambda_domain_queue_sources = merge(
+    local.lambda_domains_declared["runs"].sqs_event_sources,
+    local.lambda_domains_declared["registry"].sqs_event_sources,
+  )
+
+  lambda_worker_event_sources = merge(
+    {
+      for key, source in local.lambda_domain_queue_sources : replace(key, "_", "-") => {
+        source_arn                         = source.queue_arn
+        enabled                            = local.lambda_api_consumers_enabled
+        batch_size                         = source.batch_size
+        maximum_batching_window_in_seconds = source.maximum_batching_window_seconds
+        maximum_concurrency                = local.lambda_worker_queue_settings[replace(key, "_", "-")].maximum_concurrency
+        queue_visibility_timeout_seconds   = local.lambda_worker_queue_settings[replace(key, "_", "-")].queue_visibility_timeout_seconds
+        minimum_visibility_multiplier      = local.lambda_worker_queue_settings[replace(key, "_", "-")].minimum_visibility_multiplier
+        maximum_retry_attempts             = null
+        filter_patterns                    = []
+      }
+    },
+    {
+      for key, source in local.lambda_domains_declared["runs"].stream_sources : replace(key, "_", "-") => {
+        source_arn                         = source.stream_arn
+        enabled                            = local.lambda_api_consumers_enabled
+        batch_size                         = source.batch_size
+        maximum_batching_window_in_seconds = source.maximum_batching_window_in_seconds
+        maximum_concurrency                = null
+        queue_visibility_timeout_seconds   = null
+        minimum_visibility_multiplier      = 6
+        maximum_retry_attempts             = source.maximum_retry_attempts
+        filter_patterns                    = source.filter_patterns
+      }
+    },
+  )
 
   lambda_api_write_tables = sort(distinct(flatten([
     for domain in values(local.lambda_domains_declared) : concat(domain.tables, domain.read_tables)
@@ -42,17 +83,6 @@ locals {
     if !startswith(sid, "ArtifactsBucket") && !startswith(sid, "StateBucket")
   ]
 
-  lambda_api_consume_queue_arns = [
-    module.run_confirmations.queue_arn,
-    module.run_task_failures.queue_arn,
-    module.vcs_ingest.queue_arn,
-    module.github_webhooks.queue_arn,
-    module.workspace_cleanup.queue_arn,
-    module.aws_connect.queue_arn,
-    module.run_notifications.queue_arn,
-    module.registry_ingest.queue_arn,
-  ]
-
   lambda_api_policies = {
     tables = jsonencode({
       Version = "2012-10-17"
@@ -70,42 +100,14 @@ locals {
       Statement = concat(local.bucket_statements["State"], local.bucket_statements["Artifacts"])
     })
     domains = jsonencode({
-      Version = "2012-10-17"
-      Statement = concat(local.lambda_api_domain_statements, local.access_gate_enabled ? [
-        {
-          Sid      = "DecryptTheGateHeaderParameter"
-          Effect   = "Allow"
-          Action   = ["kms:Decrypt"]
-          Resource = [data.aws_kms_alias.ssm.target_key_arn]
-          Condition = {
-            StringEquals = { "kms:ViaService" = ["ssm.${var.aws_region}.amazonaws.com"] }
-          }
-        },
-      ] : [])
+      Version   = "2012-10-17"
+      Statement = local.lambda_api_domain_statements
     })
-    identity-tables  = module.identity.table_policy_json
-    identity-signing = module.identity.signing_policy_json
   }
 
-  lambda_worker_policies = {
-    consume = jsonencode({
-      Version = "2012-10-17"
-      Statement = [
-        {
-          Sid      = "ConsumeAppQueues"
-          Effect   = "Allow"
-          Action   = ["sqs:ReceiveMessage", "sqs:DeleteMessage", "sqs:GetQueueAttributes"]
-          Resource = local.lambda_api_consume_queue_arns
-        },
-        {
-          Sid      = "ReadTheRunsStream"
-          Effect   = "Allow"
-          Action   = ["dynamodb:DescribeStream", "dynamodb:GetRecords", "dynamodb:GetShardIterator", "dynamodb:ListStreams"]
-          Resource = [module.dynamodb.stream_arns["runs"]]
-        },
-      ]
-    })
-  }
+  lambda_api_kms_key_arns = local.access_gate_enabled ? [data.aws_kms_alias.ssm.target_key_arn] : []
+
+  lambda_api_kms_via_services = local.access_gate_enabled ? ["ssm"] : null
 }
 
 resource "aws_iam_policy" "lambda_api" {
@@ -116,19 +118,11 @@ resource "aws_iam_policy" "lambda_api" {
   policy      = each.value
 }
 
-resource "aws_iam_policy" "lambda_worker" {
-  for_each = local.lambda_api_enabled ? local.lambda_worker_policies : {}
-
-  name        = "${local.prefix}-worker-${each.key}"
-  description = "App-owned ${each.key} grants of the ${local.prefix} -worker function"
-  policy      = each.value
-}
-
 module "lambda_api" {
   count = local.lambda_api_enabled ? 1 : 0
 
   source  = "terraform.webbpulse.com/WebbPulse/platform-modules/aws//modules/lambda-api"
-  version = "~> 2.46"
+  version = "~> 2.49"
 
   name = local.prefix
 
@@ -148,25 +142,27 @@ module "lambda_api" {
 
   workers = {
     worker = {
-      handler               = "app.worker.handler.handler"
-      timeout               = local.registry_timeout
-      description           = "The ${local.prefix} queue and stream consumer, dispatching by the alias it was invoked through"
-      environment_variables = { SERVICE_NAME = "${local.project}-worker" }
-      extra_aliases         = local.lambda_api_worker_aliases
+      handler                 = "app.worker.handler.handler"
+      timeout                 = local.lambda_worker_timeout
+      description             = "The ${local.prefix} queue and stream consumer, dispatching by the alias it was invoked through"
+      inherit_api_environment = true
+      environment_variables   = { SERVICE_NAME = "${local.project}-worker" }
+      extra_aliases           = local.lambda_api_worker_aliases
     }
   }
 
   api_role = {
     additional_policy_arns = { for key, policy in aws_iam_policy.lambda_api : key => policy.arn }
     secret_arns            = [module.app_secrets.arns["app"]]
+    kms_key_arns           = local.lambda_api_kms_key_arns
+    kms_via_services       = local.lambda_api_kms_via_services
   }
 
   worker_role = {
-    additional_policy_arns = merge(
-      { for key, policy in aws_iam_policy.lambda_api : key => policy.arn },
-      { for key, policy in aws_iam_policy.lambda_worker : key => policy.arn },
-    )
-    secret_arns = [module.app_secrets.arns["app"]]
+    additional_policy_arns = { for key, policy in aws_iam_policy.lambda_api : key => policy.arn }
+    secret_arns            = [module.app_secrets.arns["app"]]
+    kms_key_arns           = local.lambda_api_kms_key_arns
+    kms_via_services       = local.lambda_api_kms_via_services
   }
 
   tracing_mode          = "Active"
@@ -176,6 +172,21 @@ module "lambda_api" {
   system_log_level      = "INFO"
 
   warm_ping = false
+}
+
+module "lambda_worker_event_source" {
+  for_each = local.lambda_api_enabled ? local.lambda_worker_event_sources : {}
+
+  source  = "terraform.webbpulse.com/WebbPulse/platform-modules/aws//modules/lambda-event-source"
+  version = "~> 2.49"
+
+  function_name            = module.lambda_api[0].workers["worker"].extra_alias_arns[each.key]
+  role_name                = module.lambda_api[0].worker_role_name
+  function_timeout_seconds = local.lambda_worker_timeout
+
+  event_sources = {
+    (each.key) = each.value
+  }
 }
 
 resource "aws_iam_policy" "lambda_api_deploy" {
@@ -201,4 +212,9 @@ output "lambda_api_function_names" {
 output "lambda_worker_alias_arns" {
   description = "Worker alias name to its ARN, live plus one alias per event source, the targets the event source mappings will invoke"
   value       = local.lambda_api_enabled ? merge({ live = module.lambda_api[0].workers["worker"].alias_arn }, module.lambda_api[0].workers["worker"].extra_alias_arns) : {}
+}
+
+output "lambda_worker_event_source_mappings" {
+  description = "Worker alias name to its event source mapping's UUID, empty until lambda_api_enabled is true. Every mapping stays disabled until lambda_api_consumers_enabled is true."
+  value       = { for alias, mapping in module.lambda_worker_event_source : alias => mapping.event_source_mapping_uuids[alias] }
 }
