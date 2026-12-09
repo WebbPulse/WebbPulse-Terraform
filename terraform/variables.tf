@@ -242,3 +242,14 @@ variable "oidc_signing_key_generations" {
     error_message = "Each oidc_signing_key_generations label must be 1 to 16 lowercase letters, digits or hyphens."
   }
 }
+
+variable "lambda_api_bootstrap_artifact_key" {
+  description = "Key of the zip in the account's Lambda artifact bucket that the -api and -worker functions are created from, the s3-key the backend deploy's zip job reports. The empty string creates neither function. Code changes are ignored after create because the deploy job owns the code."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = var.lambda_api_bootstrap_artifact_key == "" || can(regex("^lambda/webbpulse-terraform-api/[0-9a-f]{64}\\.zip$", var.lambda_api_bootstrap_artifact_key))
+    error_message = "lambda_api_bootstrap_artifact_key must be lambda/webbpulse-terraform-api/<64 hex content hash>.zip, the key the zip job uploads, or the empty string before the first zip exists."
+  }
+}

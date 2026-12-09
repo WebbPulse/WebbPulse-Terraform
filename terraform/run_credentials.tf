@@ -50,7 +50,7 @@ data "aws_iam_policy_document" "run_credentials_trust" {
     condition {
       test     = "ArnEquals"
       variable = "aws:PrincipalArn"
-      values   = [local.runs_lambda_role_arn]
+      values   = [local.runs_lambda_role_arn, local.lambda_api_role_arn, local.lambda_worker_role_arn]
     }
   }
 }
