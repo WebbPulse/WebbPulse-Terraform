@@ -1,29 +1,19 @@
 /**
- * Reads the access gate's authorizer denial as the lost session it usually is.
+ * Sends the page to the access gate's sign-in when its authorizer still denies
+ * a request after a refresh.
  *
  * Staging and production sit behind the access gate's HTTP API REQUEST
- * authorizer with simple responses, which can only deny with a 403 whose body
- * is exactly `{"message":"Forbidden"}`. It denies for a missing, invalid or
- * expired bearer token, which means what a 401 means, but the shared
- * `@webbpulse/api-client` refreshes and replays on a 401 alone. It also denies
- * the same way when the gate's own cookies have expired, which no refresh can
- * fix, so a denial is refreshed and replayed exactly once, and a replay that is
- * still denied hands the page to the gate's sign-in.
- *
- * The backend's own 403s always carry the WebbPulse error envelope, so they
- * never match and pass through untouched.
- *
- * This is a local stopgap until the shared fix in PLAT-163 ships, at which
- * point this module is deleted in favour of it.
+ * authorizer, which can only deny with a bare `403 {"message":"Forbidden"}`.
+ * The shared client's `treatGatewayDenialAsUnauthorized` reads that denial as
+ * a 401 and refreshes and replays once. A replay that is still denied means
+ * the gate's own cookies expired, which no refresh can fix, so the page goes
+ * to the gate's sign-in instead.
  */
 
 import {
-  ApiClient,
-  ApiError,
-  type ApiClientOptions,
-  type ApiResponse,
+  isGatewayDenial,
+  type ApiError,
   type AuthTokenProvider,
-  type RequestOptions,
 } from '@webbpulse/api-client';
 
 /** Where the access gate serves its sign-in, on the site's own origin. */
@@ -34,45 +24,6 @@ export const GATE_REDIRECT_MARK_KEY = 'webbpulse-terraform:gate-redirect-at';
 
 /** How long after one trip to the gate sign-in another is refused. */
 export const GATE_REDIRECT_COOLDOWN_MS = 60_000;
-
-/** The message the gateway's authorizer denial carries and nothing else. */
-const GATEWAY_DENIAL_MESSAGE = 'Forbidden';
-
-/** Reads a body that may still be JSON text into a value. */
-function parsedBody(body: unknown): unknown {
-  if (typeof body !== 'string') {
-    return body;
-  }
-  try {
-    const parsed: unknown = JSON.parse(body);
-    return parsed;
-  } catch {
-    return undefined;
-  }
-}
-
-/**
- * Whether a thrown error is the gateway authorizer's bare 403 denial.
- *
- * @param error - Anything a request rejected with.
- * @returns True only for a 403 whose body is exactly `{"message":"Forbidden"}`.
- */
-export function isAuthorizerDenial(error: unknown): error is ApiError {
-  if (!(error instanceof ApiError) || error.status !== 403) {
-    return false;
-  }
-  const body = parsedBody(error.body);
-  if (body === null || typeof body !== 'object' || Array.isArray(body)) {
-    return false;
-  }
-  const entries = Object.entries(body);
-  const only = entries.length === 1 ? entries[0] : undefined;
-  return (
-    only !== undefined &&
-    only[0] === 'message' &&
-    only[1] === GATEWAY_DENIAL_MESSAGE
-  );
-}
 
 /**
  * The gate sign-in URL that returns the user to where they are.
@@ -142,75 +93,26 @@ export function browserGateSignIn(
   });
 }
 
-/** Options for {@link GateAwareApiClient}. */
-export interface GateAwareApiClientOptions extends ApiClientOptions {
-  /** The token source refreshed when the gateway denies a request. */
-  auth: AuthTokenProvider;
-  /** Called when a refreshed replay is still denied: the gate session ended. */
-  onGateSessionEnded: () => void;
-}
-
 /**
- * The shared API client, also refreshing and replaying once on an authorizer
- * denial.
+ * Builds the shared client's `onUnauthorized` handler, which hears each
+ * request's final unauthorized outcome once, after the refresh and replay.
+ *
+ * A gateway denial that survived the replay while a token is still held means
+ * the gate's own cookies expired, so it sends the page to the gate sign-in. A
+ * refresh that found no session has already cleared the token, and a plain 401
+ * is the session ending; both are left to the session guards.
+ *
+ * @param tokens - The token source the shared client refreshes through.
+ * @param signIn - Sends the page to the gate sign-in.
+ * @returns The handler to pass as `onUnauthorized`.
  */
-export class GateAwareApiClient extends ApiClient {
-  private readonly tokens: AuthTokenProvider;
-
-  private readonly onGateSessionEnded: () => void;
-
-  /**
-   * @param options - The shared client's options, plus the gate handler.
-   */
-  constructor(options: GateAwareApiClientOptions) {
-    super(options);
-    this.tokens = options.auth;
-    this.onGateSessionEnded = options.onGateSessionEnded;
-  }
-
-  /**
-   * Sends a request through the shared client, then on an authorizer denial
-   * refreshes once and replays once. A replay that is denied again calls
-   * `onGateSessionEnded` and rejects with that denial.
-   *
-   * @param method - The HTTP method.
-   * @param path - The path, resolved against the base URL.
-   * @param options - The per request options.
-   * @returns The response of the original request or of its one replay.
-   * @throws {ApiError} The denial when the refresh finds no session or the
-   *   replay is denied again, and any other failure unchanged.
-   */
-  override async request<T = unknown>(
-    method: string,
-    path: string,
-    options: RequestOptions = {}
-  ): Promise<ApiResponse<T>> {
-    try {
-      return await super.request<T>(method, path, options);
-    } catch (error) {
-      if (
-        !isAuthorizerDenial(error) ||
-        options.skipAuthRetry === true ||
-        options.skipUnauthorizedHandling === true ||
-        options.signal?.aborted === true
-      ) {
-        throw error;
-      }
-      const token = await this.tokens.refresh();
-      if (token === null) {
-        throw error;
-      }
-      try {
-        return await super.request<T>(method, path, {
-          ...options,
-          skipAuthRetry: true,
-        });
-      } catch (replayError) {
-        if (isAuthorizerDenial(replayError)) {
-          this.onGateSessionEnded();
-        }
-        throw replayError;
-      }
+export function gateSignInOnDenial(
+  tokens: Pick<AuthTokenProvider, 'getAccessToken'>,
+  signIn: () => void
+): (error: ApiError) => void {
+  return (error) => {
+    if (isGatewayDenial(error) && tokens.getAccessToken() !== null) {
+      signIn();
     }
-  }
+  };
 }
