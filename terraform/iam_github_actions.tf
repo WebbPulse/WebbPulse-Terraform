@@ -31,6 +31,26 @@ locals {
     "arn:aws:lambda:${var.aws_region}:${data.aws_caller_identity.current.account_id}:function:${local.prefix}-${name}"
   ]
 
+  lambda_api_function_arns = [
+    for name in ["api", "worker"] :
+    "arn:aws:lambda:${var.aws_region}:${data.aws_caller_identity.current.account_id}:function:${local.prefix}-${name}"
+  ]
+
+  github_actions_lambda_api_statements = [
+    {
+      sid = "LambdaApiZipDeploy"
+      actions = [
+        "lambda:GetFunction",
+        "lambda:GetFunctionConfiguration",
+        "lambda:UpdateFunctionCode",
+        "lambda:PublishVersion",
+        "lambda:GetAlias",
+        "lambda:UpdateAlias",
+      ]
+      resources = concat(local.lambda_api_function_arns, [for arn in local.lambda_api_function_arns : "${arn}:*"])
+    },
+  ]
+
   lambda_artifact_bucket_arn = "arn:aws:s3:::webbpulse-lambda-artifacts-${data.aws_caller_identity.current.account_id}-${var.aws_region}"
 
   github_actions_lambda_artifact_statements = [
@@ -159,7 +179,7 @@ module "github_actions_role" {
     distribution_arns = [module.frontend.distribution_arn]
   }
 
-  policy_statements = concat(local.github_actions_codeartifact_statements, local.github_actions_ecr_public_statements, local.github_actions_gate_statements, local.github_actions_e2e_statements, local.github_actions_lambda_artifact_statements)
+  policy_statements = concat(local.github_actions_codeartifact_statements, local.github_actions_ecr_public_statements, local.github_actions_gate_statements, local.github_actions_e2e_statements, local.github_actions_lambda_artifact_statements, local.github_actions_lambda_api_statements)
 }
 
 module "github_actions_ci_role" {
