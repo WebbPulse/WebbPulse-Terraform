@@ -721,18 +721,92 @@ def test_earlier_commits_are_collapsed_newest_first_and_capped(settings):
     assert "2 older commits are not shown." in body
 
 
-def test_with_current_keeps_a_newer_sibling_and_adds_a_missing_run():
-    """The reported run replaces older rows of its workspace, never a newer one."""
-    older = {"run_id": "run-1", "workspace_id": "ws-1", "status": "planning", "workspace_name": "network"}
-    newer = {"run_id": "run-3", "workspace_id": "ws-1", "status": "pending", "workspace_name": "network"}
-    other = {"run_id": "run-0", "workspace_id": "ws-2", "status": "applied", "workspace_name": "compute"}
-    current = {"run_id": "run-2", "workspace_id": "ws-1", "status": "applied"}
-    assert reporting.with_current([older, other], current, "network") == [
-        other,
-        current | {"workspace_name": "network"},
-    ]
-    assert reporting.with_current([newer], current, "network") == [newer]
-    assert reporting.with_current([], current, "network") == [current | {"workspace_name": "network"}]
+REPLAN_MERGE_SHA = "9" * 40
+
+
+def store_replan(settings: Any, run_id: str, workspace_id: str, status: str, **fields: Any) -> dict[str, Any]:
+    """A pull request run planning `HEAD_SHA` again, against a newer merge commit, `REPLAN_MERGE_SHA`."""
+    run = store_run(settings, run_id, workspace_id, status, source="vcs_pr", **fields)
+    vcs = dict(run["vcs"]) | {"sha": REPLAN_MERGE_SHA}
+    set_status(settings, run_id, status, vcs=vcs)
+    return run | {"vcs": vcs}
+
+
+def aggregate_on(github: FakeGitHub, sha: str) -> dict[str, Any]:
+    """The newest aggregate check run on `sha`."""
+    return [run for run in github.named(CHECK) if run["head_sha"] == sha][-1]
+
+
+def test_a_second_push_keeps_the_new_head_in_progress_until_its_plan_finishes(pr_ready, settings):
+    """The first commit's plan finishing or being marked superseded never concludes the second commit's checks."""
+    push_second(pr_ready)
+    first = store_run(settings, "run-1", "ws-1", "planning", source="vcs_pr")
+    second = store_second(settings, "run-3", "ws-1", "planning")
+    reports.handle_record(stream_record(second, event="INSERT"), settings=settings)
+    assert aggregate_on(pr_ready, OTHER_SHA)["status"] == "in_progress"
+
+    changes = {"add": 0, "change": 4, "destroy": 0}
+    by = {"run_id": "run-3", "sha": OTHER_SHA}
+    set_status(settings, "run-1", "planned_and_finished", changes=changes, superseded_by=by)
+    finished = first | {"status": "planned_and_finished", "changes": changes, "superseded_by": by}
+    reports.handle_record(stream_record(finished, first), settings=settings)
+
+    assert aggregate_on(pr_ready, HEAD_SHA)["conclusion"] == "success"
+    assert aggregate_on(pr_ready, OTHER_SHA)["status"] == "in_progress"
+    newer = [run for run in pr_ready.named(f"{CHECK}/network") if run["head_sha"] == OTHER_SHA]
+    assert [run["status"] for run in newer] == ["in_progress"]
+
+    set_status(settings, "run-3", "planned_and_finished", changes=changes)
+    done = second | {"status": "planned_and_finished", "changes": changes}
+    reports.handle_record(stream_record(done, second), settings=settings)
+    overall = aggregate_on(pr_ready, OTHER_SHA)
+    assert (overall["status"], overall["conclusion"]) == ("completed", "success")
+    current = pr_ready.comments[7][0]["body"].split("<details>")[0]
+    assert "Planned and finished" in current
+    assert "0 to add, 4 to change, 0 to destroy" in current
+
+
+def test_an_older_plan_of_the_same_head_never_concludes_its_aggregate(pr_ready, settings):
+    """A head planned again against a newer merge commit stays in progress while that newer plan runs."""
+    pr_ready.parents[REPLAN_MERGE_SHA] = [BASE_SHA, HEAD_SHA]
+    first = store_run(settings, "run-1", "ws-1", "planning", source="vcs_pr")
+    store_replan(settings, "run-3", "ws-1", "planning")
+    assert reporting.report_run("run-3", settings=settings) is True
+    assert aggregate_on(pr_ready, HEAD_SHA)["status"] == "in_progress"
+
+    set_status(settings, "run-1", "planned_and_finished", changes={"add": 0, "change": 0, "destroy": 0})
+    finished = first | {"status": "planned_and_finished", "changes": {"add": 0, "change": 0, "destroy": 0}}
+    assert reporting.report_run("run-1", image=finished, settings=settings) is True
+
+    overall = aggregate_on(pr_ready, HEAD_SHA)
+    assert (overall["status"], overall["conclusion"]) == ("in_progress", None)
+    assert "[Planning]" in overall["output"]["summary"] and "/runs/run-3)" in overall["output"]["summary"]
+
+
+def test_a_run_superseded_on_its_own_head_leaves_the_aggregate_to_its_successor(pr_ready, settings):
+    """Its report can land before the index shows the newer run, so it writes no aggregate at all."""
+    pr_ready.parents[REPLAN_MERGE_SHA] = [BASE_SHA, HEAD_SHA]
+    successor = store_replan(settings, "run-3", "ws-1", "pending")
+    repositories.runs(settings).delete({"run_id": "run-3"})
+    assert reporting.report_run("run-3", image=successor, settings=settings) is True
+    assert aggregate_on(pr_ready, HEAD_SHA)["status"] == "in_progress"
+
+    store_run(
+        settings,
+        "run-1",
+        "ws-1",
+        "planned_and_finished",
+        source="vcs_pr",
+        changes={"add": 0, "change": 0, "destroy": 0},
+        superseded_by={"run_id": "run-3", "sha": HEAD_SHA},
+    )
+    aggregate = aggregate_on(pr_ready, HEAD_SHA)
+    before = len(pr_ready.writes())
+    assert reporting.report_run("run-1", settings=settings) is True
+
+    assert aggregate_on(pr_ready, HEAD_SHA) is aggregate
+    assert aggregate["status"] == "in_progress"
+    assert all(not path.endswith(f"/check-runs/{aggregate['id']}") for _, path in pr_ready.writes()[before:])
 
 
 def test_the_head_commit_message_is_recorded_once(pr_ready, settings):
