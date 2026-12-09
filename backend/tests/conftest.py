@@ -83,6 +83,7 @@ import pytest  # noqa: E402
 import webbpulse.storage  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 from moto import mock_aws  # noqa: E402
+from moto.secretsmanager.models import FakeSecret, SecretsManagerBackend  # noqa: E402
 from webbpulse.identity.api_keys import API_KEY_TABLE, mint  # noqa: E402
 
 from app.common.composition import settings as settings_module  # noqa: E402
@@ -121,6 +122,33 @@ def create_buckets() -> None:
 def _primary_keys_only(primary_keys_only: list[CheckedKey]) -> list[CheckedKey]:
     """Hold every DynamoDB key in the suite to its table's primary key, as DynamoDB does."""
     return primary_keys_only
+
+
+@pytest.fixture(autouse=True)
+def _current_secret_follows_its_label(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Serve the version labelled AWSCURRENT to a secret read that names no version, as AWS does.
+
+    moto moves the AWSCURRENT label on UpdateSecretVersionStage but keeps serving the version it
+    last made current itself, so a compare-and-swap write such as `SecretStore.set_many` reads
+    back as if it never happened.
+    """
+    move_label = SecretsManagerBackend.update_secret_version_stage
+
+    def update_secret_version_stage(
+        backend: SecretsManagerBackend,
+        secret_id: str,
+        version_stage: str,
+        remove_from_version_id: str,
+        move_to_version_id: str,
+    ) -> tuple[str, str]:
+        """Move the label, then point unqualified reads at the version that now holds AWSCURRENT."""
+        moved = move_label(backend, secret_id, version_stage, remove_from_version_id, move_to_version_id)
+        secret = backend.secrets[secret_id]
+        if version_stage == "AWSCURRENT" and move_to_version_id and isinstance(secret, FakeSecret):
+            secret.set_default_version_id(move_to_version_id)
+        return moved
+
+    monkeypatch.setattr(SecretsManagerBackend, "update_secret_version_stage", update_secret_version_stage)
 
 
 @pytest.fixture(autouse=True)
