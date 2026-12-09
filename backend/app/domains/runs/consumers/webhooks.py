@@ -24,6 +24,11 @@ A pull request is planned against GitHub's merge commit, exactly as the workflow
 the pull request is read until its merge state settles; a request whose head has
 moved on is left to the newer delivery, and one that cannot merge is dropped.
 
+A pull request moved to another base branch is planned again like a new push to it,
+and every bound workspace the new base no longer plans has its check on the head
+replaced by a neutral one saying so, so no result planned against the old base is
+left standing.
+
 The upload id is derived from the delivery id, so a redelivered message lands on
 the same record and the same key, and one already written is not written again.
 """
@@ -42,7 +47,7 @@ from typing import Any, Final, Optional
 
 from boto3.dynamodb.conditions import Attr
 from webbpulse.dynamodb import ConditionFailed
-from webbpulse.integrations.github import PullRequest
+from webbpulse.integrations.github import CheckRunOutput, GitHubError, PullRequest
 
 from ....common.composition.settings import Settings, get_settings
 from ....common.db import repositories
@@ -68,6 +73,15 @@ MERGEABLE_WAIT_SECONDS: Final = 2.0
 
 RESERVED_PARTS: Final = frozenset({".webbpulse"})
 """Top level directories the repack writes itself, so a repository's own are left out."""
+
+BASE_CHANGED_OUTPUT: Final = CheckRunOutput(
+    title="Base branch changed",
+    summary=(
+        "The pull request moved to a base branch this workspace does not plan, "
+        "so the result planned against the old base no longer applies."
+    ),
+)
+"""What a workspace's check says once the pull request's new base no longer plans it."""
 
 sleep: Callable[[float], None] = time.sleep
 """How the merge state wait pauses. The seam the tests replace."""
@@ -164,13 +178,68 @@ def resolve(reader: reporting.GitHubReader, message: Mapping[str, Any]) -> Optio
     }
 
 
+def _runs_on(workspace: Mapping[str, Any], upload: Mapping[str, Any], paths: Optional[list[str]]) -> bool:
+    """Whether a bound workspace would run on this upload, by the ingest consumer's own rules."""
+    return ingest._eligible(workspace, upload) and (  # pyright: ignore[reportPrivateUsage]
+        ingest.always_triggers(workspace) or ingest.paths_match(ingest.trigger_patterns(workspace), paths)
+    )
+
+
 def _matched(workspaces: Iterable[Mapping[str, Any]], upload: Mapping[str, Any], paths: Optional[list[str]]) -> bool:
     """Whether any bound workspace would run on this upload, by the ingest consumer's own rules."""
-    return any(
-        ingest.always_triggers(workspace) or ingest.paths_match(ingest.trigger_patterns(workspace), paths)
-        for workspace in workspaces
-        if ingest._eligible(workspace, upload)  # pyright: ignore[reportPrivateUsage]
-    )
+    return any(_runs_on(workspace, upload, paths) for workspace in workspaces)
+
+
+def retire_unplanned(
+    reader: reporting.GitHubReader,
+    workspaces: Iterable[Mapping[str, Any]],
+    upload: Mapping[str, Any],
+    paths: Optional[list[str]],
+) -> list[str]:
+    """Conclude neutral the check of every bound workspace a pull request's new base no longer plans.
+
+    GitHub never reopens a completed check run, so a new completed check of the same
+    name carries the neutral conclusion and the old one is retired to point at it, as
+    reporting does. A workspace with no check on the head has nothing to retire.
+    Best effort: a GitHub refusal is logged and the delivery still plans.
+
+    Args:
+        reader: The App reader on the pull request's repository.
+        workspaces: The workspaces bound to the repository.
+        upload: The pull request's ingest record, naming its new base and its head.
+        paths: The paths the pull request changes, or `None` for every path.
+
+    Returns:
+        The names of the checks concluded neutral.
+    """
+    head = str(upload["head_sha"])
+    retired: list[str] = []
+    for workspace in workspaces:
+        if _runs_on(workspace, upload, paths):
+            continue
+        name = f"{reporting.CHECK_NAME}/{workspace.get('name', workspace['workspace_id'])}"
+        try:
+            existing = reporting.find_check_run(reader, head, name, None)
+            if existing is None:
+                continue
+            reader.client.create_check_run(
+                reader.repository,
+                name=name,
+                head_sha=head,
+                status="completed",
+                conclusion="neutral",
+                output=BASE_CHANGED_OUTPUT,
+                installation_id=reader.installation,
+            )
+        except GitHubError as error:
+            _log.warning(
+                "Could not retire a check the new base no longer plans.",
+                extra={"event": "runs.webhook.retire_failed", "check_name": name, "error_type": type(error).__name__},
+            )
+            continue
+        reporting.retire_check_run(reader, existing[0])
+        retired.append(name)
+    return retired
 
 
 def _tracked(workspaces: Iterable[Mapping[str, Any]], branch: str) -> bool:
@@ -301,6 +370,12 @@ def handle_record(record: Mapping[str, Any], *, settings: Settings | None = None
                 workspace_vcs.record_repository_id(
                     str(workspace["workspace_id"]), str(message["repository_id"]), settings=resolved_settings
                 )
+        if message.get("base_changed"):
+            retired = retire_unplanned(reader, bound, item, resolved["paths"])
+            _log.info(
+                "Re-planned a pull request moved to another base branch.",
+                extra={"event": "runs.webhook.base_changed", "retired": retired, **extra},
+            )
         if message["event"] == PUSH and not _tracked(bound, str(message["branch"])):
             _log.info(
                 "Dropped a push to a branch no workspace tracks.", extra={"event": "runs.webhook.untracked", **extra}
@@ -328,6 +403,7 @@ def handle_record(record: Mapping[str, Any], *, settings: Settings | None = None
 
 
 __all__ = [
+    "BASE_CHANGED_OUTPUT",
     "KIND",
     "ArchiveRejected",
     "MAX_TARBALL_BYTES",
@@ -336,5 +412,6 @@ __all__ = [
     "handle_record",
     "repack",
     "resolve",
+    "retire_unplanned",
     "upload_id_for",
 ]

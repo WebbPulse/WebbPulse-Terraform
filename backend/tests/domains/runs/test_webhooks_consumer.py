@@ -68,6 +68,7 @@ class FakeGitHub:
     files: list[dict[str, Any]] = field(default_factory=list)
     archive: bytes = field(default_factory=github_tarball)
     redirect: str = CODELOAD
+    check_runs: list[dict[str, Any]] = field(default_factory=list)
     requests: list[httpx.Request] = field(default_factory=list)
 
     def handle(self, request: httpx.Request) -> httpx.Response:
@@ -90,7 +91,23 @@ class FakeGitHub:
         if path == f"{base}/pulls/7":
             answer = self.pulls.pop(0) if len(self.pulls) > 1 else self.pulls[0]
             return httpx.Response(200, json=answer)
+        if match := re.fullmatch(rf"{base}/commits/(\w+)/check-runs", path):
+            name = request.url.params.get("check_name")
+            found = [run for run in self.check_runs if run["head_sha"] == match.group(1) and run["name"] == name]
+            return httpx.Response(200, json={"total_count": len(found), "check_runs": found})
+        if path == f"{base}/check-runs" and request.method == "POST":
+            created = {"id": len(self.check_runs) + 1, "app": {"id": APP_ID}} | json.loads(request.content)
+            self.check_runs.append(created)
+            return httpx.Response(201, json=created)
+        if (match := re.fullmatch(rf"{base}/check-runs/(\d+)", path)) and request.method == "PATCH":
+            [found] = [run for run in self.check_runs if run["id"] == int(match.group(1))]
+            found.update(json.loads(request.content))
+            return httpx.Response(200, json=found)
         return httpx.Response(404, json={"message": "Not Found"})
+
+    def checks_named(self, name: str) -> list[dict[str, Any]]:
+        """The check runs of one name, oldest first."""
+        return [run for run in self.check_runs if run["name"] == name]
 
     def tarball_fetches(self) -> int:
         """How many times the archive was requested from the API."""
@@ -340,6 +357,73 @@ def test_a_pull_request_into_staging_never_plans_a_workspace_tracking_main(setti
     assert record["report_only"] is True
     assert reported == [(upload_id, [])]
     assert fake.tarball_fetches() == 0
+
+
+def planned_check(name: str) -> dict[str, Any]:
+    """A completed check this App posted on the head for a plan against the old base."""
+    return {
+        "id": 100,
+        "app": {"id": APP_ID},
+        "name": f"webbpulse-terraform/{name}",
+        "head_sha": HEAD_SHA,
+        "status": "completed",
+        "conclusion": "success",
+        "output": {"title": "Planned", "summary": "1 to add"},
+    }
+
+
+def retargeted(settings, bind, github, message: dict[str, Any]) -> tuple[FakeGitHub, str, str]:
+    """Bind `prod` on main and `stage` on staging, then consume `message` for a pull request now into staging.
+
+    Returns:
+        The fake GitHub, the upload id and the `stage` workspace id.
+    """
+    bind("prod", tracked_branch="main")
+    stage = bind("stage", tracked_branch="staging")
+    fake = github()
+    fake.pulls = [{"state": "open", "head": {"sha": HEAD_SHA}, "mergeable": True, "merge_commit_sha": MERGE_SHA}]
+    fake.files = [{"filename": "main.tf"}]
+    fake.check_runs = [planned_check("prod")]
+    upload_id = consumed(message | {"base_branch": "staging", "default_branch": "main"}, settings)
+    return fake, upload_id, str(stage["workspace_id"])
+
+
+def test_a_base_change_plans_the_new_base_and_retires_the_old_check(settings, bind, github, state_machine):
+    """Retargeted from main to staging, the staging workspace plans and prod's check turns neutral."""
+    fake, upload_id, stage = retargeted(settings, bind, github, pr_message() | {"base_changed": True})
+    [run_id] = ingested(settings, upload_id)
+    run = runs_service.get_run(run_id, settings=settings)
+    assert run["source"] == "vcs_pr"
+    assert run["workspace_id"] == stage
+    old, new = fake.checks_named("webbpulse-terraform/prod")
+    assert new["status"] == "completed" and new["conclusion"] == "neutral"
+    assert new["head_sha"] == HEAD_SHA
+    assert new["output"]["title"] == webhooks.BASE_CHANGED_OUTPUT.title
+    assert old["conclusion"] == "success"
+    assert old["output"]["title"] == reporting.SUPERSEDED.title
+    assert fake.checks_named("webbpulse-terraform/stage") == []
+
+
+def test_a_new_head_leaves_other_workspaces_checks_alone(settings, bind, github, state_machine):
+    """Only a base change retires checks; an ordinary pull request delivery never touches them."""
+    fake, _, _ = retargeted(settings, bind, github, pr_message())
+    [check] = fake.checks_named("webbpulse-terraform/prod")
+    assert check["conclusion"] == "success"
+    assert check["output"]["title"] == "Planned"
+
+
+def test_a_base_change_to_a_base_nothing_plans_is_reported_and_retires(settings, bind, github, reported):
+    """Moved to a base no workspace tracks, the aggregate says no runs and the old plan's check turns neutral."""
+    bind("prod", tracked_branch="main")
+    fake = github()
+    fake.pulls = [{"state": "open", "head": {"sha": HEAD_SHA}, "mergeable": True, "merge_commit_sha": MERGE_SHA}]
+    fake.files = [{"filename": "main.tf"}]
+    fake.check_runs = [planned_check("prod")]
+    message = pr_message() | {"base_branch": "feature-base", "default_branch": "main", "base_changed": True}
+    upload_id = consumed(message, settings)
+    assert reported == [(upload_id, [])]
+    assert fake.tarball_fetches() == 0
+    assert [check["conclusion"] for check in fake.checks_named("webbpulse-terraform/prod")] == ["success", "neutral"]
 
 
 def test_a_pull_request_still_computing_is_retried(settings, bind, github):

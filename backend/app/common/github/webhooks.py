@@ -63,6 +63,10 @@ RELEASE: Final = "release"
 PULL_REQUEST_ACTIONS: Final = frozenset({"opened", "synchronize", "reopened"})
 """The pull request actions that change what a speculative plan would read."""
 
+EDITED: Final = "edited"
+"""The pull request action GitHub sends for a title, body or base branch change. Only a
+base branch change is acted on, since it changes which workspaces plan the pull request."""
+
 ZERO_SHA: Final = "0" * 40
 
 MAX_DELIVERY_AGE: Final = timedelta(days=3)
@@ -220,10 +224,12 @@ def _push_paths(payload: Mapping[str, Any]) -> Optional[list[str]]:
 def delivery_message(event: str, delivery: str, payload: Mapping[str, Any]) -> Optional[dict[str, Any]]:
     """The queued message for one verified delivery, or `None` when the bridge ignores it.
 
-    A branch push that deleted nothing, and a pull request opened, reopened or pushed
-    to from a branch of the same repository, are acted on. A pull request from a fork
-    is ignored, because its speculative plan would run fork code under the
-    workspace's run role.
+    A branch push that deleted nothing, and a pull request opened, reopened, pushed
+    to or moved to another base branch from a branch of the same repository, are acted
+    on. A base branch change is marked `base_changed`, so the consumer also retires the
+    checks of workspaces the new base no longer plans; a title or body edit is ignored.
+    A pull request from a fork is ignored, because its speculative plan would run fork
+    code under the workspace's run role.
     """
     if not _DELIVERY.match(delivery):
         return None
@@ -240,7 +246,8 @@ def delivery_message(event: str, delivery: str, payload: Mapping[str, Any]) -> O
             return None
         return {**base, "ref": ref, "sha": sha, "branch": branch.group("branch"), "paths": _push_paths(payload)}
     if event == PULL_REQUEST:
-        if str(payload.get("action")) not in PULL_REQUEST_ACTIONS:
+        base_changed = _base_changed(payload)
+        if str(payload.get("action")) not in PULL_REQUEST_ACTIONS and not base_changed:
             return None
         pull = payload.get("pull_request") or {}
         head = pull.get("head") or {}
@@ -263,8 +270,17 @@ def delivery_message(event: str, delivery: str, payload: Mapping[str, Any]) -> O
             "base_sha": str(base_ref.get("sha") or "") or None,
             "base_branch": str(base_ref.get("ref") or "") or None,
             "default_branch": str((payload.get("repository") or {}).get("default_branch") or "") or None,
+            "base_changed": base_changed,
         }
     return None
+
+
+def _base_changed(payload: Mapping[str, Any]) -> bool:
+    """Whether a pull request delivery is an edit that moved the pull request to another base branch."""
+    if str(payload.get("action")) != EDITED:
+        return False
+    changes = payload.get("changes")
+    return isinstance(changes, Mapping) and isinstance(changes.get("base"), Mapping)
 
 
 def _timestamp(raw: Any) -> Optional[datetime]:
@@ -437,6 +453,7 @@ def parse_message(record: Mapping[str, Any]) -> dict[str, Any]:
 
 __all__ = [
     "DELIVERY_HEADER",
+    "EDITED",
     "EVENT_HEADER",
     "MAX_CHANGED_PATHS",
     "PING",
