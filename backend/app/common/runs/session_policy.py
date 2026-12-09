@@ -12,7 +12,12 @@ its boundary is the workspace's run role.
 `ReadOnlyAccess` holds no `sts:AssumeRole`, so a plan whose providers assume a
 role in another account would fail. A workspace may therefore name exact reader
 roles in `plan_assume_role_arns`, and a plan's session then also carries an
-inline document allowing `sts:AssumeRole` on those ARNs alone. Session policies
+inline document allowing `sts:AssumeRole` on those ARNs alone. One entry may
+instead name a role across every account, `arn:aws:iam::*:role/<exact name>`,
+such as `OrganizationAccountReadOnlyRole`, because listing that role in each
+account overflows the session policy. Those entries get a statement of their own
+conditioned on `aws:ResourceOrgID`, so the plan reaches the role only in accounts
+of the control plane's organization. Session policies
 passed together are one boundary, so the session may do what either allows and
 the role permits. A writer role never belongs on the list: plans select readers,
 applies the writers.
@@ -44,6 +49,7 @@ plan can take the lock but not rewrite the state.
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any, Final, Literal
@@ -134,9 +140,28 @@ def plan_secret_arns_for(secret_arns: Sequence[str], *, speculative: bool) -> li
     return [] if speculative else None
 
 
+ORGANIZATION_ROLE_ARN_PATTERN: Final = re.compile(r"^arn:aws:iam::\*:role/[A-Za-z0-9+=,.@_/-]+$")
+"""A reader role named in every account of the organization: the account is `*`, the path and name exact."""
+
+ORGANIZATION_ID_PATTERN: Final = re.compile(r"^o-[a-z0-9]{10,32}$")
+"""An AWS Organizations organization id, the value `aws:ResourceOrgID` is compared with."""
+
+
+class OrganizationIdRequired(ValueError):
+    """An organization wide reader role was named but no organization id is configured to bound it."""
+
+
+def is_organization_role_arn(arn: str) -> bool:
+    """Whether `arn` names one role in every account of the organization rather than one exact role."""
+    return bool(ORGANIZATION_ROLE_ARN_PATTERN.match(arn))
+
+
 def plan_assume_statement(role_arns: Sequence[str]) -> dict[str, Any] | None:
-    """The statement letting a plan assume exactly `role_arns`, or None when there are none."""
-    arns = list(dict.fromkeys(arn for arn in role_arns if arn))
+    """The statement letting a plan assume exactly the exact ARNs in `role_arns`, or None when there are none.
+
+    Organization wide entries are left to `plan_assume_organization_statement`.
+    """
+    arns = list(dict.fromkeys(arn for arn in role_arns if arn and not is_organization_role_arn(arn)))
     if not arns:
         return None
     return {
@@ -147,17 +172,55 @@ def plan_assume_statement(role_arns: Sequence[str]) -> dict[str, Any] | None:
     }
 
 
-def plan_document(role_arns: Sequence[str] = (), secret_arns: Sequence[str] | None = None) -> dict[str, Any]:
+def plan_assume_organization_statement(role_arns: Sequence[str], organization_id: str) -> dict[str, Any] | None:
+    """The statement letting a plan assume the organization wide entries of `role_arns` inside one organization.
+
+    Args:
+        role_arns: The workspace's reader roles; only `arn:aws:iam::*:role/<name>` entries count here.
+        organization_id: The organization the roles must belong to, matched with `aws:ResourceOrgID`.
+
+    Returns:
+        The statement, or None when `role_arns` holds no organization wide entry.
+
+    Raises:
+        OrganizationIdRequired: An organization wide entry is present and `organization_id` is not a
+            valid organization id, since rendering it unconditioned would reach any account.
+    """
+    arns = list(dict.fromkeys(arn for arn in role_arns if arn and is_organization_role_arn(arn)))
+    if not arns:
+        return None
+    if not ORGANIZATION_ID_PATTERN.match(organization_id):
+        raise OrganizationIdRequired("an organization wide reader role needs the control plane's ORGANIZATION_ID")
+    return {
+        "Sid": "PlanAssumeOrganizationReaderRoles",
+        "Effect": "Allow",
+        "Action": "sts:AssumeRole",
+        "Resource": arns,
+        "Condition": {"StringEquals": {"aws:ResourceOrgID": organization_id}},
+    }
+
+
+def plan_document(
+    role_arns: Sequence[str] = (), secret_arns: Sequence[str] | None = None, *, organization_id: str = ""
+) -> dict[str, Any]:
     """The inline document of a plan session.
 
     It holds the secret reads `plan_secret_statements` gives `secret_arns`, the
-    reads `ReadOnlyAccess` omits, plus `sts:AssumeRole` on `role_arns` when any.
+    reads `ReadOnlyAccess` omits, plus `sts:AssumeRole` on the exact `role_arns`
+    and, in a statement of its own bounded to `organization_id`, on the
+    organization wide ones.
+
+    Raises:
+        OrganizationIdRequired: `role_arns` holds an organization wide entry and no organization id is set.
     """
     statements = [dict(statement) for statement in plan_secret_statements(secret_arns)]
     statements.append(plan_extra_read_statement())
     assume = plan_assume_statement(role_arns)
     if assume is not None:
         statements.append(assume)
+    organization_assume = plan_assume_organization_statement(role_arns, organization_id)
+    if organization_assume is not None:
+        statements.append(organization_assume)
     return {"Version": "2012-10-17", "Statement": statements}
 
 
@@ -173,29 +236,48 @@ def plaintext_size(policy: SessionPolicy) -> int:
 
 
 def for_phase(
-    phase: Phase, plan_assume_role_arns: Sequence[str] = (), *, plan_secret_arns: Sequence[str] | None = None
+    phase: Phase,
+    plan_assume_role_arns: Sequence[str] = (),
+    *,
+    plan_secret_arns: Sequence[str] | None = None,
+    organization_id: str = "",
 ) -> SessionPolicy:
     """The workspace session policy for one phase.
 
     A plan is `ReadOnlyAccess` plus an inline document allowing reads of the
     secrets `plan_secret_arns` names (any for None, none when empty), the reads
     `ReadOnlyAccess` omits and, when
-    the workspace names any, `sts:AssumeRole` on its reader roles. An apply is
-    the role itself, and neither list applies to it.
+    the workspace names any, `sts:AssumeRole` on its reader roles, organization
+    wide ones bounded to `organization_id`. An apply is the role itself, and
+    neither list applies to it.
+
+    Raises:
+        OrganizationIdRequired: A plan names an organization wide reader role and no organization id is set.
     """
     if phase == "plan":
         return SessionPolicy(
-            document=plan_document(plan_assume_role_arns, plan_secret_arns),
+            document=plan_document(plan_assume_role_arns, plan_secret_arns, organization_id=organization_id),
             policy_arns=PLAN_SESSION_POLICY_ARNS,
         )
     return SessionPolicy(document=None, policy_arns=())
 
 
-def plan_policy_fits(plan_assume_role_arns: Sequence[str], plan_secret_arns: Sequence[str]) -> bool:
-    """Whether every plan session of a workspace with these lists stays within `SESSION_POLICY_PLAINTEXT_LIMIT`."""
+def plan_policy_fits(
+    plan_assume_role_arns: Sequence[str], plan_secret_arns: Sequence[str], *, organization_id: str = ""
+) -> bool:
+    """Whether every plan session of a workspace with these lists stays within `SESSION_POLICY_PLAINTEXT_LIMIT`.
+
+    The organization wide statement and its condition are counted, so the organization id is needed whenever
+    the readers hold an organization wide entry.
+
+    Raises:
+        OrganizationIdRequired: The readers hold an organization wide entry and no organization id is set.
+    """
     candidates = [list(plan_secret_arns)] if any(plan_secret_arns) else [None, []]
     return all(
-        plaintext_size(for_phase("plan", plan_assume_role_arns, plan_secret_arns=secrets))
+        plaintext_size(
+            for_phase("plan", plan_assume_role_arns, plan_secret_arns=secrets, organization_id=organization_id)
+        )
         <= SESSION_POLICY_PLAINTEXT_LIMIT
         for secrets in candidates
     )
@@ -276,13 +358,18 @@ def state_policy(state_bucket: str, workspace_id: str, kms_key_arn: str, phase: 
 __all__ = [
     "ANY_SECRET_ARN",
     "LOCK_FILE_SUFFIX",
+    "ORGANIZATION_ID_PATTERN",
+    "ORGANIZATION_ROLE_ARN_PATTERN",
+    "OrganizationIdRequired",
     "PLAN_EXTRA_READ_ACTIONS",
     "PLAN_SESSION_POLICY_ARNS",
     "SESSION_POLICY_PLAINTEXT_LIMIT",
     "SessionPolicy",
     "encode",
     "for_phase",
+    "is_organization_role_arn",
     "plaintext_size",
+    "plan_assume_organization_statement",
     "plan_assume_statement",
     "plan_document",
     "plan_extra_read_statement",

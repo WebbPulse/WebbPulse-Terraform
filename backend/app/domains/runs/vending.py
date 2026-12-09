@@ -162,9 +162,19 @@ def run_role_request(
     workspace_name: str,
     plan_assume_role_arns: Sequence[str] = (),
     plan_secret_arns: Sequence[str] | None = None,
+    organization_id: str = "",
 ) -> dict[str, Any]:
-    """The `AssumeRole` request for a workspace's run role in one phase."""
-    policy = session_policy.for_phase(phase, plan_assume_role_arns, plan_secret_arns=plan_secret_arns)
+    """The `AssumeRole` request for a workspace's run role in one phase.
+
+    `organization_id` bounds any organization wide reader role in `plan_assume_role_arns`.
+
+    Raises:
+        session_policy.OrganizationIdRequired: A plan names an organization wide reader role and
+            `organization_id` is unset.
+    """
+    policy = session_policy.for_phase(
+        phase, plan_assume_role_arns, plan_secret_arns=plan_secret_arns, organization_id=organization_id
+    )
     request: dict[str, Any] = {
         "RoleArn": role_arn,
         "RoleSessionName": run_role_session_name(run_id, phase, workspace_name),
@@ -216,12 +226,14 @@ def vend(
     an apply ignores both. `workspace_name` is carried in the run role's session name,
     and `project_id` in the `project` session tag.
     A `plan_role_arn` is what a plan's provider keys come from, and the run role
-    is then not assumed during the plan at all.
+    is then not assumed during the plan at all. An organization wide reader role
+    is bounded to `settings.ORGANIZATION_ID`.
 
     Raises:
         VendingUnavailable: No vending or state role is configured.
-        RunRoleAssumeFailed: The workspace's run role is unset, or the role the phase
-            assumes refused the vending role.
+        RunRoleAssumeFailed: The workspace's run role is unset, the role the phase
+            assumes refused the vending role, or a plan names an organization wide
+            reader role with no organization id configured.
         StateCredentialsFailed: The vending role could not reach the state role.
     """
     if not settings.RUN_CREDENTIALS_ROLE_ARN or not settings.RUN_STATE_ROLE_ARN:
@@ -240,16 +252,23 @@ def vend(
         raise VendingUnavailable(f"the vending role could not be assumed: {_error_text(error)}") from error
     client = _sts(settings, vending)
     separate = phase == "plan" and bool(plan_role_arn)
-    request = run_role_request(
-        plan_role_arn if separate else role_arn,
-        workspace_id,
-        run_id,
-        phase,
-        duration_seconds=settings.run_credentials_duration_seconds,
-        workspace_name=workspace_name,
-        plan_assume_role_arns=plan_assume_role_arns,
-        plan_secret_arns=plan_secret_arns,
-    )
+    try:
+        request = run_role_request(
+            plan_role_arn if separate else role_arn,
+            workspace_id,
+            run_id,
+            phase,
+            duration_seconds=settings.run_credentials_duration_seconds,
+            workspace_name=workspace_name,
+            plan_assume_role_arns=plan_assume_role_arns,
+            plan_secret_arns=plan_secret_arns,
+            organization_id=settings.ORGANIZATION_ID,
+        )
+    except session_policy.OrganizationIdRequired as error:
+        raise RunRoleAssumeFailed(
+            "The workspace names an organization wide reader role, but the control plane has no ORGANIZATION_ID "
+            "to bound it to."
+        ) from error
     try:
         provider = _credentials(client.assume_role(**request, Tags=session_tags(workspace_id, phase, project_id)))
     except Exception as error:

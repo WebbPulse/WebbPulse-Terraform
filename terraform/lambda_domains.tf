@@ -431,6 +431,7 @@ locals {
       RUN_CREDENTIALS_ROLE_ARN         = aws_iam_role.run_credentials.arn
       RUN_STATE_ROLE_ARN               = aws_iam_role.run_state.arn
       RUN_CREDENTIALS_DURATION_SECONDS = tostring(var.run_credentials_duration_seconds)
+      ORGANIZATION_ID                  = var.organization_id
 
       OIDC_ISSUER_URL      = local.oidc_issuer_enabled ? local.oidc_issuer_url : ""
       OIDC_SIGNING_KEY_ARN = local.oidc_active_key

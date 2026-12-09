@@ -35,9 +35,9 @@ def actions(document: dict[str, Any]) -> list[str]:
     return collected
 
 
-def plan_document(*args: Any) -> dict[str, Any]:
+def plan_document(*args: Any, **kwargs: Any) -> dict[str, Any]:
     """A plan's inline document, asserting it has one."""
-    document = session_policy.plan_document(*args)
+    document = session_policy.plan_document(*args, **kwargs)
     assert document is not None
     return document
 
@@ -313,3 +313,105 @@ def test_the_budget_check_covers_both_unlisted_shapes() -> None:
     assert session_policy.plan_policy_fits(readers, [])
     assert session_policy.plan_policy_fits([], secrets)
     assert not session_policy.plan_policy_fits(readers, secrets)
+
+
+ORGANIZATION_ID = "o-dagzjjexew"
+ORGANIZATION_READER = "arn:aws:iam::*:role/OrganizationAccountReadOnlyRole"
+
+
+def test_an_organization_reader_gets_its_own_statement_bounded_to_the_organization() -> None:
+    """An account wildcard entry is assumable only inside the organization; exact readers keep their statement."""
+    document = plan_document([READER, ORGANIZATION_READER, OTHER_READER], [], organization_id=ORGANIZATION_ID)
+    by_sid = statements(document)
+    assert list(by_sid) == [EXTRA_READS_SID, "PlanAssumeReaderRoles", "PlanAssumeOrganizationReaderRoles"]
+    assert by_sid["PlanAssumeReaderRoles"]["Resource"] == [READER, OTHER_READER]
+    assert "Condition" not in by_sid["PlanAssumeReaderRoles"]
+    assert by_sid["PlanAssumeOrganizationReaderRoles"] == {
+        "Sid": "PlanAssumeOrganizationReaderRoles",
+        "Effect": "Allow",
+        "Action": "sts:AssumeRole",
+        "Resource": [ORGANIZATION_READER],
+        "Condition": {"StringEquals": {"aws:ResourceOrgID": ORGANIZATION_ID}},
+    }
+    assert all(READ_ONLY_ACTION.match(action) for action in actions(document))
+
+
+def test_only_organization_readers_render_no_exact_statement() -> None:
+    """A list of organization wide entries alone carries no unconditioned assume statement."""
+    document = plan_document([ORGANIZATION_READER], [], organization_id=ORGANIZATION_ID)
+    assert list(statements(document)) == [EXTRA_READS_SID, "PlanAssumeOrganizationReaderRoles"]
+
+
+@pytest.mark.parametrize("organization_id", ["", "not-an-org", "o-short"])
+def test_an_organization_reader_without_an_organization_id_is_never_rendered(organization_id: str) -> None:
+    """With no valid organization id the policy refuses to render rather than drop the condition."""
+    with pytest.raises(session_policy.OrganizationIdRequired):
+        session_policy.for_phase("plan", [ORGANIZATION_READER], organization_id=organization_id)
+    with pytest.raises(session_policy.OrganizationIdRequired):
+        session_policy.plan_policy_fits([ORGANIZATION_READER], [], organization_id=organization_id)
+
+
+def test_the_apply_phase_ignores_organization_readers() -> None:
+    """An apply carries no session policy, so it needs no organization id either."""
+    policy = session_policy.for_phase("apply", [ORGANIZATION_READER])
+    assert policy.document is None
+
+
+def test_the_platform_reader_set_fits_only_with_the_organization_wildcard() -> None:
+    """Nineteen per account readers beside the plan secrets overflow; the wildcard beside two exact readers fits."""
+    from app.domains.workspaces.schemas.workspace import validate_plan_assume_role_arns
+
+    secrets = [f"arn:aws:secretsmanager:us-west-2:870550636948:secret:{index}{'s' * 100}" for index in range(3)]
+    per_account = [f"arn:aws:iam::{index:012d}:role/OrganizationAccountReadOnlyRole" for index in range(1, 20)]
+    assert not session_policy.plan_policy_fits(per_account, secrets, organization_id=ORGANIZATION_ID)
+    readers = [
+        ORGANIZATION_READER,
+        "arn:aws:iam::870550636948:role/webbpulse-terraform-factory-secrets-reader",
+        "arn:aws:iam::488386929690:role/WebbPulse-Platform-Terraform-Route53-Reader",
+    ]
+    assert validate_plan_assume_role_arns(readers) == readers
+    assert session_policy.plan_policy_fits(readers, [], organization_id=ORGANIZATION_ID)
+    assert session_policy.plan_policy_fits(readers, secrets, organization_id=ORGANIZATION_ID)
+    policy = session_policy.for_phase("plan", readers, plan_secret_arns=None, organization_id=ORGANIZATION_ID)
+    assert session_policy.plaintext_size(policy) <= session_policy.SESSION_POLICY_PLAINTEXT_LIMIT
+
+
+@pytest.mark.parametrize(
+    "arn",
+    [
+        ORGANIZATION_READER,
+        "arn:aws:iam::*:role/path/OrganizationAccountReadOnlyRole",
+    ],
+)
+def test_an_account_wildcard_with_an_exact_role_name_passes_validation(arn: str) -> None:
+    """The account field alone may be `*`."""
+    from app.domains.workspaces.schemas.workspace import validate_plan_assume_role_arns
+
+    assert validate_plan_assume_role_arns([arn]) == [arn]
+
+
+@pytest.mark.parametrize(
+    "arn",
+    [
+        "arn:aws:iam::*:role/*",
+        "arn:aws:iam::*:role/OrganizationAccount*",
+        "arn:aws:iam::*:role/Reader-?",
+        "arn:aws:iam::*:role/*/OrganizationAccountReadOnlyRole",
+        "arn:aws:iam::*:role/path?/OrganizationAccountReadOnlyRole",
+        "arn:aws:iam::*:role/",
+        "arn:aws:iam::**:role/OrganizationAccountReadOnlyRole",
+        "arn:aws:iam::?:role/OrganizationAccountReadOnlyRole",
+        "arn:aws:iam::48838692969*:role/OrganizationAccountReadOnlyRole",
+        "arn:aws:iam:*:*:role/OrganizationAccountReadOnlyRole",
+        "arn:aws:*::*:role/OrganizationAccountReadOnlyRole",
+        "arn:*:iam::*:role/OrganizationAccountReadOnlyRole",
+        "arn:aws:iam::*:*/OrganizationAccountReadOnlyRole",
+        "arn:aws:iam::*:user/OrganizationAccountReadOnlyRole",
+    ],
+)
+def test_every_other_wildcard_placement_is_refused(arn: str) -> None:
+    """A wildcard in the role name, the path or any field but the account fails validation."""
+    from app.domains.workspaces.schemas.workspace import validate_plan_assume_role_arns
+
+    with pytest.raises(ValueError):
+        validate_plan_assume_role_arns([arn])
