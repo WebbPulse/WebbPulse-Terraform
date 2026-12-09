@@ -19,7 +19,7 @@ import hashlib
 import hmac
 import time
 from collections.abc import Iterable, Mapping
-from typing import Any, Final
+from typing import Any, Final, Literal
 
 from ...common.composition.settings import Settings
 from ...common.core import variable_cipher
@@ -61,6 +61,9 @@ RUN_STATUSES: Final[Mapping[str, str]] = {
 decided by `run_status`, since they depend on the confirmation token, and a saved plan
 waiting for its `terraform apply` reads `planned_and_saved`."""
 
+RunOperation = Literal["plan_and_apply", "plan_only", "save_plan", "refresh_only", "destroy"]
+"""The HCP run operations a run here can be, as go-tfe's `RunOperation` names them."""
+
 CANCELABLE: Final = frozenset({"pending", "planning", "planned", "applying"})
 """Statuses HCP offers a cancel in; a plan awaiting a decision is discarded instead."""
 
@@ -89,6 +92,46 @@ def _confirmed(run: Mapping[str, Any]) -> bool:
     """Whether the run's plan was confirmed, by a person or by auto-apply."""
     decided = run.get("decision")
     return isinstance(decided, Mapping) and decided.get("action") == "confirmed"
+
+
+def commit_sha(run: Mapping[str, Any]) -> str | None:
+    """The commit a VCS run is for, as HCP's ingress `commit-sha` names it.
+
+    A pull request's run plans a merge commit but reports on the pull request's head,
+    so its head is the commit it is for; a push's run is for the pushed commit.
+
+    Args:
+        run: A stored run row.
+
+    Returns:
+        The commit SHA, or `None` for a run that no commit triggered.
+    """
+    vcs = run.get("vcs")
+    if not isinstance(vcs, Mapping):
+        return None
+    sha = vcs.get("head_sha") or vcs.get("sha")
+    return str(sha) if sha else None
+
+
+def run_operation(run: Mapping[str, Any]) -> RunOperation:
+    """The run's HCP operation, the value `filter[operation]` matches.
+
+    Args:
+        run: A stored run row.
+
+    Returns:
+        `plan_only` for a speculative run, `save_plan`, `refresh_only` and `destroy` for
+        those runs, otherwise `plan_and_apply`.
+    """
+    if run.get("plan_only"):
+        return "plan_only"
+    if run.get("save_plan"):
+        return "save_plan"
+    if run.get("refresh_only"):
+        return "refresh_only"
+    if run.get("is_destroy"):
+        return "destroy"
+    return "plan_and_apply"
 
 
 def run_status(run: Mapping[str, Any]) -> str:
@@ -184,6 +227,7 @@ def run_resource(run: Mapping[str, Any], held: Iterable[str]) -> dict[str, Any]:
         },
         "allow-empty-apply": False,
         "auto-apply": bool(run.get("auto_apply", False)),
+        "commit-sha": commit_sha(run),
         "created-at": timestamp(run.get("created_at")),
         "has-changes": has_changes(run),
         "is-destroy": bool(run.get("is_destroy", False)),
