@@ -43,6 +43,9 @@ PLACEHOLDERS = {
 REFUSED = 401
 """What a route guarded by a run token, a scoped key, a registry key or a signature answers."""
 
+UNCONFIGURED = 503
+"""What the webhook route answers while no webhook secret is configured, as in this suite."""
+
 PUBLIC_ELSEWHERE = {
     "GET /api/auth/.well-known/jwks.json",
     "GET /api/auth/.well-known/openid-configuration",
@@ -57,7 +60,7 @@ ANONYMOUS_ANSWER: dict[str, int] = {
     "POST /api/v1/runs/{run_id}/credentials": REFUSED,
     "POST /api/v1/runs/{run_id}/phase-result": REFUSED,
     "POST /api/v1/runs/{run_id}/runner-token": REFUSED,
-    "POST /api/v1/github/webhooks": REFUSED,
+    "POST /api/v1/github/webhooks": UNCONFIGURED,
     "GET /v1/modules/{namespace}/{name}/{provider}/versions": REFUSED,
     "GET /v1/modules/{namespace}/{name}/{provider}/{version}/download": REFUSED,
     "GET /v1/providers/{namespace}/{type}/versions": REFUSED,
