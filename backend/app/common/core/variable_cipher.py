@@ -1,13 +1,15 @@
 """Encryption for sensitive workspace variable values.
 
 A terraform variable value is a symmetric secret the runner has to receive in the
-clear, so it cannot be hashed. The shared package's `SecretMasterKeyCipher` seals
-it under a per-value key derived with HKDF-SHA256 from the app secret's
-`variables_master_key`, which is the same envelope pattern the TOTP seeds use and
-keeps KMS off the read path.
+clear, so it cannot be hashed. The shared package's `PurposeEnvelope` seals it under
+a per-value key derived with HKDF-SHA256 from the app secret's base64
+`variables_master_key`, which keeps KMS off the read path.
 
-The encryption context binds a ciphertext to one workspace and one variable key,
-so a sealed value moved to another row or another key fails to authenticate.
+The envelope uses `LegacyRawKey`, which reads and writes exactly the format the
+earlier `SecretMasterKeyCipher` stored, so every value sealed before the move still
+opens and no stored value is rewritten. The context binds a ciphertext to one
+workspace and one variable key, and the purpose to one kind of secret, so a sealed
+value moved to another row, another key or another purpose fails to authenticate.
 """
 
 from __future__ import annotations
@@ -15,11 +17,13 @@ from __future__ import annotations
 import base64
 from typing import Any, Final
 
+from pydantic import SecretStr
 from webbpulse.identity.crypto import (
     MASTER_KEY_BYTES,
     EnvelopeDecryptionFailed,
+    LegacyRawKey,
+    PurposeEnvelope,
     SealedSecret,
-    SecretMasterKeyCipher,
 )
 from webbpulse.security import derive_key as _hkdf
 
@@ -66,10 +70,25 @@ def _master_key(settings: Settings) -> bytes:
     return raw
 
 
-def cipher(settings: Settings | None = None) -> SecretMasterKeyCipher:
-    """The cipher sealing this environment's sensitive variable values."""
+def envelope(purpose: str = VARIABLE_PURPOSE, settings: Settings | None = None) -> PurposeEnvelope:
+    """The envelope sealing this environment's secrets of one purpose.
+
+    The master key is checked here, so a missing or malformed one is this module's
+    `MasterKeyUnavailable` before anything is sealed or opened.
+
+    Args:
+        purpose: The kind of secret, bound into every derived key.
+        settings: The settings to read the master key from; the process's by default.
+
+    Returns:
+        An envelope that reads and writes the stored `secret-hkdf-v1` format.
+
+    Raises:
+        MasterKeyUnavailable: No usable master key is configured.
+    """
     resolved = settings or get_settings()
-    return SecretMasterKeyCipher(_master_key(resolved))
+    _master_key(resolved)
+    return PurposeEnvelope.legacy(SecretStr(resolved.variables_master_key()), LegacyRawKey(purpose))
 
 
 def derive_key(purpose: str, settings: Settings | None = None) -> bytes:
@@ -89,21 +108,14 @@ def derive_key(purpose: str, settings: Settings | None = None) -> bytes:
 
 
 def _context_subject(workspace_id: str, key: str) -> str:
-    """The `user_id` half of the encryption context, here a workspace and a key.
-
-    The shared cipher names the field `user_id` because its first caller sealed
-    per user. What it means is "the one row this ciphertext belongs to", and for
-    a variable that is the workspace and the variable key together.
-    """
+    """The context a variable is sealed to: its workspace and its key together."""
     return f"{workspace_id}#{key}"
 
 
 def seal(value: str, *, workspace_id: str, key: str, settings: Settings | None = None) -> dict[str, str]:
     """Seal one sensitive value into the attributes its row stores."""
-    sealed = cipher(settings).seal(
-        value.encode("utf-8"),
-        user_id=_context_subject(workspace_id, key),
-        purpose=VARIABLE_PURPOSE,
+    sealed = envelope(VARIABLE_PURPOSE, settings).seal(
+        value.encode("utf-8"), context=_context_subject(workspace_id, key)
     )
     return sealed.as_item()
 
@@ -118,11 +130,7 @@ def open_sealed(item: Any, *, workspace_id: str, key: str, settings: Settings | 
     sealed = SealedSecret.from_item(item)
     if sealed is None:
         raise EnvelopeDecryptionFailed("the stored variable carries no usable ciphertext")
-    plaintext = cipher(settings).open(
-        sealed,
-        user_id=_context_subject(workspace_id, key),
-        purpose=VARIABLE_PURPOSE,
-    )
+    plaintext = envelope(VARIABLE_PURPOSE, settings).open(sealed, context=_context_subject(workspace_id, key))
     return plaintext.decode("utf-8")
 
 
@@ -133,8 +141,8 @@ __all__ = [
     "VARIABLE_PURPOSE",
     "EnvelopeDecryptionFailed",
     "MasterKeyUnavailable",
-    "cipher",
     "derive_key",
+    "envelope",
     "open_sealed",
     "seal",
 ]

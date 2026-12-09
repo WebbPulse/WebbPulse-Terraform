@@ -2,7 +2,7 @@
 
 A webhook URL is a credential, since anyone holding a Slack or Discord webhook URL
 can post to the channel, and a generic webhook's token signs every delivery. Both
-are sealed with the sensitive variables' cipher under their own purpose, bound to
+are sealed with the sensitive variables' master key under their own purpose, bound to
 one workspace and one configuration, and neither is ever rendered: a reader sees
 the scheme and host only, and whether a token is set.
 """
@@ -81,8 +81,8 @@ def _subject(workspace_id: str, notification_id: str) -> str:
 
 def _seal(value: str, *, purpose: str, workspace_id: str, notification_id: str, settings: Settings) -> dict[str, str]:
     """Seal one secret into the map its attribute stores."""
-    sealed = variable_cipher.cipher(settings).seal(
-        value.encode("utf-8"), user_id=_subject(workspace_id, notification_id), purpose=purpose
+    sealed = variable_cipher.envelope(purpose, settings).seal(
+        value.encode("utf-8"), context=_subject(workspace_id, notification_id)
     )
     return sealed.as_item()
 
@@ -92,8 +92,8 @@ def _open(stored: Any, *, purpose: str, workspace_id: str, notification_id: str,
     sealed = SealedSecret.from_item(stored) if isinstance(stored, Mapping) else None
     if sealed is None:
         raise EnvelopeDecryptionFailed("the configuration carries no usable ciphertext")
-    plaintext = variable_cipher.cipher(settings).open(
-        sealed, user_id=_subject(workspace_id, notification_id), purpose=purpose
+    plaintext = variable_cipher.envelope(purpose, settings).open(
+        sealed, context=_subject(workspace_id, notification_id)
     )
     return plaintext.decode("utf-8")
 

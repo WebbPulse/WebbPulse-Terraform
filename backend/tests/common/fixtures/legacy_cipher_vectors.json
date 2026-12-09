@@ -1,0 +1,75 @@
+{
+  "master_key_b64": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=",
+  "notifications": [
+    {
+      "notification_id": "nc-01FIXEDVECTOR00000000000",
+      "plaintext": "https://hooks.example.com/services/T000/B000/fixed",
+      "purpose": "notification-webhook-url",
+      "sealed": {
+        "secret_ciphertext": "R0hSRsHe34G0xgV6vJv/wOC4Rp5LhBCKGYNQGmZ/eVQWQA4Dfauc3ISObt3urLvFOrzDsnLhd23TPxpp/Wp3NanM",
+        "secret_nonce": "qfBJ95u+/TZAzzBD",
+        "secret_scheme": "secret-hkdf-v1",
+        "wrapped_data_key": "n4Ba0Re3cvzVAJtp4GMfsw=="
+      },
+      "workspace_id": "ws-01FIXEDVECTOR0000000000000"
+    },
+    {
+      "notification_id": "nc-01FIXEDVECTOR00000000000",
+      "plaintext": "fixed-signing-token",
+      "purpose": "notification-webhook-token",
+      "sealed": {
+        "secret_ciphertext": "KT31hC9xBa4xvN1MEUb8KLGE+y1Lg5C8ZPhP+TGPo0vZqiY=",
+        "secret_nonce": "Vzsak2j4ZvIW5c69",
+        "secret_scheme": "secret-hkdf-v1",
+        "wrapped_data_key": "YU9LhoNYtGztDENWJaqTlQ=="
+      },
+      "workspace_id": "ws-01FIXEDVECTOR0000000000000"
+    }
+  ],
+  "variables": [
+    {
+      "key": "db_password",
+      "plaintext": "hunter2",
+      "sealed": {
+        "secret_ciphertext": "oigwN6SixcuYUcSqCyMhXh9yhRlR6vA=",
+        "secret_nonce": "Y1LjR/1jgJXi1gtL",
+        "secret_scheme": "secret-hkdf-v1",
+        "wrapped_data_key": "kwF3YJhc6n6j4JVQryYzhg=="
+      },
+      "workspace_id": "ws-01FIXEDVECTOR0000000000000"
+    },
+    {
+      "key": "empty",
+      "plaintext": "",
+      "sealed": {
+        "secret_ciphertext": "tDH8pEK72PJX44B/tqiteA==",
+        "secret_nonce": "xL0uf/MVOeaKdywS",
+        "secret_scheme": "secret-hkdf-v1",
+        "wrapped_data_key": "7JwXpskQpsZTIlLMUdYf5w=="
+      },
+      "workspace_id": "ws-01FIXEDVECTOR0000000000000"
+    },
+    {
+      "key": "unicode",
+      "plaintext": "p\u00e4ss \u2603 multi\nline",
+      "sealed": {
+        "secret_ciphertext": "1v/HlrGhMNJXSTwDVxlS27MuKapPupwX67gxoZA7Qpgf8CMw",
+        "secret_nonce": "aaprmSJGd0tq7XFW",
+        "secret_scheme": "secret-hkdf-v1",
+        "wrapped_data_key": "x3h3BvVmANr8Q2+qaXb3BQ=="
+      },
+      "workspace_id": "ws-01FIXEDVECTOR0000000000001"
+    },
+    {
+      "key": "run:run-01FIXEDVECTOR00000000000",
+      "plaintext": "{\"region\": \"us-west-2\"}",
+      "sealed": {
+        "secret_ciphertext": "B+qxlBskNd+8XhBh60cDrhGQIZHe2sxpbHlY8MMW5cwFWreOfo52",
+        "secret_nonce": "t04sLMM7CfX0Gvac",
+        "secret_scheme": "secret-hkdf-v1",
+        "wrapped_data_key": "W4ZJfCniLbyALHMypViKKw=="
+      },
+      "workspace_id": "ws-01FIXEDVECTOR0000000000001"
+    }
+  ]
+}
