@@ -1,50 +1,6 @@
-import { ApiError } from '@webbpulse/api-client';
 import { describe, expect, it } from 'vitest';
 
-import {
-  GATE_REDIRECT_COOLDOWN_MS,
-  createGateSignIn,
-  isAuthorizerDenial,
-} from './gateDenial';
-
-/** An API error with a status and a body, as the shared client throws it. */
-function errorWith(status: number, body: unknown): ApiError {
-  return new ApiError({
-    status,
-    statusText: '',
-    body,
-    url: 'https://api.test/api/v1/workspaces',
-    method: 'GET',
-  });
-}
-
-describe('isAuthorizerDenial', () => {
-  it.each([
-    ['the parsed gateway body', errorWith(403, { message: 'Forbidden' })],
-    ['the gateway body as text', errorWith(403, '{"message":"Forbidden"}')],
-  ])('matches %s', (_label, error) => {
-    expect(isAuthorizerDenial(error)).toBe(true);
-  });
-
-  it.each([
-    ['a 401', errorWith(401, { message: 'Forbidden' })],
-    [
-      'the app envelope',
-      errorWith(403, {
-        success: false,
-        status: 403,
-        message: 'Forbidden',
-        request_id: 'r-1',
-      }),
-    ],
-    ['another message', errorWith(403, { message: 'Denied' })],
-    ['an empty body', errorWith(403, undefined)],
-    ['text that is not JSON', errorWith(403, 'Forbidden')],
-    ['a plain error', new Error('Forbidden')],
-  ])('does not match %s', (_label, error) => {
-    expect(isAuthorizerDenial(error)).toBe(false);
-  });
-});
+import { GATE_REDIRECT_COOLDOWN_MS, createGateSignIn } from './gateDenial';
 
 describe('createGateSignIn', () => {
   /** A sign-in handler over an in-memory store and a settable clock. */

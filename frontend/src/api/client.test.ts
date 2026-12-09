@@ -1,3 +1,4 @@
+import { isGatewayDenial } from '@webbpulse/api-client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -8,7 +9,7 @@ import {
   aVariable,
   aWorkspace,
 } from '../test-helpers/fixtures';
-import { mockFetch } from '../test-helpers/mockFetch';
+import { mockFetch, type RouteResponse } from '../test-helpers/mockFetch';
 import { TerraformApi, describeError, uploadConfigTarball } from './client';
 import { GATE_REDIRECT_MARK_KEY } from './gateDenial';
 
@@ -545,6 +546,35 @@ const REFRESHED = {
   body: { access_token: 'fresh-token', expires_in: 3600 },
 };
 
+const NO_SESSION = {
+  status: 401,
+  body: {
+    success: false,
+    status: 401,
+    message: 'No session.',
+    request_id: 'r-3',
+  },
+};
+
+/**
+ * A refresh route that signs in with a first token, then answers each later
+ * refresh with `later`.
+ *
+ * @param later - What every refresh after the first answers.
+ * @returns The route handler.
+ */
+function signedInThen(
+  later: typeof REFRESHED | typeof NO_SESSION
+): RouteResponse {
+  let calls = 0;
+  return () => {
+    calls += 1;
+    return calls === 1
+      ? { status: 200, body: { access_token: 'first-token', expires_in: 3600 } }
+      : later;
+  };
+}
+
 /** An API over a route table whose gate sign-in navigations are recorded. */
 function gatedApiOver(routes: Parameters<typeof mockFetch>[0]): {
   api: TerraformApi;
@@ -586,7 +616,7 @@ describe('TerraformApi authorizer denials', () => {
   it('refreshes once and replays once on a bare authorizer 403', async () => {
     let attempts = 0;
     const { api, transport, navigations } = gatedApiOver({
-      'POST /api/auth/refresh': REFRESHED,
+      'POST /api/auth/refresh': signedInThen(REFRESHED),
       'GET /api/v1/workspaces': () => {
         attempts += 1;
         return attempts === 1
@@ -594,11 +624,12 @@ describe('TerraformApi authorizer denials', () => {
           : { body: { items: [aWorkspace()] } };
       },
     });
+    await api.getAuthClient().refresh();
 
     const result = await api.listWorkspaces();
 
     expect(result.items).toHaveLength(1);
-    expect(countOf(transport, 'POST', '/api/auth/refresh')).toBe(1);
+    expect(countOf(transport, 'POST', '/api/auth/refresh')).toBe(2);
     expect(countOf(transport, 'GET', '/api/v1/workspaces')).toBe(2);
     expect(transport.requests.at(-1)?.headers.get('authorization')).toBe(
       'Bearer fresh-token'
@@ -608,19 +639,21 @@ describe('TerraformApi authorizer denials', () => {
 
   it('sends the page to the gate sign-in once when the replay is still denied', async () => {
     const { api, transport, navigations } = gatedApiOver({
-      'POST /api/auth/refresh': REFRESHED,
+      'POST /api/auth/refresh': signedInThen(REFRESHED),
       'GET /api/v1/workspaces': GATEWAY_DENIAL,
     });
+    await api.getAuthClient().refresh();
 
     const first = await api.listWorkspaces().catch((thrown: unknown) => thrown);
     const second = await api
       .listWorkspaces()
       .catch((thrown: unknown) => thrown);
 
-    expect(first).toMatchObject({ status: 403 });
-    expect(second).toMatchObject({ status: 403 });
+    expect(isGatewayDenial(first)).toBe(true);
+    expect(isGatewayDenial(second)).toBe(true);
+    expect(first).toMatchObject({ status: 401, gatewayStatus: 403 });
     expect(countOf(transport, 'GET', '/api/v1/workspaces')).toBe(4);
-    expect(countOf(transport, 'POST', '/api/auth/refresh')).toBe(2);
+    expect(countOf(transport, 'POST', '/api/auth/refresh')).toBe(3);
     expect(navigations).toEqual([
       `/_auth/login?next=${encodeURIComponent(
         `${window.location.pathname}${window.location.search}${window.location.hash}`
@@ -630,22 +663,30 @@ describe('TerraformApi authorizer denials', () => {
 
   it('does not navigate when the refresh finds no session', async () => {
     const { api, transport, navigations } = gatedApiOver({
-      'POST /api/auth/refresh': {
-        status: 401,
-        body: {
-          success: false,
-          status: 401,
-          message: 'No session.',
-          request_id: 'r-3',
-        },
-      },
+      'POST /api/auth/refresh': signedInThen(NO_SESSION),
+      'GET /api/v1/workspaces': GATEWAY_DENIAL,
+    });
+    await api.getAuthClient().refresh();
+
+    const error = await api.listWorkspaces().catch((thrown: unknown) => thrown);
+
+    expect(isGatewayDenial(error)).toBe(true);
+    expect(countOf(transport, 'GET', '/api/v1/workspaces')).toBe(1);
+    expect(api.getAuthClient().getAccessToken()).toBeNull();
+    expect(navigations).toEqual([]);
+  });
+
+  it('passes a denial of an anonymous request through untouched', async () => {
+    const { api, transport, navigations } = gatedApiOver({
+      'POST /api/auth/refresh': REFRESHED,
       'GET /api/v1/workspaces': GATEWAY_DENIAL,
     });
 
     const error = await api.listWorkspaces().catch((thrown: unknown) => thrown);
 
+    expect(isGatewayDenial(error)).toBe(false);
     expect(error).toMatchObject({ status: 403 });
-    expect(countOf(transport, 'GET', '/api/v1/workspaces')).toBe(1);
+    expect(countOf(transport, 'POST', '/api/auth/refresh')).toBe(0);
     expect(navigations).toEqual([]);
   });
 
