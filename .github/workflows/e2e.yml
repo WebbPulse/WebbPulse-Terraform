@@ -5,6 +5,9 @@ on:
     workflows: ["Deploy Backend", "Deploy Frontend", "Deploy Runner"]
     types: [completed]
     branches: [main, staging]
+  push:
+    branches: [staging, main]
+    paths: ["terraform/**"]
   workflow_dispatch:
 
 permissions:
