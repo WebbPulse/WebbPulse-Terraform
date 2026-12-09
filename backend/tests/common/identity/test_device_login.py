@@ -23,7 +23,7 @@ from app.common.core import auth
 from app.common.core.auth import ALL_SCOPES
 from app.common.db.identity_tables import identity_table_prefix
 from app.common.identity.package_glue import build_identity_settings, consent_theme
-from tests.conftest import person_headers, seed_user
+from tests.conftest import TOKEN_LIFETIME_SECONDS, person_headers, seed_user
 
 USER_ID = "user-device"
 GRANT_ID = "grant-1"
@@ -78,6 +78,7 @@ def device_headers(*, sid: str = GRANT_ID, auth_age: int = 0) -> dict[str, str]:
         "grant": "device",
         "sid": sid,
         "auth_time": str(int(time.time()) - auth_age),
+        "exp": str(int(time.time()) + TOKEN_LIFETIME_SECONDS),
     }
     return {REQUEST_CONTEXT_HEADER: json.dumps({"authorizer": {"jwt": {"claims": claims}}})}
 

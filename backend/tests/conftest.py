@@ -28,6 +28,8 @@ pytest_plugins = ["webbpulse.testing"]
 ENVIRONMENT = "test"
 TABLE_PREFIX = f"webbpulse-terraform-{ENVIRONMENT}"
 STATE_BUCKET = f"{TABLE_PREFIX}-state"
+TOKEN_LIFETIME_SECONDS = 3600
+"""How long a test token's `exp` claim stays in the future."""
 STATE_KMS_KEY_ARN = "arn:aws:kms:us-west-2:870550636948:key/00000000-0000-0000-0000-000000000000"
 ARTIFACTS_BUCKET = f"{TABLE_PREFIX}-artifacts"
 RUNNER_LOG_GROUP = f"/aws/ecs/{TABLE_PREFIX}-runner"
@@ -270,7 +272,8 @@ def person_headers(
     The gateway flattens every claim to a string, so `roles` goes down as the bracketed
     form and `scope` as the space-joined one, which is what `coerce_claims` parses back.
     `auth_age` is how many seconds ago the person signed in, stamped as `auth_time`; None
-    leaves the claim out, as an MCP OAuth token does.
+    leaves the claim out, as an MCP OAuth token does. `exp` lies an hour ahead, since
+    claims without a future expiry are refused.
     """
     from webbpulse.http import REQUEST_CONTEXT_HEADER
 
@@ -278,6 +281,7 @@ def person_headers(
         "sub": user_id,
         "scope": " ".join(ALL_SCOPES if scopes is None else scopes),
         "roles": json.dumps(list(roles)),
+        "exp": str(int(time.time()) + TOKEN_LIFETIME_SECONDS),
     }
     if auth_age is not None:
         claims["auth_time"] = str(int(time.time()) - auth_age)
