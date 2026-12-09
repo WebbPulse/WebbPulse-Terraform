@@ -17,7 +17,7 @@ jobs:
     uses: WebbPulse/.github/.github/workflows/e2e-local.yml@v3
     with:
       working-directory: backend
-      install-command: uv lock --upgrade-package webbpulse && uv sync --locked --group e2e
+      install-command: uv sync --locked --group e2e
       pytest-args: "--no-cov -n auto --dist loadgroup"
       codeartifact-domain: webbpulse
       codeartifact-repository: npm
