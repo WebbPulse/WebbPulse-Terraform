@@ -77,7 +77,7 @@ jobs:
           IS_PRODUCTION: ${{ github.ref_name == 'main' }}
           STAGING_ENABLED: ${{ vars.STAGING_DEPLOY_ENABLED }}
           ARTIFACT_BUCKET: ${{ vars.LAMBDA_ARTIFACT_BUCKET }}
-          DEPLOY_TARGETS: ${{ vars.LAMBDA_DEPLOY_TARGETS }}
+          ENV_SLUG: ${{ github.ref_name == 'main' && 'prod' || 'staging' }}
         run: |
           set -euo pipefail
           ENABLED=true
@@ -89,9 +89,22 @@ jobs:
             echo "::notice::vars.LAMBDA_ARTIFACT_BUCKET is not set on ${ENVIRONMENT}, so no zip is built."
             ENABLED=false
           fi
-          if [ -z "$DEPLOY_TARGETS" ]; then
-            echo "::notice::vars.LAMBDA_DEPLOY_TARGETS is not set on ${ENVIRONMENT}, so the zip is uploaded but no function is updated. It is the lambda_deploy_targets output, which is empty until the plane creates the -api and -worker functions."
-          fi
+          PREFIX="webbpulse-terraform-${ENV_SLUG}"
+          DEPLOY_TARGETS=$(jq -cn --arg prefix "$PREFIX" '{
+            ($prefix + "-api"): ["live"],
+            ($prefix + "-worker"): [
+              "live",
+              "run-confirmations",
+              "run-task-failures",
+              "vcs-ingest",
+              "github-webhooks",
+              "workspace-cleanup",
+              "aws-connect",
+              "run-notifications",
+              "vcs-run-reports",
+              "registry-ingest"
+            ]
+          }')
           {
             echo "environment=${ENVIRONMENT}"
             echo "enabled=${ENABLED}"
@@ -104,7 +117,7 @@ jobs:
     permissions:
       contents: read
       id-token: write
-    uses: WebbPulse/WebbPulse-Artifacts/.github/workflows/python-lambda-zip.yml@51d5aed5fc9374a7080989932af6c7a8328809e4
+    uses: WebbPulse/WebbPulse-Artifacts/.github/workflows/python-lambda-zip.yml@4314f7542d5a990168faad93b7cc154a48dd09b6
     with:
       environment: ${{ needs.zip-gate.outputs.environment }}
       artifact-name: webbpulse-terraform-api
@@ -119,11 +132,11 @@ jobs:
 
   zip-deploy:
     needs: [zip-gate, zip]
-    if: needs.zip-gate.outputs.deploy-targets != '' && needs.zip.outputs.skipped != 'true'
+    if: needs.zip.outputs.skipped != 'true'
     permissions:
       contents: read
       id-token: write
-    uses: WebbPulse/WebbPulse-Artifacts/.github/workflows/lambda-api-deploy.yml@51d5aed5fc9374a7080989932af6c7a8328809e4
+    uses: WebbPulse/WebbPulse-Artifacts/.github/workflows/lambda-api-deploy.yml@4314f7542d5a990168faad93b7cc154a48dd09b6
     with:
       environment: ${{ needs.zip-gate.outputs.environment }}
       s3-bucket: ${{ needs.zip.outputs.s3-bucket }}
