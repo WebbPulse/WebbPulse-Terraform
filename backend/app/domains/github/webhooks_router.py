@@ -1,6 +1,6 @@
 """The route GitHub posts App webhook deliveries to.
 
-It carries no authorizer and no admin guard. `WebhookSignatureMiddleware` wraps the
+It carries no authorizer and no admin guard. `GitHubSignatureMiddleware` wraps the
 whole application and refuses any delivery the App's secret did not sign before this
 module runs, so everything read here is GitHub's own signed payload. The route only
 queues: the fetch, the ingest and the report happen on the runs function, and GitHub
