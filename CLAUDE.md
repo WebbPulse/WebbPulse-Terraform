@@ -16,13 +16,14 @@ Design, runbooks and gotchas beyond this file live in the Standupless document
 
 ## Standards
 
-Typing targets are pyright `strict` and TypeScript `strict` plus
-`noUncheckedIndexedAccess`. Docstrings: Python Google style, TypeScript TSDoc,
+Python is checked at pyright `standard`, the intended level; don't raise it,
+write precisely typed code per the global typing standard. TypeScript targets
+`strict` plus `noUncheckedIndexedAccess`. Docstrings: Python Google style, TypeScript TSDoc,
 Terraform a `description` and explicit `type` on every variable and output.
 
 | Slice | Lint / format | Typecheck | Targeted tests |
 |---|---|---|---|
-| `backend/` | `uv run ruff format . && uv run ruff check .`, `uv run bandit -r app -ll` | `uv run pyright` (`typeCheckingMode: standard`, below target) | `uv run pytest tests/domains/<domain>` or one file |
+| `backend/` | `uv run ruff format . && uv run ruff check .`, `uv run bandit -r app -ll` | `uv run pyright` (`typeCheckingMode: standard`) | `uv run pytest tests/domains/<domain>` or one file |
 | `runner/` | `uv run ruff check app tests && uv run ruff format app tests` | `uv run pyright` (strict, tests included) | `uv run pytest tests/<file>` |
 | `frontend/` | `npm run lint && npm run format:check` | `npm run build` (`tsc -b` then Vite; there is no `type-check` script) | `npm run test:run -- <path>` |
 | `terraform/` | `terraform fmt -recursive` | `terraform init -backend=false && terraform validate` | none |
