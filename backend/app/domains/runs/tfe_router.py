@@ -208,18 +208,52 @@ def read_run(
     return document(tfe_runs.run_resource(run, held), included=_included(run, request, held))
 
 
+def _listed(value: str | None) -> frozenset[str]:
+    """The values of one comma separated `filter[...]` parameter, empty when it is absent."""
+    return frozenset(part.strip() for part in (value or "").split(",") if part.strip())
+
+
+def _matches(run: Mapping[str, Any], commit: str, statuses: frozenset[str], operations: frozenset[str]) -> bool:
+    """Whether a run passes the list's commit, status and operation filters.
+
+    Args:
+        run: A stored run row.
+        commit: The lowercased `search[commit]`, or empty for any commit.
+        statuses: The HCP statuses `filter[status]` names, or empty for any status.
+        operations: The operations `filter[operation]` names, or empty for any operation.
+
+    Returns:
+        True when every filter given matches. A commit matches only exactly, so a SHA
+        prefix and a run no commit triggered never match one.
+    """
+    if commit and (tfe_runs.commit_sha(run) or "").lower() != commit:
+        return False
+    if statuses and tfe_runs.run_status(run) not in statuses:
+        return False
+    return not operations or tfe_runs.run_operation(run) in operations
+
+
 @router.get("/workspaces/{workspace_id}/runs")
 def list_workspace_runs(
     request: Request,
     workspace_id: str = WorkspaceId,
     current: "AuthorizerClaims" = Depends(scopes(RUNS_READ)),
 ) -> Response:
-    """A workspace's runs, newest first, which the CLI walks to place its run in the queue."""
+    """A workspace's runs, newest first, which the CLI walks to place its run in the queue.
+
+    `search[commit]`, `filter[status]` and `filter[operation]` narrow the list before it
+    is paged, as on HCP; the filters take comma separated values.
+    """
     held = claims_scopes(current)
     try:
         runs = service.list_runs(workspace_id)
     except workspace_reads.WorkspaceNotFound as error:
         raise not_found("workspace") from error
+    params = request.query_params
+    commit = (params.get("search[commit]") or "").strip().lower()
+    statuses = _listed(params.get("filter[status]"))
+    operations = _listed(params.get("filter[operation]"))
+    runs = [run for run in runs if _matches(run, commit, statuses, operations)]
     page, meta = paginate(runs, request)
     return document([tfe_runs.run_resource(run, held) for run in page], meta=meta)
 
