@@ -1,6 +1,6 @@
 module "run_confirmations" {
   source  = "terraform.webbpulse.com/WebbPulse/platform-modules/aws//modules/sqs-queue"
-  version = "~> 2.33"
+  version = "~> 2.49"
 
   name = "${local.prefix}-run-confirmations"
 
@@ -11,7 +11,7 @@ module "run_confirmations" {
 
 module "run_notifications" {
   source  = "terraform.webbpulse.com/WebbPulse/platform-modules/aws//modules/sqs-queue"
-  version = "~> 2.33"
+  version = "~> 2.49"
 
   name = "${local.prefix}-run-notifications"
 

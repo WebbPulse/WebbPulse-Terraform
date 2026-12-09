@@ -1,6 +1,6 @@
 module "github_webhooks" {
   source  = "terraform.webbpulse.com/WebbPulse/platform-modules/aws//modules/sqs-queue"
-  version = "~> 2.33"
+  version = "~> 2.49"
 
   name = "${local.prefix}-github-webhooks"
 

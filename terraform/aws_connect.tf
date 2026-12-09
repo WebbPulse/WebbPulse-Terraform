@@ -41,7 +41,7 @@ resource "aws_sns_topic_policy" "aws_connect" {
 
 module "aws_connect" {
   source  = "terraform.webbpulse.com/WebbPulse/platform-modules/aws//modules/sqs-queue"
-  version = "~> 2.33"
+  version = "~> 2.49"
 
   name = "${local.prefix}-aws-connect"
 

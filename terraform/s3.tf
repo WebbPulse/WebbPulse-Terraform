@@ -1,6 +1,6 @@
 module "state" {
   source  = "terraform.webbpulse.com/WebbPulse/platform-modules/aws//modules/s3-bucket"
-  version = "~> 2.33"
+  version = "~> 2.49"
 
   bucket = "${local.prefix}-state"
 
@@ -19,7 +19,7 @@ module "state" {
 
 module "artifacts" {
   source  = "terraform.webbpulse.com/WebbPulse/platform-modules/aws//modules/s3-bucket"
-  version = "~> 2.33"
+  version = "~> 2.49"
 
   bucket = "${local.prefix}-artifacts"
 
