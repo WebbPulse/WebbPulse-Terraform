@@ -11,12 +11,9 @@
  */
 
 import {
-  ApiClient,
   isGatewayDenial,
-  type ApiClientOptions,
-  type ApiResponse,
+  type ApiError,
   type AuthTokenProvider,
-  type RequestOptions,
 } from '@webbpulse/api-client';
 
 /** Where the access gate serves its sign-in, on the site's own origin. */
@@ -96,67 +93,26 @@ export function browserGateSignIn(
   });
 }
 
-/** Options for {@link GateAwareApiClient}. */
-export interface GateAwareApiClientOptions extends Omit<
-  ApiClientOptions,
-  'treatGatewayDenialAsUnauthorized'
-> {
-  /** The token source the shared client refreshes on a denial. */
-  auth: AuthTokenProvider;
-  /** Called when a refreshed replay is still denied: the gate session ended. */
-  onGateSessionEnded: () => void;
-}
-
 /**
- * The shared API client with gateway denials read as a 401, sending the page
- * to the gate sign-in when the refreshed replay is still denied.
+ * Builds the shared client's `onUnauthorized` handler, which hears each
+ * request's final unauthorized outcome once, after the refresh and replay.
+ *
+ * A gateway denial that survived the replay while a token is still held means
+ * the gate's own cookies expired, so it sends the page to the gate sign-in. A
+ * refresh that found no session has already cleared the token, and a plain 401
+ * is the session ending; both are left to the session guards.
+ *
+ * @param tokens - The token source the shared client refreshes through.
+ * @param signIn - Sends the page to the gate sign-in.
+ * @returns The handler to pass as `onUnauthorized`.
  */
-export class GateAwareApiClient extends ApiClient {
-  private readonly tokens: AuthTokenProvider;
-
-  private readonly onGateSessionEnded: () => void;
-
-  /**
-   * @param options - The shared client's options, plus the gate handler.
-   */
-  constructor(options: GateAwareApiClientOptions) {
-    super({ ...options, treatGatewayDenialAsUnauthorized: true });
-    this.tokens = options.auth;
-    this.onGateSessionEnded = options.onGateSessionEnded;
-  }
-
-  /**
-   * Sends a request through the shared client, which refreshes and replays
-   * once on a gateway denial. A denial that still reaches here while a token
-   * is held came from the replay with a fresh token, so it calls
-   * `onGateSessionEnded`. When the refresh found no session the token is
-   * already cleared, and the denial passes through for the session guards.
-   *
-   * @param method - The HTTP method.
-   * @param path - The path, resolved against the base URL.
-   * @param options - The per request options.
-   * @returns The response of the original request or of its one replay.
-   * @throws {GatewayDenialError} A denial the refresh did not clear.
-   * @throws {ApiError} Any other failure, unchanged.
-   */
-  override async request<T = unknown>(
-    method: string,
-    path: string,
-    options: RequestOptions = {}
-  ): Promise<ApiResponse<T>> {
-    try {
-      return await super.request<T>(method, path, options);
-    } catch (error) {
-      if (
-        isGatewayDenial(error) &&
-        options.skipAuthRetry !== true &&
-        options.skipUnauthorizedHandling !== true &&
-        options.signal?.aborted !== true &&
-        this.tokens.getAccessToken() !== null
-      ) {
-        this.onGateSessionEnded();
-      }
-      throw error;
+export function gateSignInOnDenial(
+  tokens: Pick<AuthTokenProvider, 'getAccessToken'>,
+  signIn: () => void
+): (error: ApiError) => void {
+  return (error) => {
+    if (isGatewayDenial(error) && tokens.getAccessToken() !== null) {
+      signIn();
     }
-  }
+  };
 }

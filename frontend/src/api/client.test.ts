@@ -739,6 +739,29 @@ describe('TerraformApi authorizer denials', () => {
     expect(countOf(transport, 'GET', '/api/v1/workspaces')).toBe(2);
     expect(navigations).toEqual([]);
   });
+
+  it('does not send a 401 that survives the replay to the gate sign-in', async () => {
+    const { api, transport, navigations } = gatedApiOver({
+      'POST /api/auth/refresh': signedInThen(REFRESHED),
+      'GET /api/v1/workspaces': {
+        status: 401,
+        body: {
+          success: false,
+          status: 401,
+          message: 'Token revoked.',
+          request_id: 'r-6',
+        },
+      },
+    });
+    await api.getAuthClient().refresh();
+
+    const error = await api.listWorkspaces().catch((thrown: unknown) => thrown);
+
+    expect(isGatewayDenial(error)).toBe(false);
+    expect(error).toMatchObject({ status: 401 });
+    expect(countOf(transport, 'GET', '/api/v1/workspaces')).toBe(2);
+    expect(navigations).toEqual([]);
+  });
 });
 
 describe('uploadConfigTarball', () => {
