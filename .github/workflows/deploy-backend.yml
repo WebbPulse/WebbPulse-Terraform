@@ -128,7 +128,6 @@ jobs:
       handler: run.sh
       import-target: app.common.composition.app
       lockfile: backend/uv.lock
-      upgrade-packages: webbpulse
       aws-region: us-west-2
 
   zip-deploy:
