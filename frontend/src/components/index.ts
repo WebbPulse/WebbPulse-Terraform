@@ -62,6 +62,11 @@ export {
   type RequireAuthProps,
 } from './RequireAuth';
 export { RelativeTime, type RelativeTimeProps } from './RelativeTime';
+export {
+  RouteErrorBoundary,
+  RouteErrorFallback,
+  type RouteErrorBoundaryProps,
+} from './RouteErrorBoundary';
 export { RELATIVE_TIME_TICK_MS, useClock } from './useClock';
 export { RunLogs, type RunLogsProps } from './RunLogs';
 export { RunLogViewer, type RunLogViewerProps } from './RunLogViewer';

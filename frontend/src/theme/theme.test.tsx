@@ -2,25 +2,44 @@ import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { ThemeProvider } from './ThemeProvider';
-import { useTheme } from './themeContext';
+import { THEME_OPTIONS } from './themeOptions';
 import { ThemeToggle } from './ThemeToggle';
-import {
-  DEFAULT_THEME,
-  THEME_STORAGE_KEY,
-  otherTheme,
-  readStoredTheme,
-  resolveInitialTheme,
-  storeTheme,
-} from './theme';
+import { themeStore, useTheme } from './theme';
 
-/** A component that prints the theme it reads from the context. */
+const STORAGE_KEY = 'webbpulse-terraform-theme';
+
+/**
+ * A component that prints the preference and resolved theme it reads.
+ *
+ * @returns The readout.
+ */
 function ThemeReadout(): React.ReactElement {
-  const { theme } = useTheme();
-  return <span data-testid="readout">{theme}</span>;
+  const { preference, resolved } = useTheme();
+  return (
+    <span data-testid="readout">
+      {preference}:{resolved}
+    </span>
+  );
 }
 
-describe('theme storage', () => {
+/**
+ * Stubs `prefers-color-scheme` so it reports the given scheme.
+ *
+ * @param dark - Whether the browser prefers dark.
+ */
+function prefersDark(dark: boolean): void {
+  vi.stubGlobal(
+    'matchMedia',
+    vi.fn().mockReturnValue({
+      matches: dark,
+      media: '(prefers-color-scheme: dark)',
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    })
+  );
+}
+
+describe('themeStore', () => {
   beforeEach(() => {
     localStorage.clear();
     document.documentElement.removeAttribute('data-theme');
@@ -28,36 +47,59 @@ describe('theme storage', () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it('keeps the storage key earlier builds wrote', () => {
+    expect(THEME_OPTIONS.storageKey).toBe(STORAGE_KEY);
   });
 
   it('defaults to dark with nothing stored', () => {
-    expect(DEFAULT_THEME).toBe('dark');
-    expect(resolveInitialTheme()).toBe('dark');
-  });
+    themeStore.apply();
 
-  it('prefers a stored theme over the default', () => {
-    storeTheme('light');
-    expect(readStoredTheme()).toBe('light');
-    expect(resolveInitialTheme()).toBe('light');
-  });
-
-  it('ignores a stored value that is not a theme', () => {
-    localStorage.setItem(THEME_STORAGE_KEY, 'sepia');
-    expect(readStoredTheme()).toBeNull();
-    expect(resolveInitialTheme()).toBe('dark');
-  });
-
-  it('stays dark whatever the browser prefers', () => {
-    const matchMedia = vi.fn().mockReturnValue({
-      matches: true,
-      media: '(prefers-color-scheme: light)',
+    expect(themeStore.getSnapshot()).toEqual({
+      preference: 'dark',
+      resolved: 'dark',
     });
-    vi.stubGlobal('matchMedia', matchMedia);
+    expect(document.documentElement).toHaveAttribute('data-theme', 'dark');
+  });
 
-    expect(resolveInitialTheme()).toBe('dark');
-    expect(matchMedia).not.toHaveBeenCalled();
+  it('reads a raw value an earlier build stored', () => {
+    localStorage.setItem(STORAGE_KEY, 'light');
 
-    vi.unstubAllGlobals();
+    themeStore.apply();
+
+    expect(themeStore.getSnapshot()).toEqual({
+      preference: 'light',
+      resolved: 'light',
+    });
+    expect(document.documentElement).toHaveAttribute('data-theme', 'light');
+  });
+
+  it('ignores a stored value that is not a preference', () => {
+    localStorage.setItem(STORAGE_KEY, 'sepia');
+
+    expect(themeStore.getSnapshot().resolved).toBe('dark');
+  });
+
+  it('stays dark with nothing stored whatever the browser prefers', () => {
+    prefersDark(false);
+
+    themeStore.apply();
+
+    expect(document.documentElement).toHaveAttribute('data-theme', 'dark');
+  });
+
+  it('paints the resolved theme, never system, for a system preference', () => {
+    prefersDark(false);
+    themeStore.setPreference('system');
+
+    expect(localStorage.getItem(STORAGE_KEY)).toBe('system');
+    expect(themeStore.getSnapshot()).toEqual({
+      preference: 'system',
+      resolved: 'light',
+    });
+    expect(document.documentElement).toHaveAttribute('data-theme', 'light');
   });
 
   it('survives storage that throws', () => {
@@ -68,74 +110,54 @@ describe('theme storage', () => {
       throw new Error('Storage is blocked.');
     });
 
-    expect(readStoredTheme()).toBeNull();
-    expect(resolveInitialTheme()).toBe('dark');
+    expect(themeStore.getSnapshot().resolved).toBe('dark');
     expect(() => {
-      storeTheme('light');
+      themeStore.setPreference('light');
     }).not.toThrow();
-  });
-
-  it('names the other theme', () => {
-    expect(otherTheme('dark')).toBe('light');
-    expect(otherTheme('light')).toBe('dark');
+    expect(document.documentElement).toHaveAttribute('data-theme', 'light');
+    themeStore.setPreference('dark');
   });
 });
 
-describe('ThemeProvider', () => {
+describe('ThemeToggle', () => {
   beforeEach(() => {
     localStorage.clear();
-    document.documentElement.removeAttribute('data-theme');
+    themeStore.apply();
   });
 
-  it('puts the theme on the document as it mounts', () => {
+  it('switches, stores and paints the theme', async () => {
     render(
-      <ThemeProvider>
-        <ThemeReadout />
-      </ThemeProvider>
-    );
-
-    expect(document.documentElement).toHaveAttribute('data-theme', 'dark');
-    expect(screen.getByTestId('readout')).toHaveTextContent('dark');
-  });
-
-  it('switches, stores and applies the theme from the toggle', async () => {
-    render(
-      <ThemeProvider>
+      <>
         <ThemeToggle />
         <ThemeReadout />
-      </ThemeProvider>
+      </>
     );
 
     const toggle = screen.getByTestId('theme-toggle');
     expect(toggle).toHaveAttribute('aria-label', 'Switch to the light theme');
+    expect(screen.getByTestId('readout')).toHaveTextContent('dark:dark');
 
     await userEvent.click(toggle);
 
     expect(document.documentElement).toHaveAttribute('data-theme', 'light');
-    expect(screen.getByTestId('readout')).toHaveTextContent('light');
-    expect(localStorage.getItem(THEME_STORAGE_KEY)).toBe('light');
+    expect(screen.getByTestId('readout')).toHaveTextContent('light:light');
+    expect(localStorage.getItem(STORAGE_KEY)).toBe('light');
     expect(toggle).toHaveAttribute('aria-label', 'Switch to the dark theme');
 
     await userEvent.click(toggle);
+
     expect(document.documentElement).toHaveAttribute('data-theme', 'dark');
+    expect(localStorage.getItem(STORAGE_KEY)).toBe('dark');
   });
 
   it('starts from what a previous visit stored', () => {
-    localStorage.setItem(THEME_STORAGE_KEY, 'light');
+    localStorage.setItem(STORAGE_KEY, 'light');
 
-    render(
-      <ThemeProvider>
-        <ThemeReadout />
-      </ThemeProvider>
+    render(<ThemeToggle />);
+
+    expect(screen.getByTestId('theme-toggle')).toHaveAttribute(
+      'data-theme',
+      'light'
     );
-
-    expect(screen.getByTestId('readout')).toHaveTextContent('light');
-    expect(document.documentElement).toHaveAttribute('data-theme', 'light');
-  });
-
-  it('reads as dark outside a provider rather than throwing', () => {
-    render(<ThemeReadout />);
-
-    expect(screen.getByTestId('readout')).toHaveTextContent('dark');
   });
 });
