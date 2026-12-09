@@ -242,3 +242,9 @@ variable "oidc_signing_key_generations" {
     error_message = "Each oidc_signing_key_generations label must be 1 to 16 lowercase letters, digits or hyphens."
   }
 }
+
+variable "lambda_api_enabled" {
+  description = "Whether to create the -api and -worker zip functions. They are created from lambda/webbpulse-terraform-api/bootstrap.zip in the account's Lambda artifact bucket, which the backend deploy's zip job seeds on its first run, so set this to true only after that job has run in the environment. Code changes are ignored after create because the deploy job owns the code."
+  type        = bool
+  default     = false
+}

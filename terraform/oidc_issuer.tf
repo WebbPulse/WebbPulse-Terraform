@@ -43,7 +43,7 @@ data "aws_iam_policy_document" "oidc_signing_key" {
     condition {
       test     = "ArnNotEquals"
       variable = "aws:PrincipalArn"
-      values   = [local.runs_lambda_role_arn]
+      values   = [local.runs_lambda_role_arn, local.lambda_api_role_arn, local.lambda_worker_role_arn]
     }
   }
 }

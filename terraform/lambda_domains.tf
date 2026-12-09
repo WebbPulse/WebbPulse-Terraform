@@ -386,7 +386,7 @@ resource "aws_iam_role_policy" "lambda_domain" {
 }
 
 locals {
-  lambda_domain_environment = { for name in keys(local.lambda_domains) : name => merge(
+  lambda_domain_environment = { for name in concat(keys(local.lambda_domains), local.lambda_api_enabled ? ["api"] : []) : name => merge(
     {
       ENVIRONMENT  = var.environment
       SERVICE_NAME = "${local.project}-${name}"
@@ -451,7 +451,7 @@ locals {
     module.identity.identity_environment,
 
     local.identity_device_environment,
-    name == "runs" && local.access_gate_enabled ? {
+    contains(["runs", "api"], name) && local.access_gate_enabled ? {
       ORIGIN_VERIFY_PARAMETER = one(module.access_gate[*].origin_verify_ssm_parameter_name)
     } : {},
 
