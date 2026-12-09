@@ -16,6 +16,12 @@ verbatim on the state change event. Most stops are of a runner that already
 reported, whose token Step Functions has consumed, so a run that has left the
 stopped task's phase is left alone and a consumed token is work already done.
 
+A stop for a run that no longer exists is acknowledged too. The run row is written
+and read back consistently before its execution starts, so no task can stop before
+its run exists, and a workspace delete refuses while any of its runs is unfinished.
+A missing run is therefore one that finished and was deleted with its workspace,
+whose token is long resolved, and retrying it only parks the message.
+
 Raising is how a record is retried, exactly as on the confirmations queue, and only
 a genuinely unresolvable delivery parks on the dead letter queue.
 """
@@ -180,12 +186,15 @@ def handle_record(record: Mapping[str, Any], *, settings: Settings | None = None
 
     A stop this consumer has no business acting on is logged and dropped rather than
     retried: retrying would park a perfectly ordinary task stop on the dead letter
-    queue every time a run finishes normally.
+    queue every time a run finishes normally. A stop for a run that no longer exists
+    is dropped the same way, because only a finished run can be deleted.
+
+    Args:
+        record: One SQS record whose body the EventBridge rule built.
+        settings: Settings override, for the suite.
 
     Raises:
         MalformedTaskFailure: The body is not a usable task stop.
-        RunNotFound: No such run, so the delivery is retried in case it raced the
-            run row rather than being dropped with a token still live.
     """
     try:
         run_id, phase, task_token, error, cause = parse_body(record)
@@ -196,14 +205,21 @@ def handle_record(record: Mapping[str, Any], *, settings: Settings | None = None
         )
         return
 
-    sent = service.fail_phase_task(
-        run_id,
-        task_token,
-        error=error,
-        cause=cause,
-        expected_status=PHASE_STATUSES[phase],
-        settings=settings,
-    )
+    try:
+        sent = service.fail_phase_task(
+            run_id,
+            task_token,
+            error=error,
+            cause=cause,
+            expected_status=PHASE_STATUSES[phase],
+            settings=settings,
+        )
+    except service.RunNotFound:
+        _log.info(
+            "Ignoring a phase task stop for a run that no longer exists.",
+            extra={"event": "runs.task_failure.run_missing", "run_id": run_id, "phase": phase, "error": error},
+        )
+        return
     _log.info(
         "Handled a stopped phase task.",
         extra={"event": "runs.task_failure.handled", "run_id": run_id, "error": error, "sent": sent},

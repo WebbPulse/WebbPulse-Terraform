@@ -21,10 +21,10 @@
     "test:run": "vitest run"
   },
   "dependencies": {
-    "@webbpulse/api-client": ">=0.17.1 <1",
-    "@webbpulse/auth": ">=0.18.0 <1",
-    "@webbpulse/config": ">=0.13.0 <1",
-    "@webbpulse/discovery": ">=0.13.0 <1",
+    "@webbpulse/api-client": ">=0.23.0 <1",
+    "@webbpulse/auth": ">=0.32.0 <1",
+    "@webbpulse/config": ">=0.14.0 <1",
+    "@webbpulse/discovery": ">=0.13.20 <1",
     "@webbpulse/qrcode": ">=0.13.0 <1",
     "react": "^19.2.8",
     "react-dom": "^19.2.8",

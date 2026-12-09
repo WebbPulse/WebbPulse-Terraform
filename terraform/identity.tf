@@ -51,7 +51,7 @@ locals {
 
 module "identity" {
   source  = "terraform.webbpulse.com/WebbPulse/platform-modules/aws//modules/identity"
-  version = "~> 2.33"
+  version = "~> 2.49"
 
   name_prefix        = local.prefix
   issuer             = local.identity_issuer
@@ -99,10 +99,21 @@ module "identity" {
     }
   }
 
-  users_stream_enabled   = local.domain_functions_enabled
-  users_table_stream_arn = local.domain_functions_enabled ? module.dynamodb.stream_arns["users"] : null
-  identity_function_name = local.domain_functions_enabled ? module.lambda_domain["workspaces"].function_name : null
-  users_key_attribute    = "id"
+  users_stream_enabled        = local.domain_functions_enabled
+  users_table_stream_arn      = local.domain_functions_enabled ? module.dynamodb.stream_arns["users"] : null
+  identity_function_name      = local.identity_users_stream_on_lambda_api ? module.lambda_api[0].function_name : local.domain_functions_enabled ? module.lambda_domain["workspaces"].function_name : null
+  identity_function_qualifier = local.identity_users_stream_on_lambda_api ? module.lambda_api[0].alias_name : null
+  users_key_attribute         = "id"
+
+  additional_identity_roles = local.lambda_api_enabled ? {
+    api = {
+      role_name    = module.lambda_api[0].role_name
+      users_stream = local.identity_users_stream_on_lambda_api
+    }
+    worker = {
+      role_name = module.lambda_api[0].worker_role_name
+    }
+  } : {}
 
   tags = {
     Component = "identity"
@@ -120,6 +131,8 @@ module "identity" {
 }
 
 locals {
+  identity_users_stream_on_lambda_api = local.lambda_api_consumers_enabled && local.domain_functions_enabled
+
   identity_additional_table_grants = local.domain_functions_enabled ? merge({
     runs = {
       role_name = module.lambda_domain["runs"].role_id

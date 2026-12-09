@@ -10,6 +10,7 @@ the ECS event carried, and moto has no live token to fail.
 """
 
 import json
+import logging
 
 import pytest
 from fastapi.testclient import TestClient
@@ -207,14 +208,34 @@ def test_a_terminal_run_sends_nothing(events_client, recorded, created_run):
     assert client.calls == []
 
 
-def test_an_unknown_run_is_a_batch_item_failure(events_client, recorded):
-    """A stop that raced its run row is retried rather than dropped."""
-    recorded()
-    record = message("run-01JQZZZZZZZZZZZZZZZZZZZZZZ")
+def test_a_stop_for_a_missing_run_is_acknowledged(events_client, recorded, caplog):
+    """A stop for a deleted run is dropped with a log line, not retried into the dead letter queue.
 
-    response = post_batch(events_client, record)
+    Only a finished run can be deleted, with its workspace, so its token is already
+    resolved and there is nothing left to fail.
+    """
+    client = recorded()
+    run_id = "run-01JQZZZZZZZZZZZZZZZZZZZZZZ"
 
-    assert failed_ids(response) == {record["messageId"]}
+    with caplog.at_level(logging.INFO, logger=task_failures.__name__):
+        response = post_batch(events_client, message(run_id))
+
+    assert response.status_code == 200
+    assert response.json()[BATCH_FAILURES_KEY] == []
+    assert client.calls == []
+    missing = [entry for entry in caplog.records if getattr(entry, "event", "") == "runs.task_failure.run_missing"]
+    assert [getattr(entry, "run_id", "") for entry in missing] == [run_id]
+
+
+def test_a_real_failure_beside_a_missing_run_still_retries(events_client, recorded, created_run):
+    """Acknowledging missing runs does not swallow a real fault in the same batch."""
+    recorded("ThrottlingException")
+    missing = message("run-01JQZZZZZZZZZZZZZZZZZZZZZZ")
+    live = message(created_run["run_id"])
+
+    response = post_batch(events_client, missing, live)
+
+    assert failed_ids(response) == {live["messageId"]}
 
 
 @pytest.mark.parametrize(

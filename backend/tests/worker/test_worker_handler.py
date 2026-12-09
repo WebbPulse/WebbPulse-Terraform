@@ -1,0 +1,156 @@
+"""The worker handler: one batch in, routed by the alias it was invoked through.
+
+The same workspace cleanup message is handled on the `workspace-cleanup` alias and
+fails on `registry-ingest`, which is what proves the alias, not the message, chose
+the consumer. Failures come back as the `batchItemFailures` envelope the domain
+functions' events routes return, so retries and dead letter queues behave the same.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+from dataclasses import dataclass
+from typing import Any
+
+import pytest
+
+from app.common.composition.settings import Settings
+from app.worker import handler as worker
+
+FUNCTION_ARN = "arn:aws:lambda:us-west-2:123456789012:function:webbpulse-terraform-staging-worker"
+
+CONSUMERS = {
+    "run-confirmations": "runs",
+    "run-task-failures": "runs",
+    "vcs-ingest": "runs",
+    "github-webhooks": "runs",
+    "workspace-cleanup": "runs",
+    "aws-connect": "runs",
+    "run-notifications": "runs",
+    "vcs-run-reports": "runs",
+    "registry-ingest": "registry",
+}
+
+
+@dataclass(frozen=True)
+class FakeContext:
+    """A Lambda context carrying only the invoked ARN."""
+
+    invoked_function_arn: str
+
+
+@pytest.fixture(autouse=True)
+def _quiet_bootstrap(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Leave the suite's logging configuration alone when the handler bootstraps."""
+    monkeypatch.setattr(worker, "configure_logging", lambda *args, **kwargs: None)
+
+
+def _context(alias: str | None) -> FakeContext:
+    """The context of an invocation through `alias`, or through the unqualified ARN."""
+    return FakeContext(FUNCTION_ARN if alias is None else f"{FUNCTION_ARN}:{alias}")
+
+
+def _sqs(message_id: str, body: dict[str, Any]) -> dict[str, Any]:
+    """One SQS record carrying `body`."""
+    return {"messageId": message_id, "eventSource": "aws:sqs", "body": json.dumps(body)}
+
+
+def _cleanup(message_id: str) -> dict[str, Any]:
+    """A cleanup message for a workspace that is already gone, which purges nothing."""
+    return _sqs(message_id, {"kind": "workspace_cleanup", "workspace_id": "ws-gone", "run_ids": []})
+
+
+def _stream(event_id: str, event_name: str = "REMOVE") -> dict[str, Any]:
+    """One record from the runs table's stream."""
+    return {
+        "eventID": event_id,
+        "eventName": event_name,
+        "eventSource": "aws:dynamodb",
+        "dynamodb": {"OldImage": {"run_id": {"S": "run-gone"}}, "SequenceNumber": event_id},
+    }
+
+
+def _failed(response: dict[str, Any]) -> list[str]:
+    """The record ids a response asks the mapping to retry."""
+    return [item["itemIdentifier"] for item in response["batchItemFailures"]]
+
+
+def test_every_alias_names_its_consumer() -> None:
+    """The alias table is the contract the Terraform side builds its aliases from."""
+    assert {alias: route.consume.__name__.lstrip("_") for alias, route in worker.ROUTES.items()} == CONSUMERS
+    assert worker.ROUTES["vcs-run-reports"].source == "aws:dynamodb"
+    assert {route.source for alias, route in worker.ROUTES.items() if alias != "vcs-run-reports"} == {"aws:sqs"}
+
+
+def test_a_batch_goes_to_the_consumer_its_alias_names(settings: Settings) -> None:
+    """A cleanup is handled through the cleanup alias and fails through the registry's."""
+    event = {"Records": [_cleanup("m-1")]}
+
+    assert _failed(worker.handler(event, _context("workspace-cleanup"))) == []
+    assert _failed(worker.handler(event, _context("registry-ingest"))) == ["m-1"]
+
+
+def test_the_registry_alias_reaches_the_registry_consumer(caplog: pytest.LogCaptureFixture) -> None:
+    """The registry's batch summary is logged, so the registry loop handled it."""
+    with caplog.at_level(logging.INFO):
+        worker.handler({"Records": [_sqs("m-1", {"kind": "nonsense"})]}, _context("registry-ingest"))
+
+    events = {getattr(record, "event", None) for record in caplog.records}
+    assert "registry.events.batch" in events
+    assert "runs.events.batch" not in events
+
+
+def test_only_the_failing_records_are_retried(settings: Settings) -> None:
+    """A partial failure names the record that raised and only that one."""
+    event = {"Records": [_cleanup("m-1"), _sqs("m-2", {"kind": "nonsense"}), _cleanup("m-3")]}
+
+    assert _failed(worker.handler(event, _context("workspace-cleanup"))) == ["m-2"]
+
+
+def test_a_stream_batch_reaches_the_runs_stream_consumers(settings: Settings) -> None:
+    """Records from the runs table's stream are handled through the reports alias."""
+    event = {"Records": [_stream("1"), _stream("2", "INSERT")]}
+
+    assert _failed(worker.handler(event, _context("vcs-run-reports"))) == []
+
+
+def test_an_empty_batch_retries_nothing(settings: Settings) -> None:
+    """A batch with no records is acknowledged."""
+    assert worker.handler({"Records": []}, _context("run-confirmations")) == {"batchItemFailures": []}
+
+
+@pytest.mark.parametrize("alias", ["live", "$LATEST", "registry", "", None])
+def test_an_unknown_or_missing_alias_is_refused(alias: str | None) -> None:
+    """An invocation through no consumer's alias raises, so the whole batch is retried."""
+    with pytest.raises(worker.UnknownAlias):
+        worker.handler({"Records": [_cleanup("m-1")]}, _context(alias))
+
+
+def test_a_record_from_the_wrong_kind_of_source_is_refused() -> None:
+    """A queue message on the stream's alias, or a stream record on a queue's, raises."""
+    with pytest.raises(worker.UnexpectedEventSource):
+        worker.handler({"Records": [_cleanup("m-1")]}, _context("vcs-run-reports"))
+    with pytest.raises(worker.UnexpectedEventSource):
+        worker.handler({"Records": [_stream("1")]}, _context("run-notifications"))
+
+
+def test_a_refused_batch_changes_nothing_first(settings: Settings) -> None:
+    """The source check runs over every record before any is handled."""
+    event = {"Records": [_stream("1"), _cleanup("m-1")]}
+
+    with pytest.raises(worker.UnexpectedEventSource):
+        worker.dispatch(event, f"{FUNCTION_ARN}:vcs-run-reports", settings=settings)
+
+
+@pytest.mark.parametrize(
+    ("arn", "alias"),
+    [
+        (f"{FUNCTION_ARN}:vcs-ingest", "vcs-ingest"),
+        (f"{FUNCTION_ARN}:$LATEST", "$LATEST"),
+        (FUNCTION_ARN, ""),
+    ],
+)
+def test_the_alias_is_the_arns_qualifier(arn: str, alias: str) -> None:
+    """The qualifier is read from the ninth part of the ARN, or is empty without one."""
+    assert worker.invoked_alias(arn) == alias

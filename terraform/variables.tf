@@ -242,3 +242,20 @@ variable "oidc_signing_key_generations" {
     error_message = "Each oidc_signing_key_generations label must be 1 to 16 lowercase letters, digits or hyphens."
   }
 }
+
+variable "lambda_api_enabled" {
+  description = "Whether to create the -api and -worker zip functions. They are created from lambda/webbpulse-terraform-api/bootstrap.zip in the account's Lambda artifact bucket, which the backend deploy's zip job seeds on its first run, so set this to true only after that job has run in the environment. Code changes are ignored after create because the deploy job owns the code."
+  type        = bool
+  default     = false
+}
+
+variable "lambda_api_consumers_enabled" {
+  description = "Which functions consume the app's queues and streams. False, the default, leaves every worker event source mapping disabled, so the domain functions stay the only consumers. True is the cutover: it enables the worker's mappings, disables the domain functions' mappings in the same apply, and moves the identity users stream to the -api function's live alias along with its read grant. Requires lambda_api_enabled, and the worker must already be deployed in the environment."
+  type        = bool
+  default     = false
+
+  validation {
+    condition     = !var.lambda_api_consumers_enabled || var.lambda_api_enabled
+    error_message = "lambda_api_consumers_enabled needs lambda_api_enabled. Without the -api and -worker functions, the cutover would disable the domain functions' mappings and leave nothing consuming the queues."
+  }
+}

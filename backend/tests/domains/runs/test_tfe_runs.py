@@ -452,3 +452,93 @@ def test_settings_give_an_absolute_log_url(auth_client, created_run):
     assert parsed.scheme in ("http", "https")
     assert parsed.netloc
     assert get_settings().API_BASE_URL in url
+
+
+PR_HEAD = "a" * 40
+OTHER_HEAD = "b" * 40
+PUSH_SHA = "c" * 40
+
+
+def _vcs_run(workspace_id: str, config_version_id: str, *, plan_only: bool, **vcs: str) -> dict:
+    """A run created the way the ingest consumer creates one for a commit."""
+    return runs_service.create_run(
+        {"workspace_id": workspace_id, "config_version_id": config_version_id, "plan_only": plan_only},
+        actor=None,
+        source="vcs_pr" if "head_sha" in vcs else "vcs_push",
+        vcs={"repo": "octo/infra", "ref": "refs/heads/main", **vcs},
+    )
+
+
+def _listed_ids(auth_client, workspace_id: str, query: str) -> list[str]:
+    """The run ids a filtered workspace runs list answers with."""
+    response = auth_client.get(f"{API}/workspaces/{workspace_id}/runs?{query}")
+    assert response.status_code == 200, response.text
+    return [item["id"] for item in response.json()["data"]]
+
+
+def test_search_commit_returns_only_that_commits_runs(auth_client, workspace, uploaded_config_version, state_machine):
+    """Two pull requests' runs on one workspace: each commit finds only its own run."""
+    workspace_id = workspace["workspace_id"]
+    config_version_id = uploaded_config_version["config_version_id"]
+    first = _vcs_run(workspace_id, config_version_id, plan_only=True, sha="1" * 40, head_sha=PR_HEAD)
+    second = _vcs_run(workspace_id, config_version_id, plan_only=True, sha="2" * 40, head_sha=OTHER_HEAD)
+
+    assert _listed_ids(auth_client, workspace_id, f"search[commit]={PR_HEAD}") == [first["run_id"]]
+    assert _listed_ids(auth_client, workspace_id, f"search[commit]={OTHER_HEAD}") == [second["run_id"]]
+    assert _listed_ids(auth_client, workspace_id, f"search[commit]={PR_HEAD.upper()}") == [first["run_id"]]
+    response = auth_client.get(f"{API}/workspaces/{workspace_id}/runs?search[commit]={PR_HEAD}").json()
+    assert response["meta"]["pagination"]["total-count"] == 1
+    assert response["data"][0]["attributes"]["commit-sha"] == PR_HEAD
+
+
+def test_search_commit_never_matches_a_prefix_or_an_unknown_commit(
+    auth_client, workspace, uploaded_config_version, created_run
+):
+    """A SHA prefix, an unknown SHA and a run no commit triggered all answer an empty list."""
+    workspace_id = workspace["workspace_id"]
+    _vcs_run(workspace_id, uploaded_config_version["config_version_id"], plan_only=True, sha="1" * 40, head_sha=PR_HEAD)
+
+    assert _listed_ids(auth_client, workspace_id, f"search[commit]={PR_HEAD[:7]}") == []
+    assert _listed_ids(auth_client, workspace_id, f"search[commit]={'d' * 40}") == []
+    cli_run = auth_client.get(f"{API}/runs/{created_run['run_id']}").json()["data"]
+    assert cli_run["attributes"]["commit-sha"] is None
+
+
+def test_search_commit_finds_a_push_run_by_its_commit(auth_client, workspace, uploaded_config_version, state_machine):
+    """A push's run is for the pushed commit."""
+    workspace_id = workspace["workspace_id"]
+    pushed = _vcs_run(workspace_id, uploaded_config_version["config_version_id"], plan_only=False, sha=PUSH_SHA)
+
+    assert _listed_ids(auth_client, workspace_id, f"search[commit]={PUSH_SHA}") == [pushed["run_id"]]
+
+
+def test_filter_operation_narrows_by_operation(auth_client, workspace, uploaded_config_version, created_run):
+    """`filter[operation]` takes go-tfe's operation names, comma separated."""
+    workspace_id = workspace["workspace_id"]
+    speculative = _vcs_run(
+        workspace_id, uploaded_config_version["config_version_id"], plan_only=True, sha="1" * 40, head_sha=PR_HEAD
+    )
+
+    assert _listed_ids(auth_client, workspace_id, "filter[operation]=plan_only") == [speculative["run_id"]]
+    assert _listed_ids(auth_client, workspace_id, "filter[operation]=plan_and_apply") == [created_run["run_id"]]
+    assert set(_listed_ids(auth_client, workspace_id, "filter[operation]=plan_only,plan_and_apply")) == {
+        speculative["run_id"],
+        created_run["run_id"],
+    }
+    assert _listed_ids(auth_client, workspace_id, "filter[operation]=destroy") == []
+    assert _listed_ids(auth_client, workspace_id, f"search[commit]={PR_HEAD}&filter[operation]=plan_and_apply") == []
+
+
+def test_filter_status_narrows_by_hcp_status(auth_client, workspace, uploaded_config_version, created_run):
+    """`filter[status]` matches the status the run reads as, so a queued run reads `pending`."""
+    workspace_id = workspace["workspace_id"]
+    queued = _vcs_run(workspace_id, uploaded_config_version["config_version_id"], plan_only=False, sha=PUSH_SHA)
+    active = tfe_runs.run_status(runs_service.get_run(created_run["run_id"]))
+
+    assert active != "pending"
+    assert _listed_ids(auth_client, workspace_id, "filter[status]=pending") == [queued["run_id"]]
+    assert _listed_ids(auth_client, workspace_id, f"filter[status]={active}") == [created_run["run_id"]]
+    assert set(_listed_ids(auth_client, workspace_id, f"filter[status]=pending,{active}")) == {
+        queued["run_id"],
+        created_run["run_id"],
+    }

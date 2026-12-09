@@ -43,7 +43,7 @@ data "aws_iam_policy_document" "oidc_signing_key" {
     condition {
       test     = "ArnNotEquals"
       variable = "aws:PrincipalArn"
-      values   = [local.runs_lambda_role_arn]
+      values   = [local.runs_lambda_role_arn, local.lambda_api_role_arn, local.lambda_worker_role_arn]
     }
   }
 }
@@ -168,7 +168,7 @@ resource "aws_lambda_function" "oidc_issuer" {
 
 module "oidc_certificate" {
   source  = "terraform.webbpulse.com/WebbPulse/platform-modules/aws//modules/acm-certificate"
-  version = "~> 2.33"
+  version = "~> 2.49"
 
   providers = {
     aws         = aws
@@ -186,7 +186,7 @@ module "oidc_api" {
   count = local.oidc_issuer_count
 
   source  = "terraform.webbpulse.com/WebbPulse/platform-modules/aws//modules/http-api"
-  version = "~> 2.43"
+  version = "~> 2.49"
 
   name        = "${local.prefix}-oidc"
   description = "The control plane's OIDC issuer. Anonymous by design and never behind the access gate: Google and Azure fetch it unauthenticated"

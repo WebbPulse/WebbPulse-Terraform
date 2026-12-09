@@ -74,7 +74,7 @@ resource "aws_ssm_parameter" "provider_signing" {
 
 module "provider_release_role" {
   source  = "terraform.webbpulse.com/WebbPulse/platform-modules/aws//modules/github-actions-role"
-  version = "~> 2.33"
+  version = "~> 2.49"
 
   role_name        = "${local.prefix}-provider-release"
   role_description = "Signs provider releases with the KMS signing key, publishes its public key and uploads signed builds to the registry. Assumable only from the ${var.environment} environment of WebbPulse/terraform-provider-webbpulse."

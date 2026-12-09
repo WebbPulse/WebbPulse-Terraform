@@ -180,6 +180,36 @@ def test_a_signed_pull_request_is_queued_against_its_merge_ref(client, queue):
     assert message["default_branch"] == "staging"
 
 
+def test_a_base_branch_change_is_queued_as_one(client, queue):
+    """Moving a pull request to another base queues it against the new base, marked as a base change."""
+    payload = pull_request(action="edited") | {
+        "changes": {"base": {"ref": {"from": "tw/stack-01"}, "sha": {"from": BEFORE}}}
+    }
+    assert send(client, "pull_request", payload).status_code == 202
+    [message] = queued(queue)
+    assert message["base_changed"] is True
+    assert message["base_branch"] == "main"
+    assert message["head_sha"] == SHA
+    assert parse_message({"body": json.dumps(message)})["pr_number"] == 7
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [{"title": {"from": "Old title"}}, {"body": {"from": "Old body"}}, {}],
+    ids=["title", "body", "no-changes"],
+)
+def test_an_edit_that_keeps_the_base_queues_nothing(client, queue, changes):
+    """A title or body edit changes no plan, so it is acknowledged and dropped."""
+    assert send(client, "pull_request", pull_request(action="edited") | {"changes": changes}).status_code == 202
+    assert queued(queue) == []
+
+
+def test_an_ordinary_pull_request_is_not_a_base_change():
+    """Opening a pull request is not marked as a base change."""
+    message = delivery_message("pull_request", "d-1", pull_request())
+    assert message is not None and message["base_changed"] is False
+
+
 def test_a_ping_is_answered_and_not_queued(client, queue):
     """GitHub's ping on hook setup gets a 200."""
     assert send(client, "ping", {"zen": "Keep it logically awesome."}).status_code == 200

@@ -7,20 +7,29 @@ queue rather than being silently acknowledged.
 
 In the whole-surface application the runs domain registers the same path first,
 so there this route is shadowed; the suite drives `route_record` directly.
+
+`consume_batch` is the same per record loop for a caller holding the raw event, the
+worker function, which receives the queue's batch without the adapter in between.
 """
 
 from __future__ import annotations
 
 import json
+import logging
 from typing import Any, Callable, Mapping
 
 from fastapi import APIRouter
-from webbpulse.events import register_stream_consumer
+from webbpulse.events import batch_item_failures, event_records, record_id, register_stream_consumer
 
 from ....common.composition.settings import Settings
 from . import providers, sync, tags
 
+_log = logging.getLogger(__name__)
+
 Handler = Callable[[Mapping[str, Any], Settings | None], None]
+
+LOG_EVENT = "registry.events.batch"
+"""The structured `event` every batch summary is logged under."""
 
 
 class UnknownRecordKind(Exception):
@@ -89,6 +98,42 @@ def route_record(record: Mapping[str, Any], *, settings: Settings | None = None)
     handler(record, settings)
 
 
+def consume_batch(event: Mapping[str, Any], *, settings: Settings | None = None) -> dict[str, Any]:
+    """Route every record in one batch, returning the failures the mapping should retry.
+
+    The same loop, log lines and envelope as the events route's shared per record
+    consumer, so a batch fails the same records whichever way it arrived.
+
+    Args:
+        event: One SQS batch, as Lambda delivers it.
+        settings: The settings the consumers resolve their tables and queues from.
+
+    Returns:
+        The `batchItemFailures` envelope naming every record that raised.
+    """
+    records = event_records(event)
+    failures: list[str] = []
+    for record in records:
+        try:
+            route_record(record, settings=settings)
+        except Exception:
+            _log.exception(
+                "Handling a stream record failed; the event source mapping will retry it.",
+                extra={"event": f"{LOG_EVENT}.record_failed", "record_id": record_id(record)},
+            )
+            failures.append(record_id(record))
+    _log.info(
+        "Handled a stream batch.",
+        extra={
+            "event": LOG_EVENT,
+            "records": len(records),
+            "handled": len(records) - len(failures),
+            "failed": len(failures),
+        },
+    )
+    return dict(batch_item_failures(failures))
+
+
 def build_router(settings: Settings | None = None) -> APIRouter:
     """The events router, mounted unprefixed at the adapter's pass-through path."""
     router = APIRouter()
@@ -97,8 +142,8 @@ def build_router(settings: Settings | None = None) -> APIRouter:
         """Handle one record against this domain's settings."""
         route_record(record, settings=settings)
 
-    register_stream_consumer(router, consume, log_event="registry.events.batch")
+    register_stream_consumer(router, consume, log_event=LOG_EVENT)
     return router
 
 
-__all__ = ["HANDLERS", "Handler", "UnknownRecordKind", "build_router", "route_record"]
+__all__ = ["HANDLERS", "LOG_EVENT", "Handler", "UnknownRecordKind", "build_router", "consume_batch", "route_record"]

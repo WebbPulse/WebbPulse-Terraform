@@ -2,8 +2,10 @@
 
 Every VCS run gets a check run named `webbpulse-terraform/<workspace>` on its commit,
 created when the run first appears and updated on each status change. One aggregate
-check, `webbpulse-terraform`, sums up every bound workspace's run for that commit, and
-a pull request gets one comment, found again by a hidden marker and edited in place.
+check, `webbpulse-terraform`, sums up every bound workspace's newest run on that exact
+commit, so it stays in progress until each of them finishes; a run on another commit,
+or one a newer run of the same commit superseded, never concludes it. A pull request
+gets one comment, found again by a hidden marker and edited in place.
 The comment leads with the newest commit's runs and keeps every earlier commit's
 runs in a collapsed section, each read from the table rather than an index, so a run
 that finished shows finished wherever it is listed. Creating the comment is claimed
@@ -42,7 +44,7 @@ from __future__ import annotations
 
 import logging
 import time
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any, Final
@@ -335,66 +337,6 @@ def upsert_check_run(
         reader.client.update_check_run(reader.repository, existing[0], status=state.status, **fields)
 
 
-def _newest_matching(workspace_id: str, match: Any, *, settings: Settings) -> dict[str, Any] | None:
-    """The workspace's newest run that `match` accepts, among its newest few."""
-    table = repositories.runs(settings)
-    for index, item in enumerate(
-        table.iter_query(Key("workspace_id").eq(workspace_id), index_name=RUNS_BY_WORKSPACE_INDEX, ascending=False)
-    ):
-        if index >= RUN_SCAN_LIMIT:
-            return None
-        if item.get("run_id") and match(item):
-            return dict(item)
-    return None
-
-
-def sibling_runs(run: Mapping[str, Any], *, by_pull_request: bool, settings: Settings) -> list[dict[str, Any]]:
-    """The newest run per bound workspace from the same commit, or the same pull request.
-
-    Each comes back with the workspace's `name` added as `workspace_name`.
-    """
-    vcs = run.get("vcs") or {}
-    repository_id = str(vcs.get("repository_id", ""))
-
-    def match(item: Mapping[str, Any]) -> bool:
-        """Whether a run came from the same commit, or the same pull request."""
-        other = item.get("vcs") or {}
-        if str(item.get("source")) != str(run.get("source")) or str(other.get("repository_id", "")) != repository_id:
-            return False
-        if by_pull_request:
-            return other.get("pr_number") is not None and int(other["pr_number"]) == int(vcs["pr_number"])
-        return str(other.get("sha", "")) == str(vcs.get("sha", ""))
-
-    found = []
-    for workspace in workspace_vcs.bound_workspaces(str(vcs.get("repo", "")), repository_id, settings=settings):
-        newest = _newest_matching(str(workspace["workspace_id"]), match, settings=settings)
-        if newest is not None:
-            newest["workspace_name"] = str(workspace.get("name", workspace["workspace_id"]))
-            found.append(newest)
-    return sorted(found, key=lambda item: item["workspace_name"])
-
-
-def with_current(siblings: list[dict[str, Any]], run: Mapping[str, Any], workspace_name: str) -> list[dict[str, Any]]:
-    """The sibling runs with this run's current state in its workspace's place.
-
-    The siblings are read off a secondary index, which trails the table, so the run
-    being reported can come back a status behind or be missing altogether. The run
-    in hand is the newest word on itself, so it replaces its workspace's entry
-    unless that entry is a newer run.
-    """
-    workspace_id = str(run["workspace_id"])
-    run_id = str(run["run_id"])
-    kept = [
-        item
-        for item in siblings
-        if str(item.get("workspace_id")) != workspace_id or str(item.get("run_id", "")) > run_id
-    ]
-    if any(str(item.get("workspace_id")) == workspace_id for item in kept):
-        return kept
-    kept.append(dict(run) | {"workspace_name": workspace_name})
-    return sorted(kept, key=lambda item: item["workspace_name"])
-
-
 def skipped_workspaces(runs: Iterable[Mapping[str, Any]]) -> list[dict[str, str]]:
     """The workspaces the runs' uploads matched but could not run, by name, once each."""
     found: dict[str, str] = {}
@@ -611,23 +553,35 @@ def status_rank(run: Mapping[str, Any]) -> int:
     return STATUS_RANK.get(str(run.get("status", "")), len(STATUS_RANK))
 
 
-def pull_request_runs(
-    run: Mapping[str, Any], *, settings: Settings, workspace_name: str | None = None
+def _bound_runs(
+    run: Mapping[str, Any],
+    match: Callable[[Mapping[str, Any]], bool],
+    *,
+    settings: Settings,
+    workspace_name: str | None,
 ) -> list[dict[str, Any]]:
-    """Every recent run of the pull request on the bound workspaces, read consistently.
+    """Every recent run on the bound workspaces that `match` accepts, read consistently.
 
     The `by_workspace` index only finds the runs and trails the table, so each one
-    is read again from the table itself. A run in hand that is further along than
-    its row, or missing from the index, is merged in, so a report never shows a
-    run behind the state it is reporting. Each run gets its workspace's `name` as
-    `workspace_name`.
+    is read again from the table itself. The run in hand is merged in when `match`
+    accepts it and it is further along than its row, or missing from the index, so
+    a report never shows a run behind the state it is reporting.
+
+    Args:
+        run: The run being reported.
+        match: Which runs to keep, judged on the index's copy of each.
+        settings: The environment's settings.
+        workspace_name: The reported run's workspace name, for when its row is not found.
+
+    Returns:
+        The runs, oldest first, each with its workspace's `name` as `workspace_name`.
     """
     vcs = run.get("vcs") or {}
-    repository_id = str(vcs.get("repository_id", ""))
-    number = int(vcs["pr_number"])
     names: dict[str, str] = {}
     table = repositories.runs(settings)
-    for workspace in workspace_vcs.bound_workspaces(str(vcs.get("repo", "")), repository_id, settings=settings):
+    for workspace in workspace_vcs.bound_workspaces(
+        str(vcs.get("repo", "")), str(vcs.get("repository_id", "")), settings=settings
+    ):
         name = str(workspace.get("name", workspace["workspace_id"]))
         for index, item in enumerate(
             table.iter_query(
@@ -638,25 +592,86 @@ def pull_request_runs(
         ):
             if index >= RUN_SCAN_LIMIT:
                 break
-            other = item.get("vcs") or {}
-            if (
-                item.get("run_id")
-                and str(item.get("source")) == SOURCE_PR
-                and str(other.get("repository_id", "")) == repository_id
-                and other.get("pr_number") is not None
-                and int(other["pr_number"]) == number
-            ):
+            if item.get("run_id") and match(item):
                 names[str(item["run_id"])] = name
     fresh = table.get_many(list(names), key_attribute="run_id", consistent=True) if names else {}
     found = {run_id: dict(item) | {"workspace_name": names[run_id]} for run_id, item in fresh.items()}
     run_id = str(run.get("run_id", ""))
-    if run_id and run.get("workspace_id"):
+    if run_id and run.get("workspace_id") and match(run):
         current = found.get(run_id)
         if current is None:
             found[run_id] = dict(run) | {"workspace_name": workspace_name or str(run["workspace_id"])}
         elif status_rank(run) > status_rank(current):
             found[run_id] = current | dict(run) | {"workspace_name": current["workspace_name"]}
     return sorted(found.values(), key=lambda item: str(item["run_id"]))
+
+
+def _same_stream(run: Mapping[str, Any], item: Mapping[str, Any]) -> bool:
+    """Whether `item` came from the same source and repository as `run`."""
+    return str(item.get("source")) == str(run.get("source")) and str(
+        (item.get("vcs") or {}).get("repository_id", "")
+    ) == str((run.get("vcs") or {}).get("repository_id", ""))
+
+
+def pull_request_runs(
+    run: Mapping[str, Any], *, settings: Settings, workspace_name: str | None = None
+) -> list[dict[str, Any]]:
+    """Every recent run of the pull request on the bound workspaces, read consistently.
+
+    Args:
+        run: A pull request run being reported.
+        settings: The environment's settings.
+        workspace_name: The reported run's workspace name, for when its row is not found.
+
+    Returns:
+        The pull request's runs, oldest first, each with its workspace's `name` as `workspace_name`.
+    """
+    number = int((run.get("vcs") or {})["pr_number"])
+
+    def match(item: Mapping[str, Any]) -> bool:
+        """Whether a run belongs to the same pull request."""
+        other = (item.get("vcs") or {}).get("pr_number")
+        return (
+            str(item.get("source")) == SOURCE_PR
+            and _same_stream(run, item)
+            and other is not None
+            and int(other) == number
+        )
+
+    return _bound_runs(run, match, settings=settings, workspace_name=workspace_name)
+
+
+def commit_runs(
+    run: Mapping[str, Any], *, settings: Settings, workspace_name: str | None = None
+) -> list[dict[str, Any]]:
+    """The newest run per bound workspace on the reported run's commit, read consistently.
+
+    The commit is the one the checks land on: a pull request's head, or the pushed
+    commit. A pull request whose head was planned again, against a newer merge
+    commit, counts only the newer run of each workspace, so an older run of the
+    same head can never stand in for one still planning.
+
+    Args:
+        run: The run being reported.
+        settings: The environment's settings.
+        workspace_name: The reported run's workspace name, for when its row is not found.
+
+    Returns:
+        One run per workspace that has a run on the commit, ordered by workspace name.
+    """
+    commit = commit_of(run)
+
+    def match(item: Mapping[str, Any]) -> bool:
+        """Whether a run came from the same commit."""
+        return _same_stream(run, item) and commit_of(item) == commit
+
+    return _newest_per_workspace(_bound_runs(run, match, settings=settings, workspace_name=workspace_name))
+
+
+def superseded_on_commit(run: Mapping[str, Any]) -> bool:
+    """Whether a newer run on the run's own commit superseded it, which then owns the commit's aggregate."""
+    by = superseded_sha(run)
+    return bool(by) and by == commit_of(run)
 
 
 def publish_comment(
@@ -753,18 +768,19 @@ def publish(reader: GitHubReader, run: Mapping[str, Any], *, settings: Settings)
         external_id=str(run["run_id"]),
     )
 
-    siblings = with_current(sibling_runs(run, by_pull_request=False, settings=settings), run, workspace_name)
-    skipped = skipped_workspaces(siblings)
-    overall = aggregate_state(siblings, skipped)
-    upsert_check_run(
-        reader,
-        sha,
-        CHECK_NAME,
-        overall,
-        CheckRunOutput(title=overall.title, summary=runs_table(siblings, settings, skipped)),
-        details_url=None,
-        external_id=None,
-    )
+    if not superseded_on_commit(run):
+        siblings = commit_runs(run, settings=settings, workspace_name=workspace_name)
+        skipped = skipped_workspaces(siblings)
+        overall = aggregate_state(siblings, skipped)
+        upsert_check_run(
+            reader,
+            sha,
+            CHECK_NAME,
+            overall,
+            CheckRunOutput(title=overall.title, summary=runs_table(siblings, settings, skipped)),
+            details_url=None,
+            external_id=None,
+        )
 
     if str(run.get("source")) == SOURCE_PR:
         publish_comment(reader, run, settings=settings, workspace_name=workspace_name)
@@ -922,6 +938,7 @@ __all__ = [
     "app_reader",
     "comment_body",
     "commit_of",
+    "commit_runs",
     "head_commit",
     "publish",
     "publish_comment",
@@ -933,9 +950,8 @@ __all__ = [
     "report_run",
     "report_upload",
     "run_url",
-    "sibling_runs",
     "skipped_workspaces",
+    "superseded_on_commit",
     "upload_as_run",
     "verified_commit",
-    "with_current",
 ]

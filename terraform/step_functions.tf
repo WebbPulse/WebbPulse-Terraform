@@ -58,7 +58,7 @@ variable "run_concurrency_cap" {
 
 module "run_state_machine" {
   source  = "terraform.webbpulse.com/WebbPulse/platform-modules/aws//modules/step-functions"
-  version = "~> 2.33"
+  version = "~> 2.49"
 
   name = "${local.prefix}-run"
 
