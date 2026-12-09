@@ -17,15 +17,15 @@ credential for Slack and Discord.
 from __future__ import annotations
 
 import ipaddress
+import math
 import socket
 import ssl
 from dataclasses import dataclass
-from datetime import datetime, timezone
-from email.utils import parsedate_to_datetime
 from typing import Final, Mapping
 from urllib.parse import SplitResult, urlsplit, urlunsplit
 
 import httpx
+from webbpulse.http import parse_retry_after
 
 TIMEOUT_SECONDS: Final = 10.0
 """Slack and Discord answer in well under a second; a slow generic receiver gets ten."""
@@ -83,18 +83,18 @@ def _transport() -> httpx.BaseTransport | None:
     return None
 
 
-def _retry_after(value: str | None) -> int | None:
-    """Seconds from a `Retry-After` header in either of its two forms, or `None`."""
-    if not value:
-        return None
-    text = value.strip()
-    if text.isdigit():
-        return int(text)
-    try:
-        delta = parsedate_to_datetime(text) - datetime.now(timezone.utc)
-    except (TypeError, ValueError):
-        return None
-    return max(0, int(delta.total_seconds()))
+def _retry_after(response: httpx.Response) -> int | None:
+    """Whole seconds a response's `Retry-After` asks for, rounded up, or `None`.
+
+    Args:
+        response: The receiver's answer.
+
+    Returns:
+        The wait `webbpulse.http.parse_retry_after` reads from either header form, rounded
+        up so an SQS delay never undercuts it, or `None` when the header is absent or invalid.
+    """
+    seconds = parse_retry_after(response)
+    return None if seconds is None else math.ceil(seconds)
 
 
 def _checked_addresses(host: str, port: int) -> list[str] | SendResult:
@@ -147,7 +147,7 @@ def _send_to(
         status_code=response.status_code,
         error=error,
         response_excerpt=excerpt,
-        retry_after=_retry_after(response.headers.get("retry-after")),
+        retry_after=_retry_after(response),
     )
 
 
