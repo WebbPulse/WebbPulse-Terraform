@@ -18,7 +18,7 @@ from webbpulse.events import BATCH_FAILURES_KEY, events_path
 
 from app.common.composition.wiring import build_domain_app
 from app.common.db import repositories
-from app.common.db.tables import CONFIG_VERSIONS, local_table_name, table_definition
+from app.common.db.tables import CONFIG_VERSIONS, TABLE_SPECS
 from app.domains.runs import reporting, vcs
 from app.domains.runs import service as runs_service
 from app.domains.runs.consumers import ingest
@@ -144,9 +144,8 @@ def test_the_config_version_is_read_by_its_table_key_alone(settings, bind, state
     The table's `by_workspace` index is keyed on `workspace_id`, which is what let
     moto accept the extra key; the real schema in `terraform/dynamodb.tf` does not.
     """
-    physical = local_table_name(CONFIG_VERSIONS, "test")
-    definition = table_definition(CONFIG_VERSIONS, physical)
-    assert [part["AttributeName"] for part in definition["KeySchema"]] == ["config_version_id"]
+    spec = TABLE_SPECS[CONFIG_VERSIONS]
+    assert (spec.partition_key.name, spec.sort_key) == ("config_version_id", None)
     bind()
     [run_id] = deliver(upload(settings, claims(), tarball()), settings)
     assert runs_service.get_run(run_id, settings=settings)["status"] == "planning"

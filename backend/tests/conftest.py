@@ -86,11 +86,12 @@ import webbpulse.storage  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 from moto import mock_aws  # noqa: E402
 from moto.secretsmanager.models import FakeSecret, SecretsManagerBackend  # noqa: E402
+from webbpulse.dynamodb import create_tables  # noqa: E402
 from webbpulse.identity.api_keys import API_KEY_TABLE, mint  # noqa: E402
 
 from app.common.composition import settings as settings_module  # noqa: E402
 from app.common.core.auth import ALL_SCOPES, RUN_TOKEN_TENANT, RUNNER_SCOPE, api_key_store  # noqa: E402
-from app.common.db.tables import ALL_TABLES, local_table_name, table_definition  # noqa: E402
+from app.common.db.tables import TABLE_SPECS, local_prefix  # noqa: E402
 
 REGION = "us-west-2"
 
@@ -104,9 +105,7 @@ def create_all_tables() -> None:
     that looks deliberate.
     """
     client = boto3.client("dynamodb", region_name=REGION)
-    for logical in ALL_TABLES:
-        physical = local_table_name(logical, ENVIRONMENT)
-        client.create_table(**table_definition(logical, physical))
+    create_tables(client, TABLE_SPECS.values(), local_prefix(ENVIRONMENT), wait=False, allow_aws=True)
     client.create_table(**API_KEY_TABLE.create_table_request(TABLE_PREFIX))
 
 

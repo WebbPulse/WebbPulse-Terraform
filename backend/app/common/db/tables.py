@@ -1,4 +1,4 @@
-"""Every DynamoDB table this control plane owns, and its CreateTable spec.
+"""Every DynamoDB table this control plane owns, as a `webbpulse.dynamodb.TableSpec`.
 
 One registry, so the test suite, the local table script and the Terraform stack
 describe the same shapes. Table names come from the environment rather than from
@@ -7,7 +7,9 @@ a prefix, because the stack names each table explicitly in the contract.
 
 from __future__ import annotations
 
-from typing import Any, Final
+from typing import Final
+
+from webbpulse.dynamodb import IndexSpec, KeyAttribute, TableSpec, table_name
 
 WORKSPACES: Final = "workspaces"
 RUNS: Final = "runs"
@@ -71,187 +73,91 @@ A row in the runs table rather than a table of its own, because a single counter
 does not justify a table and the contract pins it here.
 """
 
-_SPECS: Final[dict[str, dict[str, Any]]] = {
-    WORKSPACES: {
-        "BillingMode": "PAY_PER_REQUEST",
-        "KeySchema": [{"AttributeName": "workspace_id", "KeyType": "HASH"}],
-        "AttributeDefinitions": [
-            {"AttributeName": "workspace_id", "AttributeType": "S"},
-            {"AttributeName": "name", "AttributeType": "S"},
-            {"AttributeName": "vcs_repo_key", "AttributeType": "S"},
-            {"AttributeName": "vcs_repository_id", "AttributeType": "S"},
-        ],
-        "GlobalSecondaryIndexes": [
-            {
-                "IndexName": WORKSPACES_BY_NAME_INDEX,
-                "KeySchema": [{"AttributeName": "name", "KeyType": "HASH"}],
-                "Projection": {"ProjectionType": "ALL"},
-            },
-            {
-                "IndexName": WORKSPACES_BY_VCS_REPO_INDEX,
-                "KeySchema": [{"AttributeName": "vcs_repo_key", "KeyType": "HASH"}],
-                "Projection": {"ProjectionType": "ALL"},
-            },
-            {
-                "IndexName": WORKSPACES_BY_VCS_REPOSITORY_ID_INDEX,
-                "KeySchema": [{"AttributeName": "vcs_repository_id", "KeyType": "HASH"}],
-                "Projection": {"ProjectionType": "ALL"},
-            },
-        ],
-    },
-    RUNS: {
-        "BillingMode": "PAY_PER_REQUEST",
-        "KeySchema": [{"AttributeName": "run_id", "KeyType": "HASH"}],
-        "AttributeDefinitions": [
-            {"AttributeName": "run_id", "AttributeType": "S"},
-            {"AttributeName": "workspace_id", "AttributeType": "S"},
-            {"AttributeName": "created_at", "AttributeType": "S"},
-            {"AttributeName": "collection", "AttributeType": "S"},
-        ],
-        "GlobalSecondaryIndexes": [
-            {
-                "IndexName": RUNS_BY_WORKSPACE_INDEX,
-                "KeySchema": [
-                    {"AttributeName": "workspace_id", "KeyType": "HASH"},
-                    {"AttributeName": "created_at", "KeyType": "RANGE"},
-                ],
-                "Projection": {"ProjectionType": "ALL"},
-            },
-            {
-                "IndexName": RUNS_BY_RECENCY_INDEX,
-                "KeySchema": [
-                    {"AttributeName": "collection", "KeyType": "HASH"},
-                    {"AttributeName": "run_id", "KeyType": "RANGE"},
-                ],
-                "Projection": {"ProjectionType": "ALL"},
-            },
-        ],
-    },
-    VARIABLES: {
-        "BillingMode": "PAY_PER_REQUEST",
-        "KeySchema": [
-            {"AttributeName": "workspace_id", "KeyType": "HASH"},
-            {"AttributeName": "key", "KeyType": "RANGE"},
-        ],
-        "AttributeDefinitions": [
-            {"AttributeName": "workspace_id", "AttributeType": "S"},
-            {"AttributeName": "key", "AttributeType": "S"},
-        ],
-    },
-    CONFIG_VERSIONS: {
-        "BillingMode": "PAY_PER_REQUEST",
-        "KeySchema": [{"AttributeName": "config_version_id", "KeyType": "HASH"}],
-        "AttributeDefinitions": [
-            {"AttributeName": "config_version_id", "AttributeType": "S"},
-            {"AttributeName": "workspace_id", "AttributeType": "S"},
-            {"AttributeName": "created_at", "AttributeType": "S"},
-        ],
-        "GlobalSecondaryIndexes": [
-            {
-                "IndexName": CONFIG_VERSIONS_BY_WORKSPACE_INDEX,
-                "KeySchema": [
-                    {"AttributeName": "workspace_id", "KeyType": "HASH"},
-                    {"AttributeName": "created_at", "KeyType": "RANGE"},
-                ],
-                "Projection": {"ProjectionType": "ALL"},
-            }
-        ],
-    },
-    USERS: {
-        "BillingMode": "PAY_PER_REQUEST",
-        "KeySchema": [{"AttributeName": "id", "KeyType": "HASH"}],
-        "AttributeDefinitions": [
-            {"AttributeName": "id", "AttributeType": "S"},
-            {"AttributeName": "email_lower", "AttributeType": "S"},
-        ],
-        "GlobalSecondaryIndexes": [
-            {
-                "IndexName": USERS_BY_EMAIL_INDEX,
-                "KeySchema": [{"AttributeName": "email_lower", "KeyType": "HASH"}],
-                "Projection": {"ProjectionType": "ALL"},
-            }
-        ],
-    },
-    GITHUB: {
-        "BillingMode": "PAY_PER_REQUEST",
-        "KeySchema": [
-            {"AttributeName": "pk", "KeyType": "HASH"},
-            {"AttributeName": "sk", "KeyType": "RANGE"},
-        ],
-        "AttributeDefinitions": [
-            {"AttributeName": "pk", "AttributeType": "S"},
-            {"AttributeName": "sk", "AttributeType": "S"},
-        ],
-    },
-    VCS_UPLOADS: {
-        "BillingMode": "PAY_PER_REQUEST",
-        "KeySchema": [{"AttributeName": "upload_id", "KeyType": "HASH"}],
-        "AttributeDefinitions": [{"AttributeName": "upload_id", "AttributeType": "S"}],
-    },
-    PROJECTS: {
-        "BillingMode": "PAY_PER_REQUEST",
-        "KeySchema": [{"AttributeName": "project_id", "KeyType": "HASH"}],
-        "AttributeDefinitions": [
-            {"AttributeName": "project_id", "AttributeType": "S"},
-            {"AttributeName": "name_key", "AttributeType": "S"},
-        ],
-        "GlobalSecondaryIndexes": [
-            {
-                "IndexName": PROJECTS_BY_NAME_INDEX,
-                "KeySchema": [{"AttributeName": "name_key", "KeyType": "HASH"}],
-                "Projection": {"ProjectionType": "ALL"},
-            }
-        ],
-    },
-    REGISTRY: {
-        "BillingMode": "PAY_PER_REQUEST",
-        "KeySchema": [
-            {"AttributeName": "pk", "KeyType": "HASH"},
-            {"AttributeName": "sk", "KeyType": "RANGE"},
-        ],
-        "AttributeDefinitions": [
-            {"AttributeName": "pk", "AttributeType": "S"},
-            {"AttributeName": "sk", "AttributeType": "S"},
-        ],
-    },
-    NOTIFICATION_CONFIGURATIONS: {
-        "BillingMode": "PAY_PER_REQUEST",
-        "KeySchema": [
-            {"AttributeName": "workspace_id", "KeyType": "HASH"},
-            {"AttributeName": "notification_id", "KeyType": "RANGE"},
-        ],
-        "AttributeDefinitions": [
-            {"AttributeName": "workspace_id", "AttributeType": "S"},
-            {"AttributeName": "notification_id", "AttributeType": "S"},
-        ],
-    },
-    AUDIT: {
-        "BillingMode": "PAY_PER_REQUEST",
-        "KeySchema": [
-            {"AttributeName": "tenant_id", "KeyType": "HASH"},
-            {"AttributeName": "event_id", "KeyType": "RANGE"},
-        ],
-        "AttributeDefinitions": [
-            {"AttributeName": "tenant_id", "AttributeType": "S"},
-            {"AttributeName": "event_id", "AttributeType": "S"},
-            {"AttributeName": "target_key", "AttributeType": "S"},
-        ],
-        "GlobalSecondaryIndexes": [
-            {
-                "IndexName": AUDIT_TARGET_INDEX,
-                "KeySchema": [
-                    {"AttributeName": "target_key", "KeyType": "HASH"},
-                    {"AttributeName": "event_id", "KeyType": "RANGE"},
-                ],
-                "Projection": {"ProjectionType": "ALL"},
-            }
-        ],
-    },
-}
-
 GITHUB_TTL_ATTRIBUTE: Final = "expires_at"
 """The GitHub table's TTL attribute. Terraform enables it; a read checks it too,
 because DynamoDB deletes expired rows up to days late."""
+
+REGISTRY_TTL_ATTRIBUTE: Final = "expires_at"
+"""The epoch seconds attribute DynamoDB expires a registry row on. Terraform enables it."""
+
+TABLE_SPECS: Final[dict[str, TableSpec]] = {
+    WORKSPACES: TableSpec(
+        logical_name=WORKSPACES,
+        partition_key=KeyAttribute("workspace_id"),
+        gsis=(
+            IndexSpec(WORKSPACES_BY_NAME_INDEX, KeyAttribute("name")),
+            IndexSpec(WORKSPACES_BY_VCS_REPO_INDEX, KeyAttribute("vcs_repo_key")),
+            IndexSpec(WORKSPACES_BY_VCS_REPOSITORY_ID_INDEX, KeyAttribute("vcs_repository_id")),
+        ),
+    ),
+    RUNS: TableSpec(
+        logical_name=RUNS,
+        partition_key=KeyAttribute("run_id"),
+        gsis=(
+            IndexSpec(RUNS_BY_WORKSPACE_INDEX, KeyAttribute("workspace_id"), KeyAttribute("created_at")),
+            IndexSpec(RUNS_BY_RECENCY_INDEX, KeyAttribute("collection"), KeyAttribute("run_id")),
+        ),
+    ),
+    VARIABLES: TableSpec(
+        logical_name=VARIABLES,
+        partition_key=KeyAttribute("workspace_id"),
+        sort_key=KeyAttribute("key"),
+    ),
+    CONFIG_VERSIONS: TableSpec(
+        logical_name=CONFIG_VERSIONS,
+        partition_key=KeyAttribute("config_version_id"),
+        gsis=(
+            IndexSpec(
+                CONFIG_VERSIONS_BY_WORKSPACE_INDEX,
+                KeyAttribute("workspace_id"),
+                KeyAttribute("created_at"),
+            ),
+        ),
+    ),
+    USERS: TableSpec(
+        logical_name=USERS,
+        partition_key=KeyAttribute("id"),
+        gsis=(IndexSpec(USERS_BY_EMAIL_INDEX, KeyAttribute("email_lower")),),
+    ),
+    GITHUB: TableSpec(
+        logical_name=GITHUB,
+        partition_key=KeyAttribute("pk"),
+        sort_key=KeyAttribute("sk"),
+        ttl_attribute=GITHUB_TTL_ATTRIBUTE,
+    ),
+    VCS_UPLOADS: TableSpec(
+        logical_name=VCS_UPLOADS,
+        partition_key=KeyAttribute("upload_id"),
+        ttl_attribute=VCS_UPLOADS_TTL_ATTRIBUTE,
+    ),
+    REGISTRY: TableSpec(
+        logical_name=REGISTRY,
+        partition_key=KeyAttribute("pk"),
+        sort_key=KeyAttribute("sk"),
+        ttl_attribute=REGISTRY_TTL_ATTRIBUTE,
+    ),
+    NOTIFICATION_CONFIGURATIONS: TableSpec(
+        logical_name=NOTIFICATION_CONFIGURATIONS,
+        partition_key=KeyAttribute("workspace_id"),
+        sort_key=KeyAttribute("notification_id"),
+    ),
+    PROJECTS: TableSpec(
+        logical_name=PROJECTS,
+        partition_key=KeyAttribute("project_id"),
+        gsis=(IndexSpec(PROJECTS_BY_NAME_INDEX, KeyAttribute("name_key")),),
+    ),
+    AUDIT: TableSpec(
+        logical_name=AUDIT,
+        partition_key=KeyAttribute("tenant_id"),
+        sort_key=KeyAttribute("event_id"),
+        gsis=(IndexSpec(AUDIT_TARGET_INDEX, KeyAttribute("target_key"), KeyAttribute("event_id")),),
+        ttl_attribute=AUDIT_TTL_ATTRIBUTE,
+    ),
+}
+"""Every table's keys, indexes and TTL, keyed by logical name.
+
+Streams are left to Terraform, which attaches the consumers that read them.
+"""
 
 ALL_TABLES: Final = (
     WORKSPACES,
@@ -269,17 +175,29 @@ ALL_TABLES: Final = (
 """Every logical table, in creation order. The suite and the local script walk it."""
 
 
+def local_prefix(environment: str = "development") -> str:
+    """The table name prefix of one environment when nothing has named its tables.
+
+    Args:
+        environment: The environment name, such as `development` or `test`.
+
+    Returns:
+        `webbpulse-terraform-<environment>`, the prefix the contract names tables under.
+    """
+    return f"webbpulse-terraform-{environment}"
+
+
 def local_table_name(logical_name: str, environment: str = "development") -> str:
     """The name a table takes when nothing in the environment has named it.
 
     The contract names each table `webbpulse-terraform-<env>-<logical>`, and the
     local script and the suite derive the same shape rather than restating it.
+
+    Args:
+        logical_name: The table's logical name, one of `ALL_TABLES`.
+        environment: The environment name.
+
+    Returns:
+        The physical table name.
     """
-    return f"webbpulse-terraform-{environment}-{logical_name}"
-
-
-def table_definition(logical_name: str, physical_name: str) -> dict[str, Any]:
-    """A CreateTable request for one logical table under a physical name."""
-    spec = {key: value for key, value in _SPECS[logical_name].items()}
-    spec["TableName"] = physical_name
-    return spec
+    return table_name(logical_name, local_prefix(environment))
