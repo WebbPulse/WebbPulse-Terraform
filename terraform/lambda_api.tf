@@ -1,5 +1,7 @@
 locals {
-  lambda_api_enabled = var.lambda_api_bootstrap_artifact_key != ""
+  lambda_api_enabled = var.lambda_api_enabled
+
+  lambda_api_artifact_name = "webbpulse-terraform-api"
 
   lambda_artifact_bucket = "webbpulse-lambda-artifacts-${data.aws_caller_identity.current.account_id}-${var.aws_region}"
 
@@ -134,7 +136,7 @@ module "lambda_api" {
 
   artifact = {
     s3_bucket = local.lambda_artifact_bucket
-    s3_key    = var.lambda_api_bootstrap_artifact_key
+    s3_key    = "lambda/${local.lambda_api_artifact_name}/bootstrap.zip"
   }
 
   handler     = "run.sh"
@@ -192,7 +194,7 @@ resource "aws_iam_role_policy_attachment" "lambda_api_deploy" {
 }
 
 output "lambda_api_function_names" {
-  description = "The -api function and each worker's name, empty until lambda_api_bootstrap_artifact_key is set"
+  description = "The -api function and each worker's name, empty until lambda_api_enabled is true"
   value       = local.lambda_api_enabled ? merge({ api = module.lambda_api[0].function_name }, { for key, worker in module.lambda_api[0].workers : key => worker.function_name }) : {}
 }
 
