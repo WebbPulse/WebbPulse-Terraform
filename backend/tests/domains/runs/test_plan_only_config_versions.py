@@ -347,7 +347,7 @@ def test_backfill_splits_legacy_vcs_rows_and_is_idempotent(vcs_workspace):
 
     dry = backfill(table)
     assert (dry["eligible"], dry["pull_requests"], dry["pushes"], dry["updated"]) == (2, 1, 1, 0)
-    assert rows.get({"config_version_id": pull_request})["source"] == "vcs"
+    assert (rows.get({"config_version_id": pull_request}) or {})["source"] == "vcs"
 
     after = None
     updated = 0
