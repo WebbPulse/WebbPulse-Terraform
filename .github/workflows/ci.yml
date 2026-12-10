@@ -303,7 +303,9 @@ jobs:
     name: Standards
     permissions:
       contents: read
-    uses: WebbPulse/.github/.github/workflows/standards.yml@f1abd15f83d8ebc0137a58f0c103283cd3ceb67c # v3.51.0
+    uses: WebbPulse/.github/.github/workflows/standards.yml@e754c2053e5b6411c0ab7faf47aa1f2dfb898dff # v3.54.0
+    with:
+      tooling-ref: e754c2053e5b6411c0ab7faf47aa1f2dfb898dff
 
   all-checks-passed:
     name: all-checks-passed
