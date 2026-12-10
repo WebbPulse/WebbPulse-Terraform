@@ -27,7 +27,7 @@ describe('legal pages', () => {
     ['/terms', 'Terms of Service', LEGAL_VERSIONS.terms],
     ['/privacy', 'Privacy Policy', LEGAL_VERSIONS.privacy],
   ])(
-    'serves %s with its title, version and placeholder notice',
+    'serves %s with its title, version and final text',
     (path, title, version) => {
       renderAt(path);
 
@@ -35,7 +35,8 @@ describe('legal pages', () => {
         screen.getByRole('heading', { level: 1, name: title })
       ).toBeInTheDocument();
       expect(screen.getByText(`Version ${version}.`)).toBeInTheDocument();
-      expect(screen.getByRole('note')).toHaveTextContent('Placeholder text');
+      expect(screen.queryByRole('note')).not.toBeInTheDocument();
+      expect(document.body.textContent).not.toMatch(/placeholder|\[CONFIRM\]/i);
       expect(document.title).toBe(`${title} | WebbPulse Terraform`);
     }
   );
@@ -43,17 +44,58 @@ describe('legal pages', () => {
   it('links the contact address from the page it sits on', () => {
     renderAt('/privacy');
 
-    const contact = screen.getByRole('link', { name: LEGAL_CONTACT_EMAIL });
-    expect(contact).toHaveAttribute('href', `mailto:${LEGAL_CONTACT_EMAIL}`);
+    const contacts = screen.getAllByRole('link', { name: LEGAL_CONTACT_EMAIL });
+    expect(contacts.length).toBeGreaterThan(0);
+    for (const contact of contacts) {
+      expect(contact).toHaveAttribute('href', `mailto:${LEGAL_CONTACT_EMAIL}`);
+    }
+  });
+
+  it.each([
+    [
+      '/terms',
+      'Who we are',
+      'Tyler Webb, an individual doing business as WebbPulse',
+    ],
+    [
+      '/terms',
+      'Governing law',
+      'governed by the laws of the State of California',
+    ],
+    [
+      '/privacy',
+      'Who runs WebbPulse Terraform',
+      'Tyler Webb, an individual doing business as WebbPulse',
+    ],
+    ['/privacy', 'Where it lives', 'AWS Price List API'],
+  ])(
+    'states on %s, under %s, the settled wording',
+    (path, heading, wording) => {
+      renderAt(path);
+
+      const section = screen.getByRole('region', { name: new RegExp(heading) });
+      expect(section).toHaveTextContent(wording);
+    }
+  );
+
+  it('links each document to the other from its body', () => {
+    renderAt('/terms');
+    const main = screen.getByRole('main');
+    expect(
+      within(main).getAllByRole('link', { name: 'Privacy Policy' })[0]
+    ).toHaveAttribute('href', '/privacy');
   });
 
   it('anchors each section by its heading', () => {
     renderAt('/terms');
 
     const section = screen.getByRole('region', {
-      name: '3. Your infrastructure and state',
+      name: '5. Your cloud accounts, credentials and costs',
     });
-    expect(section).toHaveAttribute('id', '3-your-infrastructure-and-state');
+    expect(section).toHaveAttribute(
+      'id',
+      '5-your-cloud-accounts-credentials-and-costs'
+    );
   });
 
   it('ends with the legal footer', () => {

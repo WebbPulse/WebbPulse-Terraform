@@ -1,7 +1,6 @@
 /**
  * The control plane's frame around the shared legal page: the public header,
- * a placeholder notice while the real text is pending, the product's type
- * scale and the legal footer.
+ * the product's type scale and the legal footer.
  */
 
 import { useEffect } from 'react';
@@ -13,7 +12,7 @@ import { Mark } from '../../components/Layout';
 import {
   LEGAL_CONTACT_EMAIL,
   LEGAL_EFFECTIVE_DATE,
-  LEGAL_TEXT_IS_PLACEHOLDER,
+  LEGAL_EFFECTIVE_DATE_TIME,
   LEGAL_TITLES,
   LEGAL_VERSIONS,
   type LegalDocument,
@@ -34,26 +33,6 @@ export interface LegalDocumentPageProps {
   summary: string;
   /** The page's sections, usually {@link DocumentSection} elements. */
   children: React.ReactNode;
-}
-
-/**
- * A notice that the text is a placeholder, shown until the real text lands.
- *
- * @returns The notice, or nothing once the text is real.
- */
-function PlaceholderNotice(): React.ReactElement | null {
-  if (!LEGAL_TEXT_IS_PLACEHOLDER) {
-    return null;
-  }
-  return (
-    <p
-      role="note"
-      className="rounded-md border border-line-strong bg-raised px-3 py-2 text-sm text-text-strong"
-    >
-      Placeholder text. This page shows the structure of the final document and
-      is not the agreement that will govern the service.
-    </p>
-  );
 }
 
 /**
@@ -109,9 +88,9 @@ export function LegalDocumentPage({
       title={title}
       summary={summary}
       effectiveDate={LEGAL_EFFECTIVE_DATE}
+      effectiveDateTime={LEGAL_EFFECTIVE_DATE_TIME}
       effectiveDateLabel={`Version ${LEGAL_VERSIONS[which]}.`}
       contactEmail={LEGAL_CONTACT_EMAIL}
-      kicker={<PlaceholderNotice />}
       shell={publicShell}
       classNames={{
         article: 'space-y-10',

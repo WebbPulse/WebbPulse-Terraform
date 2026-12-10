@@ -4,10 +4,6 @@ The text itself ships in the frontend bundle under `frontend/src/pages/legal/`, 
 carries the same version strings as `CURRENT_LEGAL_VERSIONS`. A version names one
 wording: changing the text means a new version here and there, and every person whose
 recorded acceptance names an older one is asked to accept again.
-
-The current versions are placeholders until the owner supplies the real text, and say
-so in their names, so an acceptance recorded against them is never mistaken for one
-against the real terms.
 """
 
 from __future__ import annotations
@@ -25,8 +21,8 @@ LEGAL_DOCUMENTS: Final[tuple[LegalDocument, ...]] = get_args(LegalDocument)
 """Every legal document, in the order a page lists them."""
 
 CURRENT_LEGAL_VERSIONS: Final[Mapping[LegalDocument, str]] = {
-    "terms": "2026-12-09-placeholder",
-    "privacy": "2026-12-09-placeholder",
+    "terms": "2026-12-09",
+    "privacy": "2026-12-09",
 }
 """The version of each document a person must have accepted. Mirrors the frontend's
 `LEGAL_VERSIONS`, which `tests/common/test_legal.py` holds it to."""

@@ -77,6 +77,7 @@ def test_a_version_bump_asks_for_acceptance_again(person: TestClient, monkeypatc
     """Once a document's version moves on, the earlier acceptance no longer counts."""
     assert person.post("/api/v1/legal/acceptance", json={"versions": _current()}).status_code == 200
 
+    accepted_terms = legal.CURRENT_LEGAL_VERSIONS["terms"]
     bumped = {**legal.CURRENT_LEGAL_VERSIONS, "terms": "2027-01-01"}
     monkeypatch.setattr(legal, "CURRENT_LEGAL_VERSIONS", bumped)
     monkeypatch.setattr("app.domains.workspaces.legal_router.CURRENT_LEGAL_VERSIONS", bumped)
@@ -85,7 +86,7 @@ def test_a_version_bump_asks_for_acceptance_again(person: TestClient, monkeypatc
     assert body["outstanding"] == ["terms"]
     terms = body["documents"][0]
     assert terms["current_version"] == "2027-01-01"
-    assert terms["accepted_version"] == "2026-12-09-placeholder"
+    assert terms["accepted_version"] == accepted_terms
 
     accepted = person.post("/api/v1/legal/acceptance", json={"versions": dict(bumped)})
     assert accepted.status_code == 200
