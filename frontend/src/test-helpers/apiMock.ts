@@ -74,6 +74,8 @@ export function createApiMock(): ApiMock {
     'exportAuditEvents',
     'createApiKey',
     'revokeApiKey',
+    'getLegalAcceptance',
+    'acceptLegalDocuments',
     'listModules',
     'createModule',
     'getModule',

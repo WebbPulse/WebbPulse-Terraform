@@ -7,6 +7,8 @@ import { useAuth } from '@webbpulse/auth/react';
 import { ThemeToggle } from '../theme';
 import { BrandMark, Wordmark } from './Brand';
 import { Button } from './Button';
+import { LegalAcceptancePrompt } from './LegalAcceptancePrompt';
+import { LegalFooter } from './LegalFooter';
 import { RailGroupLabel, RailLink } from './RailLink';
 import { RouteErrorBoundary } from './RouteErrorBoundary';
 import { WorkspaceNav } from './WorkspaceNav';
@@ -350,10 +352,12 @@ export function Layout(): React.ReactElement {
             id="main"
             className="mx-auto w-full max-w-6xl flex-1 px-4 py-6 md:px-8"
           >
+            <LegalAcceptancePrompt />
             <RouteErrorBoundary>
               <Outlet />
             </RouteErrorBoundary>
           </main>
+          <LegalFooter />
         </div>
       </div>
     </WorkspaceNavContext.Provider>

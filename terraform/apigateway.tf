@@ -66,6 +66,10 @@ locals {
       "GET /api/v1/audit-events"        = { integration = "workspaces" }
       "GET /api/v1/audit-events/export" = { integration = "workspaces" }
     },
+    {
+      "GET /api/v1/legal/acceptance"  = { integration = "workspaces" }
+      "POST /api/v1/legal/acceptance" = { integration = "workspaces" }
+    },
   )
 
   runs_routes = {

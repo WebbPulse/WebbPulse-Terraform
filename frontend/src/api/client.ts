@@ -30,6 +30,8 @@ import type {
   GitHubAppStatus,
   Installation,
   InstallationCallback,
+  LegalAcceptanceCreate,
+  LegalAcceptanceStatus,
   InstallationList,
   InstallStart,
   LoginAuthorization,
@@ -837,6 +839,33 @@ export class TerraformApi {
   /** Lists the caller's own API keys, newest first, revoked and expired ones included. */
   async listApiKeys(options: RequestOptions = {}): Promise<ApiKeyList> {
     const response = await this.client.get<ApiKeyList>('/api-keys', options);
+    return response.data;
+  }
+
+  /** Reads which legal documents the caller has accepted and which they still owe. */
+  async getLegalAcceptance(
+    options: RequestOptions = {}
+  ): Promise<LegalAcceptanceStatus> {
+    const response = await this.client.get<LegalAcceptanceStatus>(
+      '/legal/acceptance',
+      options
+    );
+    return response.data;
+  }
+
+  /**
+   * Records that the caller accepted these versions. Rejects with
+   * `LEGAL_ACCEPTANCE_REQUIRED` when they are not the current ones.
+   */
+  async acceptLegalDocuments(
+    body: LegalAcceptanceCreate,
+    options: RequestOptions = {}
+  ): Promise<LegalAcceptanceStatus> {
+    const response = await this.client.post<LegalAcceptanceStatus>(
+      '/legal/acceptance',
+      body,
+      options
+    );
     return response.data;
   }
 

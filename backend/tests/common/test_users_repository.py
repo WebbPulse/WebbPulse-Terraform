@@ -6,6 +6,8 @@ flows drive: verifying an address, and keeping the lookup index in step with it.
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
+
 import pytest
 
 from app.common.db.users import User, UserRepository
@@ -127,3 +129,29 @@ def test_a_malformed_address_is_still_refused(address: str) -> None:
     """Relaxing the reserved domain check must not let a non address onto the row."""
     with pytest.raises(ValueError):
         User(id="user-1", email=address)
+
+
+def test_a_legal_acceptance_replaces_only_the_documents_it_names(users: UserRepository) -> None:
+    """Re-accepting one document keeps the other's earlier record, and both round trip."""
+    user = _create(users)
+    first = datetime(2026, 12, 1, tzinfo=UTC)
+    later = datetime(2026, 12, 9, tzinfo=UTC)
+    users.record_legal_acceptance(user.id, {"terms": "v1", "privacy": "v1"}, first)
+
+    stored = users.record_legal_acceptance(user.id, {"terms": "v2"}, later)
+
+    reread = users.get(user.id)
+    assert reread is not None
+    assert reread.legal_acceptances == stored.legal_acceptances
+    assert {
+        document: (record.version, record.accepted_at) for document, record in reread.legal_acceptances.items()
+    } == {
+        "terms": ("v2", later),
+        "privacy": ("v1", first),
+    }
+
+
+def test_a_legal_acceptance_for_an_unknown_user_is_an_error(users: UserRepository) -> None:
+    """Recording against a missing row raises rather than creating one."""
+    with pytest.raises(KeyError):
+        users.record_legal_acceptance("nobody", {"terms": "v1"}, datetime(2026, 12, 9, tzinfo=UTC))

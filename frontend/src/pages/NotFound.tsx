@@ -2,6 +2,8 @@
 
 import { Link } from 'react-router-dom';
 
+import { LegalFooter } from '../components/LegalFooter';
+
 /** The not found page. */
 export function NotFound(): React.ReactElement {
   return (
@@ -15,6 +17,7 @@ export function NotFound(): React.ReactElement {
       >
         Back to workspaces
       </Link>
+      <LegalFooter className="mt-10" />
     </div>
   );
 }
