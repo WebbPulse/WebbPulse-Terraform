@@ -187,3 +187,89 @@ def test_all_vars_withholds_sensitive_values(auth_client, scoped_client, workspa
 
     refused = scoped_client(WORKSPACES_READ).get(f"{API}/workspaces/{workspace_id}/all-vars")
     assert refused.status_code == 403
+
+
+def _seed_variables(auth_client, workspace_id):
+    """A plain and a sensitive variable on the workspace, written through the v1 API."""
+    base = f"/api/v1/workspaces/{workspace_id}/variables"
+    auth_client.put(f"{base}/region", json={"value": "us-west-2", "category": "terraform", "sensitive": False})
+    auth_client.put(
+        f"{base}/github_app_pem_file", json={"value": "hidden-pem", "category": "terraform", "sensitive": True}
+    )
+
+
+def _assert_variables(response, workspace_id):
+    """The two seeded variables in HCP's `vars` shape, the sensitive value withheld."""
+    assert response.status_code == 200, response.text
+    assert response.headers["content-type"].startswith(JSON_API)
+    body = response.json()
+    assert "hidden-pem" not in response.text
+    assert body["meta"]["pagination"]["total-count"] == 2
+    variables = {item["attributes"]["key"]: item for item in body["data"]}
+    region = variables["region"]
+    assert region["type"] == "vars"
+    assert region["attributes"]["value"] == "us-west-2"
+    assert region["attributes"]["category"] == "terraform"
+    assert region["attributes"]["hcl"] is False
+    assert region["attributes"]["sensitive"] is False
+    assert region["relationships"]["configurable"]["data"] == {"type": "workspaces", "id": workspace_id}
+    secret = variables["github_app_pem_file"]["attributes"]
+    assert secret["value"] is None
+    assert secret["sensitive"] is True
+
+
+def test_workspace_vars_lists_variables_and_withholds_sensitive_values(auth_client, scoped_client, workspace):
+    """go-tfe's `Variables.List` gets every variable with keys and flags, never a sensitive value."""
+    workspace_id = workspace["workspace_id"]
+    _seed_variables(auth_client, workspace_id)
+
+    response = scoped_client(WORKSPACES_READ, VARIABLES_READ).get(f"{API}/workspaces/{workspace_id}/vars")
+    _assert_variables(response, workspace_id)
+
+    assert scoped_client(WORKSPACES_READ).get(f"{API}/workspaces/{workspace_id}/vars").status_code == 403
+    missing = auth_client.get(f"{API}/workspaces/ws-01JBQ0000000000000000000AA/vars")
+    assert missing.status_code == 404
+    assert missing.json()["errors"][0]["status"] == "404"
+
+
+def test_vars_by_organization_and_workspace_name(auth_client, scoped_client, workspace):
+    """HCP's older listing names the workspace by organization and name, with the same body."""
+    workspace_id = workspace["workspace_id"]
+    _seed_variables(auth_client, workspace_id)
+    query = {"filter[organization][name]": "WebbPulse", "filter[workspace][name]": WORKSPACE_PAYLOAD["name"]}
+
+    response = scoped_client(WORKSPACES_READ, VARIABLES_READ).get(f"{API}/vars", params=query)
+    _assert_variables(response, workspace_id)
+
+    assert scoped_client(WORKSPACES_READ).get(f"{API}/vars", params=query).status_code == 403
+
+
+def test_vars_by_name_refuses_unknown_names_and_a_missing_filter(auth_client, workspace):
+    """Another organization or an unknown workspace is a 404, and no workspace filter is a 422."""
+    name = WORKSPACE_PAYLOAD["name"]
+    other_org = auth_client.get(
+        f"{API}/vars", params={"filter[organization][name]": "hashicorp", "filter[workspace][name]": name}
+    )
+    assert other_org.status_code == 404
+    no_org = auth_client.get(f"{API}/vars", params={"filter[workspace][name]": name})
+    assert no_org.status_code == 404
+    unknown = auth_client.get(
+        f"{API}/vars", params={"filter[organization][name]": "WebbPulse", "filter[workspace][name]": "nope"}
+    )
+    assert unknown.status_code == 404
+    unfiltered = auth_client.get(f"{API}/vars", params={"filter[organization][name]": "WebbPulse"})
+    assert unfiltered.status_code == 422
+    assert unfiltered.json()["errors"][0]["status"] == "422"
+
+
+def test_varsets_are_an_empty_list(auth_client, scoped_client):
+    """The plane has no variable sets, so the listing is an empty page rather than a 404."""
+    response = scoped_client(WORKSPACES_READ, VARIABLES_READ).get(f"{ORG}/varsets")
+    assert response.status_code == 200, response.text
+    assert response.headers["content-type"].startswith(JSON_API)
+    body = response.json()
+    assert body["data"] == []
+    assert body["meta"]["pagination"]["total-count"] == 0
+
+    assert auth_client.get(f"{API}/organizations/hashicorp/varsets").status_code == 404
+    assert scoped_client(WORKSPACES_READ).get(f"{ORG}/varsets").status_code == 403

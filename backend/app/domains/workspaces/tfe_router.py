@@ -189,6 +189,28 @@ def read_workspace_by_id(
     return document(_render(item, claims_scopes(current)))
 
 
+def _variables_document(workspace_id: str, request: Request) -> Response:
+    """One page of a workspace's variables as HCP `vars` resources, sensitive values null.
+
+    Args:
+        workspace_id: The workspace whose variables are listed.
+        request: The request, read for its `page[number]` and `page[size]`.
+
+    Returns:
+        The JSON:API document with `meta.pagination`.
+
+    Raises:
+        HTTPException: The JSON:API 404 when the workspace does not exist.
+    """
+    try:
+        rows = list_variables(workspace_id)
+    except WorkspaceNotFound as error:
+        raise not_found("workspace") from error
+    rendered: list[dict[str, Any]] = [variable_resource(render_variable(row)) for row in rows]
+    page, meta = paginate(rendered, request)
+    return document(page, meta=meta)
+
+
 @router.get("/workspaces/{workspace_id}/all-vars")
 def list_all_variables(
     request: Request,
@@ -196,12 +218,89 @@ def list_all_variables(
     _: "AuthorizerClaims" = Depends(scopes(WORKSPACES_READ, VARIABLES_READ)),
 ) -> Response:
     """The workspace's variables, sensitive values null, as local operations read them."""
-    try:
-        rows = list_variables(workspace_id)
-    except WorkspaceNotFound as error:
-        raise not_found("workspace") from error
-    rendered: list[dict[str, Any]] = [variable_resource(render_variable(row)) for row in rows]
-    page, meta = paginate(rendered, request)
+    return _variables_document(workspace_id, request)
+
+
+@router.get("/workspaces/{workspace_id}/vars")
+def list_workspace_variables(
+    request: Request,
+    workspace_id: str = WorkspaceId,
+    _: "AuthorizerClaims" = Depends(scopes(WORKSPACES_READ, VARIABLES_READ)),
+) -> Response:
+    """The workspace's own variables, as go-tfe's `Variables.List` reads them.
+
+    The plane has no variable sets, so a workspace's own variables are all it has and
+    this answers what `all-vars` does. A sensitive variable's value is always null.
+
+    Args:
+        request: The request, read for its pagination parameters.
+        workspace_id: The workspace whose variables are listed.
+        _: The caller's claims, holding `workspaces:read` and `variables:read`.
+
+    Returns:
+        The JSON:API document of `vars` resources.
+    """
+    return _variables_document(workspace_id, request)
+
+
+@router.get("/vars")
+def list_variables_by_name(
+    request: Request,
+    _: "AuthorizerClaims" = Depends(scopes(WORKSPACES_READ, VARIABLES_READ)),
+) -> Response:
+    """A workspace's variables named by organization and workspace name, HCP's older listing.
+
+    Both `filter[organization][name]` and `filter[workspace][name]` are required, as
+    HCP requires them. A run's API token finds only its own workspace; any other name
+    is not found.
+
+    Args:
+        request: The request, read for its filters and pagination parameters.
+        _: The caller's claims, holding `workspaces:read` and `variables:read`.
+
+    Returns:
+        The JSON:API document of `vars` resources.
+
+    Raises:
+        HTTPException: The JSON:API 422 when the workspace filter is missing, and the
+            404 for an unknown organization or workspace.
+    """
+    params = request.query_params
+    require_organization(params.get("filter[organization][name]") or "")
+    name = (params.get("filter[workspace][name]") or "").strip()
+    if not name:
+        raise unprocessable("filter[workspace][name] is required.")
+    item = find_by_name(name)
+    bound = bound_workspace_id(request)
+    if item is None or (bound is not None and str(item.get("workspace_id", "")) != bound):
+        raise not_found("workspace")
+    return _variables_document(str(item["workspace_id"]), request)
+
+
+@router.get("/organizations/{organization}/varsets")
+def list_organization_varsets(
+    organization: str,
+    request: Request,
+    _: "AuthorizerClaims" = Depends(scopes(WORKSPACES_READ, VARIABLES_READ)),
+) -> Response:
+    """The organization's variable sets, which the plane does not have, so always none.
+
+    Answering an empty page rather than a 404 lets go-tfe's `VariableSets.List` and
+    audits that walk every set read the organization as having none.
+
+    Args:
+        organization: The organization named in the path.
+        request: The request, read for its pagination parameters.
+        _: The caller's claims, holding `workspaces:read` and `variables:read`.
+
+    Returns:
+        The empty JSON:API document with `meta.pagination`.
+
+    Raises:
+        HTTPException: The JSON:API 404 for any organization but `WebbPulse`.
+    """
+    require_organization(organization)
+    page, meta = paginate([], request)
     return document(page, meta=meta)
 
 

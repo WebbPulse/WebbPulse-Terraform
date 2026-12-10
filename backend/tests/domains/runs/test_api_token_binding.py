@@ -442,3 +442,21 @@ def test_a_person_is_not_bound(auth_client, created_run, other_workspace):
     """The binding concerns run tokens only; an agent key still reaches every workspace."""
     assert auth_client.get(_path(other_workspace["workspace_id"])).status_code == 200
     assert len(auth_client.get("/api/v1/workspaces").json()["items"]) == 2
+
+
+def test_a_run_token_lists_only_its_own_workspace_variables(
+    app, api_origin, auth_client, created_run, runner_client, other_workspace
+):
+    """Both `tfe.v2` variable listings refuse a run token another workspace's variables."""
+    token = _token(auth_client, runner_client, created_run, WRITE_GRANT)
+    other = other_workspace["workspace_id"]
+    query = {"filter[organization][name]": "WebbPulse", "filter[workspace][name]": other_workspace["name"]}
+    own_query = {**query, "filter[workspace][name]": WORKSPACE_PAYLOAD["name"]}
+
+    with _as(app, token) as client:
+        _bound(client.get(f"/api/v2/workspaces/{other}/vars"))
+        by_name = client.get("/api/v2/vars", params=query)
+        own = client.get("/api/v2/vars", params=own_query)
+
+    assert by_name.status_code == 404, by_name.text
+    assert own.status_code == 200, own.text
