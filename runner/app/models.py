@@ -73,6 +73,8 @@ class RunnerEnv(BaseModel):
     log_group: str
     region: str = "us-west-2"
     heartbeat_interval_seconds: float = DEFAULT_HEARTBEAT_INTERVAL_SECONDS
+    provider_mirror_bucket: str = ""
+    """The S3 bucket `init` restores providers from and keeps them in, none when empty."""
 
     @classmethod
     def from_environ(cls, environ: dict[str, str] | None = None) -> RunnerEnv:
@@ -101,6 +103,7 @@ class RunnerEnv(BaseModel):
             log_group=required("RUNNER_LOG_GROUP"),
             region=source.get("AWS_REGION", "").strip() or "us-west-2",
             heartbeat_interval_seconds=_interval(source.get("HEARTBEAT_INTERVAL_SECONDS", "")),
+            provider_mirror_bucket=source.get("PROVIDER_MIRROR_BUCKET", "").strip(),
         )
 
 

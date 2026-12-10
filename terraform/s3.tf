@@ -58,3 +58,22 @@ module "artifacts" {
     },
   ]
 }
+
+module "provider_mirror" {
+  source  = "terraform.webbpulse.com/WebbPulse/platform-modules/aws//modules/s3-bucket"
+  version = "~> 2.49"
+
+  bucket = "${local.prefix}-provider-mirror"
+
+  versioning_status = "Suspended"
+  force_destroy     = true
+
+  lifecycle_rules = {
+    expire-providers = {
+      prefix                                 = "providers/"
+      expiration_days                        = var.provider_mirror_retention_days
+      noncurrent_version_expiration_days     = 1
+      abort_incomplete_multipart_upload_days = 1
+    }
+  }
+}

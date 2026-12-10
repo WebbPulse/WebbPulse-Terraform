@@ -147,6 +147,17 @@ variable "runner_task_memory" {
   default     = "2048"
 }
 
+variable "provider_mirror_retention_days" {
+  description = "Days before a provider package in the runner's provider mirror expires; the next run that installs it keeps it again"
+  type        = number
+  default     = 90
+
+  validation {
+    condition     = var.provider_mirror_retention_days >= 1
+    error_message = "provider_mirror_retention_days must be at least 1."
+  }
+}
+
 variable "vpc_cidr_block" {
   description = "IPv4 CIDR block of the runner VPC. Changing it renumbers and therefore replaces every subnet."
   type        = string

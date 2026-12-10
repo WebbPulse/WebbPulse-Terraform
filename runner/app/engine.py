@@ -9,6 +9,7 @@ import signal
 import subprocess
 import tempfile
 import threading
+from dataclasses import dataclass
 from pathlib import Path
 from typing import IO, Any, Mapping, Sequence, cast
 
@@ -35,6 +36,7 @@ BASE_ENVIRONMENT = {
     "TF_CLI_ARGS": "-no-color",
     "CHECKPOINT_DISABLE": "1",
     "TF_PLUGIN_CACHE_DIR": "/opt/terraform-plugin-cache",
+    "TF_REGISTRY_DISCOVERY_RETRY": "4",
 }
 
 
@@ -51,6 +53,27 @@ keeps using the writers. An engine ignores it where it is undeclared.
 INTERRUPTED_EXIT = 130
 """The exit code a subcommand reports when an interrupt kept it from running."""
 
+INIT_RETRY_DELAYS: tuple[float, ...] = (30.0, 90.0)
+"""How long `initialise` waits before each further `init` when an upstream registry failed.
+
+The engine already retries each registry request with backoff, as many times as
+`TF_REGISTRY_DISCOVERY_RETRY` allows, so these cover a failure that outlasts it.
+"""
+
+REGISTRY_FAILURES: tuple[re.Pattern[str], ...] = (
+    re.compile(r"(?P<status>5\d\d(?: [A-Za-z][A-Za-z ]*[A-Za-z])?) returned from (?P<host>[A-Za-z0-9.-]+)"),
+    re.compile(
+        r"unsuccessful request to https?://(?P<host>[A-Za-z0-9.-]+)\S*: "
+        r"(?P<status>5\d\d(?: [A-Za-z][A-Za-z ]*[A-Za-z])?)"
+    ),
+    re.compile(
+        r"https?://(?P<host>[A-Za-z0-9.-]+)[^\s\"]*\"?: "
+        r"(?P<status>context deadline exceeded|[^:]*Client\.Timeout exceeded)"
+    ),
+    re.compile(r"could not connect to (?P<host>[A-Za-z0-9.-]+?): (?P<status>failed to request discovery document)"),
+)
+"""How Terraform and OpenTofu report a registry or release host that answered 5xx or not at all."""
+
 
 class EngineError(RuntimeError):
     """The engine binary is not on PATH."""
@@ -65,8 +88,10 @@ class Interrupt:
     """
 
     def __init__(self) -> None:
+        """Start with no stop requested and no subcommand tracked."""
         self._lock = threading.Lock()
         self._process: subprocess.Popen[str] | None = None
+        self._stopped = threading.Event()
         self.reason = ""
 
     @property
@@ -80,8 +105,20 @@ class Interrupt:
             if not self.reason:
                 self.reason = reason
             process = self._process
+        self._stopped.set()
         if process is not None and process.poll() is None:
             process.send_signal(signal.SIGINT)
+
+    def wait(self, seconds: float) -> bool:
+        """Sleep for `seconds` unless a stop comes first.
+
+        Args:
+            seconds: How long to wait.
+
+        Returns:
+            Whether a stop was requested before or during the wait.
+        """
+        return self._stopped.wait(seconds)
 
     def attach(self, process: subprocess.Popen[str]) -> None:
         """Track the running subcommand, stopping it at once if a stop came first."""
@@ -95,6 +132,56 @@ class Interrupt:
         """Forget the subcommand once it has exited."""
         with self._lock:
             self._process = None
+
+
+def registry_outage(lines: Sequence[str]) -> str | None:
+    """Name the upstream registry failure an `init`'s output reports, if it reports one.
+
+    The engine wraps its diagnostics, so the lines are read as one text.
+
+    Args:
+        lines: The output of one `init`.
+
+    Returns:
+        `<host> failed (<status>)` for the last registry or release host failure
+        printed, or None when the output names none and the failure is the
+        configuration's own.
+    """
+    text = " ".join(line.strip() for line in lines)
+    matches = [match for pattern in REGISTRY_FAILURES for match in pattern.finditer(text)]
+    if not matches:
+        return None
+    last = max(matches, key=lambda match: match.start())
+    return f"{last.group('host').rstrip('.')} failed ({last.group('status')})"
+
+
+@dataclass(frozen=True)
+class InitOutcome:
+    """How `initialise` ended.
+
+    Attributes:
+        exit_code: The last `init`'s exit code.
+        attempts: How many times `init` ran.
+        outage: The upstream registry failure the last `init` reported, None when it named none.
+    """
+
+    exit_code: int
+    attempts: int
+    outage: str | None = None
+
+    def describe(self) -> str:
+        """The failure cause the phase reports, naming an upstream outage when there was one.
+
+        Returns:
+            A one line cause for a failed `init`.
+        """
+        if self.outage is None:
+            return f"init exited {self.exit_code}"
+        return (
+            f"init exited {self.exit_code} after {self.attempts} attempts: {self.outage}. "
+            "The upstream provider registry is failing, not this workspace's configuration; "
+            "run the plan again once it recovers."
+        )
 
 
 def resolve_binary(engine: Engine) -> str:
@@ -129,6 +216,7 @@ class EngineRunner:
         self._environment = environment
         self._sink = sink
         self._user = user
+        self._output: list[str] = []
 
     @property
     def directory(self) -> Path:
@@ -144,6 +232,7 @@ class EngineRunner:
     def _stream(self, stream: IO[str]) -> None:
         """Copy a subcommand's combined output to the sink until every writer has closed it."""
         for line in stream:
+            self._output.append(line)
             self._sink.write(line)
         stream.close()
 
@@ -168,6 +257,7 @@ class EngineRunner:
             self._sink.write(f"skipped {self._engine} {' '.join(arguments)}: {self._interrupt.reason}")
             return INTERRUPTED_EXIT, ""
         command = [self._binary, *arguments]
+        self._output = []
         environment = {
             **self._environment,
             **(extra_environment or {}),
@@ -236,6 +326,40 @@ class EngineRunner:
         """
         exit_code, _ = self.run(["init", "-input=false"], extra_environment=extra_environment)
         return exit_code
+
+    def initialise(
+        self,
+        extra_environment: Mapping[str, str] | None = None,
+        retry_delays: Sequence[float] | None = None,
+    ) -> InitOutcome:
+        """Run `init`, running it again after each delay while an upstream registry is failing.
+
+        An `init` that fails without naming a registry failure is the
+        configuration's own and is not retried, and neither is one an interrupt
+        stopped or that an interrupt arrives after.
+
+        Args:
+            extra_environment: The variables only `init` gets, as for `init`.
+            retry_delays: The seconds to wait before each further attempt, `INIT_RETRY_DELAYS` when None.
+
+        Returns:
+            The last attempt's exit code, the number of attempts and the upstream
+            failure it reported, if any.
+        """
+        attempts = 0
+        delays = list(INIT_RETRY_DELAYS if retry_delays is None else retry_delays)
+        while True:
+            exit_code = self.init(extra_environment)
+            attempts += 1
+            if exit_code == 0:
+                return InitOutcome(exit_code, attempts)
+            outage = registry_outage(self._output)
+            if outage is None or not delays or self._interrupt.requested:
+                return InitOutcome(exit_code, attempts, outage)
+            delay = delays.pop(0)
+            self._sink.write(f"{outage}; running init again in {delay:g}s")
+            if self._interrupt.wait(delay):
+                return InitOutcome(exit_code, attempts, outage)
 
     def plan(self, *, destroy: bool = False, options: Sequence[str] = (), lock: bool = True) -> int:
         """Produce a plan file, a destroy plan when `destroy`, returning the detailed exit code.

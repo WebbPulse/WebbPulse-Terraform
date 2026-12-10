@@ -22,7 +22,7 @@ from typing import TYPE_CHECKING, Callable, cast
 import boto3
 import httpx
 
-from app import engine, identity, install, isolation, workspace
+from app import engine, identity, install, isolation, provider_mirror, workspace
 from app.api import ApiError, RunnerApi, build_client
 from app.credential_files import CredentialFiles
 from app.heartbeat import Heartbeat
@@ -33,8 +33,10 @@ from app.workload_identity import WorkloadIdentityFiles
 
 if TYPE_CHECKING:
     from mypy_boto3_logs.client import CloudWatchLogsClient
+    from mypy_boto3_s3.client import S3Client
 else:
     CloudWatchLogsClient = object
+    S3Client = object
 
 
 RUN_DIRECTORY = Path(tempfile.gettempdir()) / "webbpulse-run"
@@ -70,6 +72,7 @@ class Clients:
     logs: CloudWatchLogsClient
     http: httpx.Client
     identity: Callable[[str], dict[str, str]] | None = None
+    s3: S3Client | None = None
 
     @classmethod
     def build(cls, region: str) -> Clients:
@@ -79,6 +82,7 @@ class Clients:
             logs=session.client("logs"),
             http=build_client(),
             identity=identity.session_signer(session, region),
+            s3=session.client("s3"),
         )
 
 
@@ -148,6 +152,70 @@ def _plan_options(bundle: Bundle) -> list[str]:
     )
 
 
+def _initialise(
+    runner: engine.EngineRunner,
+    init_environment: dict[str, str] | None,
+    after_init: Callable[[], None] | None,
+) -> None:
+    """Run `init` through upstream registry failures, then `after_init`.
+
+    Args:
+        runner: The engine runner.
+        init_environment: The variables `init` alone gets.
+        after_init: What runs once `init` succeeded, if anything.
+
+    Raises:
+        PhaseFailure: `InitFailed`, naming the upstream outage when `init` reported one.
+    """
+    outcome = runner.initialise(init_environment)
+    if outcome.exit_code != 0:
+        raise PhaseFailure("InitFailed", outcome.describe())
+    if after_init is not None:
+        after_init()
+
+
+def _mirror(
+    env: RunnerEnv,
+    clients: Clients,
+    sink: CloudWatchLogSink,
+    engine_directory: Path,
+    directory: Path,
+    environment: dict[str, str],
+) -> tuple[dict[str, str], Callable[[], None] | None]:
+    """Restore the locked providers the mirror holds, and say how to keep what `init` installs.
+
+    The mirror is off without a bucket or an S3 client, and a workspace that names
+    its own CLI configuration keeps it.
+
+    Args:
+        env: The runner environment naming the bucket.
+        clients: The clients, whose S3 client reaches the bucket.
+        sink: Where the mirror reports.
+        engine_directory: The working directory holding the lock file.
+        directory: The run directory, which only the runner writes.
+        environment: The engine's environment, naming its plugin cache.
+
+    Returns:
+        The variables `init` adds for the mirror, and what to run once `init` succeeded.
+    """
+    if not env.provider_mirror_bucket or clients.s3 is None or provider_mirror.CLI_CONFIG_VARIABLE in environment:
+        return {}, None
+    try:
+        mirror = provider_mirror.ProviderMirror(clients.s3, env.provider_mirror_bucket, sink.write)
+    except provider_mirror.MirrorError as error:
+        sink.write(f"provider mirror off: {error}")
+        return {}, None
+    restored = mirror.restore(engine_directory, directory)
+    cache = environment.get("TF_PLUGIN_CACHE_DIR", "")
+
+    def capture() -> None:
+        """Keep the locked providers `init` left in the plugin cache that the mirror lacks."""
+        if cache:
+            mirror.capture(engine_directory, Path(cache), directory)
+
+    return restored, capture
+
+
 def _run_plan(
     runner: engine.EngineRunner,
     sink: CloudWatchLogSink,
@@ -158,6 +226,7 @@ def _run_plan(
     lock: bool = True,
     init_environment: dict[str, str] | None = None,
     user: isolation.EngineUser | None = None,
+    after_init: Callable[[], None] | None = None,
 ) -> tuple[int, Changes, bool, str]:
     """Init, plan, seal the plan file and render it as JSON, returning the exit code and change counts.
 
@@ -169,14 +238,12 @@ def _run_plan(
     The plan runs under `-detailed-exitcode`, so it exits 0 with no changes and 2
     with changes. Both are successful plans, so both return 0 and the change
     counts alone say whether there were changes. Any other code is `PlanFailed`.
-    `init_environment` is the registry credential and CLI config, given to `init` alone. The plan
-    file is copied to `sealed_plan` once the engine user has been swept, and that
-    copy is the one rendered and uploaded, so the counts and the plan the apply
+    `init_environment` is the registry credential and CLI config, given to `init` alone, and
+    `after_init` runs once `init` succeeded. The plan file is copied to `sealed_plan` once the
+    engine user has been swept, and that copy is the one rendered and uploaded, so the counts and the plan the apply
     runs are the same file.
     """
-    init_code = runner.init(init_environment)
-    if init_code != 0:
-        raise PhaseFailure("InitFailed", f"init exited {init_code}")
+    _initialise(runner, init_environment, after_init)
     plan_code = runner.plan(destroy=destroy, options=options or [], lock=lock)
     if plan_code not in (engine.NO_CHANGES_EXIT, engine.CHANGES_EXIT):
         raise PhaseFailure("PlanFailed", f"plan exited {plan_code}")
@@ -193,14 +260,14 @@ def _run_apply(
     sink: CloudWatchLogSink,
     *,
     init_environment: dict[str, str] | None = None,
+    after_init: Callable[[], None] | None = None,
 ) -> tuple[int, Changes]:
     """Init and apply the saved plan, returning the counts the engine says it applied.
 
-    `init_environment` is the registry credential and CLI config, given to `init` alone.
+    `init_environment` is the registry credential and CLI config, given to `init` alone, and
+    `after_init` runs once `init` succeeded.
     """
-    init_code = runner.init(init_environment)
-    if init_code != 0:
-        raise PhaseFailure("InitFailed", f"init exited {init_code}")
+    _initialise(runner, init_environment, after_init)
     apply_code = runner.apply()
     if apply_code != 0:
         raise PhaseFailure("ApplyFailed", f"apply exited {apply_code}")
@@ -422,6 +489,8 @@ def _run_engine(
     except install.InstallError as error:
         raise PhaseFailure("EngineInstallFailed", str(error)) from error
     runner = engine.EngineRunner(bundle.engine, engine_directory, environment, sink, binary, interrupt, user)
+    mirror_environment, after_init = _mirror(env, clients, sink, engine_directory, directory, environment)
+    init_environment = {**(init_environment or {}), **mirror_environment}
 
     plan_path = engine_directory / engine.PLAN_FILE
     artifacts = directory / "artifacts"
@@ -441,6 +510,7 @@ def _run_engine(
             lock=not bundle.plan_only,
             init_environment=init_environment,
             user=user,
+            after_init=after_init,
         )
         plan_json_path.write_text(plan_json)
         try:
@@ -457,7 +527,7 @@ def _run_engine(
             api.download(bundle.artifacts.plan_get_url, plan_path)
         except ApiError as error:
             raise PhaseFailure("PlanDownloadFailed", str(error)) from error
-        exit_code, changes = _run_apply(runner, sink, init_environment=init_environment)
+        exit_code, changes = _run_apply(runner, sink, init_environment=init_environment, after_init=after_init)
         _upload_outputs(runner, api, sink)
 
     sink.flush()
