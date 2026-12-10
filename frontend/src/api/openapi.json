@@ -9257,7 +9257,7 @@
         ]
       },
       "post": {
-        "description": "Queue or start a run.\n\nA run queued behind the workspace's active one comes back `pending` with\n`queued_behind` set and no token, which is the caller's signal that nothing is\nexecuting yet.\n\nA workspace with no run role is a 409 carrying `RUN_ROLE_MISSING`, since the\nrunner would have nothing to assume.\n\n`run_role_check` starts a plan only run that assumes the workspace's staged\n`pending_run_role_arn` rather than its current role. It is a 409 carrying\n`PENDING_RUN_ROLE_MISSING` when no role is staged.\n\nThe actor is taken from the verified claims here, because this request is the\nonly moment the triggering principal is known.",
+        "description": "Queue or start a run.\n\nA run queued behind the workspace's active one comes back `pending` with\n`queued_behind` set and no token, which is the caller's signal that nothing is\nexecuting yet.\n\nA workspace with no run role is a 409 carrying `RUN_ROLE_MISSING`, since the\nrunner would have nothing to assume.\n\n`run_role_check` starts a plan only run that assumes the workspace's staged\n`pending_run_role_arn` rather than its current role. It is a 409 carrying\n`PENDING_RUN_ROLE_MISSING` when no role is staged.\n\nA run that is not plan only on a config version that may only be planned, one\nthat is speculative or came from a pull request or an untracked branch, is a 422\ncarrying `CONFIG_VERSION_PLAN_ONLY`.\n\nThe actor is taken from the verified claims here, because this request is the\nonly moment the triggering principal is known.",
         "operationId": "create_run_api_v1_runs_post",
         "requestBody": {
           "content": {
