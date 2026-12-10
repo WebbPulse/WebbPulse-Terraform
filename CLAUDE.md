@@ -35,23 +35,20 @@ Backend tests run on moto in memory and CI shards them by `tests/domains/<name>`
 
 ## Toolchain setup
 
-CodeArtifact tokens last twelve hours and come from the Artifacts profile, not
-staging:
+CodeArtifact access comes from the Artifacts profile, not staging. Never fetch
+a CodeArtifact token on the command line, never `export` one, and never hold one
+in a shell variable: it can leak into a transcript.
+
+uv authenticates to CodeArtifact through the `keyrings.codeartifact` keyring backend, so no token ever appears on a command line. Once per machine: `uv tool install keyring --with keyrings.codeartifact`, and in `~/.config/python_keyring/keyringrc.cfg` set `default-keyring=keyrings.codeartifact.CodeArtifactBackend` under `[backend]` and `profile_name=WebbPulse-Artifacts/AgentToolkit` under `[codeartifact]`. The index URL in `pyproject.toml` already carries the `aws` username, so every uv command only needs `UV_KEYRING_PROVIDER=subprocess`. For example `UV_KEYRING_PROVIDER=subprocess uv --directory backend sync`.
+
+npm logs in once per twelve hours; the login writes only the `@webbpulse` scope
+to `~/.npmrc` and prints nothing:
 
 ```bash
-UV_INDEX_CODEARTIFACT_USERNAME=aws \
-UV_INDEX_CODEARTIFACT_PASSWORD="$(AWS_PROFILE=WebbPulse-Artifacts/AgentToolkit \
-  aws codeartifact get-authorization-token \
-  --domain webbpulse --domain-owner 432410731887 --region us-west-2 \
-  --query authorizationToken --output text)" \
-  uv --directory backend sync
-
-AWS_PROFILE=WebbPulse-Artifacts/AgentToolkit AWS_REGION=us-west-2 \
-  aws codeartifact login --tool npm --domain webbpulse --domain-owner 432410731887 \
-  --repository npm --namespace @webbpulse
+aws codeartifact login --tool npm --domain webbpulse --domain-owner 432410731887 \
+  --repository npm --namespace webbpulse --region us-west-2 \
+  --profile WebbPulse-Artifacts/AgentToolkit >/dev/null 2>&1
 ```
-
-Fetch the token inside the command that uses it. Never `export` it or hold it in a shell variable: it outlives the command and can leak into a transcript.
 
 `frontend/.npmrc` deliberately carries no token. The runner has no `webbpulse`
 dependency and needs no token.
@@ -65,8 +62,11 @@ Local app: `docker compose up -d dynamodb-local`,
 One `backend/Dockerfile` builds one image per domain via the `DOMAIN` build arg
 (`workspaces`, `runs`, `github`, `registry`). Its base image is in the Artifacts
 account ECR (`432410731887.dkr.ecr.us-west-2.amazonaws.com`), and it reads the
-CodeArtifact token as the Docker secret `CODEARTIFACT_AUTH_TOKEN`;
-`docker compose --profile domains up --build`. The runner image is
+CodeArtifact token as the BuildKit secret `codeartifact_token`.
+`backend/scripts/compose_domains.sh` fetches that token itself (keyring backend
+first, then the AgentToolkit profile) and runs
+`docker compose --profile domains up --build`; never call compose with a token
+you fetched yourself. The runner image is
 `linux/arm64`; pinned Terraform and OpenTofu versions and SHA256 sums are in
 `runner/versions.env`.
 

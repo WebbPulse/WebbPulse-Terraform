@@ -31,18 +31,14 @@ domain's Lambda runs, and carries only its own routes.
 
 ## Commands
 
-`webbpulse` is served from CodeArtifact, so `uv sync` and `uv lock` need a
-token for its index:
+`webbpulse` is served from CodeArtifact, so `uv sync` and `uv lock` need
+credentials for its index. uv authenticates to CodeArtifact through the `keyrings.codeartifact` keyring backend, so no token ever appears on a command line. Once per machine: `uv tool install keyring --with keyrings.codeartifact`, and in `~/.config/python_keyring/keyringrc.cfg` set `default-keyring=keyrings.codeartifact.CodeArtifactBackend` under `[backend]` and `profile_name=WebbPulse-Artifacts/AgentToolkit` under `[codeartifact]`. The index URL in `pyproject.toml` already carries the `aws` username, so every uv command only needs `UV_KEYRING_PROVIDER=subprocess`.
 
 ```bash
-UV_INDEX_CODEARTIFACT_USERNAME=aws \
-UV_INDEX_CODEARTIFACT_PASSWORD="$(aws codeartifact get-authorization-token \
-  --domain webbpulse --domain-owner 432410731887 --region us-west-2 \
-  --query authorizationToken --output text)" \
-  uv sync
+UV_KEYRING_PROVIDER=subprocess uv sync
 ```
 
-Fetch the token inside the command that uses it. Never `export` it or hold it in a shell variable: it outlives the command and can leak into a transcript.
+Never fetch a CodeArtifact token on the command line, `export` it or hold it in a shell variable: it can leak into a transcript.
 
 ```bash
 uv sync                      # install, including dev dependencies
@@ -64,8 +60,11 @@ uv run uvicorn app.common.composition.app:app --reload --port 8000
 Each domain also runs as its own container, the way it is deployed:
 
 ```bash
-docker compose --profile domains up --build
+scripts/compose_domains.sh
 ```
+
+The script fetches the CodeArtifact token the image build needs and passes it
+as a BuildKit secret; it is never printed or put on a command line.
 
 ## End-to-end
 
