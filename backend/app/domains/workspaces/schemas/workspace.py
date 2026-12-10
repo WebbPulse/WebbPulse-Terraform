@@ -764,7 +764,10 @@ class ConfigVersion(BaseModel):
     key: str
     status: Literal["pending", "uploaded"]
     size_bytes: int
-    source: Literal["api", "vcs"] = "api"
+    source: Literal["api", "vcs", "vcs_push", "vcs_pr", "aws_connect"] = "api"
+    """Where the tarball came from: an upload, a GitHub push or pull request, or Quick setup's starter."""
+    speculative: bool = False
+    """Set on a version only a plan may use: a pull request's, or a speculative upload's."""
     vcs: Optional[ConfigVersionVcs] = None
     created_at: str
     updated_at: Optional[str] = None

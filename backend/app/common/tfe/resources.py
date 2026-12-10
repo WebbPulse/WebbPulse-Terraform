@@ -22,6 +22,7 @@ from ..core.auth import (
     WORKSPACES_READ,
     WORKSPACES_WRITE,
 )
+from ..workspaces.reads import VCS_CONFIG_SOURCES
 from .jsonapi import linkage, not_found, resource, timestamp
 
 ORGANIZATION: Final = "WebbPulse"
@@ -225,7 +226,7 @@ def configuration_version_resource(item: Mapping[str, Any], *, upload_url: str |
         "auto-queue-runs": bool(item.get("auto_queue_runs", False)),
         "error": str(error) if error else None,
         "error-message": CONFIG_ERROR_MESSAGES.get(str(error), str(error)) if error else None,
-        "source": "github" if item.get("source") == "vcs" else "tfe-api",
+        "source": "github" if item.get("source") in VCS_CONFIG_SOURCES else "tfe-api",
         "speculative": bool(item.get("speculative", False)),
         "provisional": bool(item.get("provisional", False)),
         "status": status,

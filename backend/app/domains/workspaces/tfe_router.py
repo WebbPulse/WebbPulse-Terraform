@@ -51,6 +51,8 @@ from ...common.workspaces.reads import ConfigVersionNotFound, WorkspaceNotFound
 from ...common.workspaces.reads import get_workspace as read_workspace
 from . import locks
 from .service import (
+    CONFIG_VERSION_VCS_WORKSPACE_CODE,
+    ConfigVersionVcsWorkspace,
     create_tfe_config_version,
     find_by_name,
     find_config_version,
@@ -215,7 +217,8 @@ async def create_configuration_version(
 
     The URL is a presigned S3 PUT that signs no content type or length, because go-tfe
     uploads with no Authorization and `application/octet-stream`; the size ceiling is
-    enforced when the version is read back.
+    enforced when the version is read back. A workspace bound to a repository takes
+    only a speculative upload, which is what `terraform plan` sends.
     """
     attributes, _relationships = await request_attributes(request)
     try:
@@ -227,6 +230,8 @@ async def create_configuration_version(
         )
     except WorkspaceNotFound as error:
         raise not_found("workspace") from error
+    except ConfigVersionVcsWorkspace as error:
+        raise unprocessable(str(error), error_code=CONFIG_VERSION_VCS_WORKSPACE_CODE) from error
     return document(configuration_version_resource(item, upload_url=upload_url), status_code=201)
 
 

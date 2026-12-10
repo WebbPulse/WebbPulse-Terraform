@@ -1546,6 +1546,9 @@ export interface paths {
         /**
          * Create Config Version
          * @description Create a config version and return the presigned PUT for its tarball.
+         *
+         *     A workspace bound to a repository takes no upload here: a v1 upload is never
+         *     speculative, and that workspace applies only what its tracked branch holds.
          */
         post: operations["create_config_version_api_v1_workspaces__workspace_id__config_versions_post"];
         delete?: never;
@@ -2219,7 +2222,12 @@ export interface components {
              * @default api
              * @enum {string}
              */
-            source?: "api" | "vcs";
+            source?: "api" | "vcs" | "vcs_push" | "vcs_pr" | "aws_connect";
+            /**
+             * Speculative
+             * @default false
+             */
+            speculative?: boolean;
             /**
              * Status
              * @enum {string}
@@ -2261,7 +2269,12 @@ export interface components {
              * @default api
              * @enum {string}
              */
-            source?: "api" | "vcs";
+            source?: "api" | "vcs" | "vcs_push" | "vcs_pr" | "aws_connect";
+            /**
+             * Speculative
+             * @default false
+             */
+            speculative?: boolean;
             /**
              * Status
              * @enum {string}

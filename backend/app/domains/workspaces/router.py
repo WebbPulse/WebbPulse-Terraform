@@ -762,11 +762,20 @@ def create_config_version(
     payload: ConfigVersionCreate,
     workspace_id: str = WorkspaceId,
 ) -> dict[str, Any]:
-    """Create a config version and return the presigned PUT for its tarball."""
+    """Create a config version and return the presigned PUT for its tarball.
+
+    A workspace bound to a repository takes no upload here: a v1 upload is never
+    speculative, and that workspace applies only what its tracked branch holds.
+    """
     try:
         item, upload = service.create_config_version(workspace_id, payload.size_bytes)
     except service.WorkspaceNotFound as error:
         raise _not_found("No such workspace.") from error
+    except service.ConfigVersionVcsWorkspace as error:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail={"message": str(error), "error_code": service.CONFIG_VERSION_VCS_WORKSPACE_CODE},
+        ) from error
     return {
         "config_version": item,
         "upload_url": upload.url,

@@ -297,9 +297,12 @@ def _ensure_config_version(
     The row is written after the copy, so an `uploaded` row always has its object,
     and an existing row means both are already done. The row also carries the
     commit it came from and the README for the workspace's working directory, so
-    the overview shows it without reopening the tarball or calling GitHub.
+    the overview shows it without reopening the tarball or calling GitHub. A pull
+    request's version is `vcs_pr` and speculative, a push's `vcs_push`, so no run can
+    later apply a pull request's code through the API.
     """
     workspace_id = str(workspace["workspace_id"])
+    is_pr = upload["event"] == PULL_REQUEST_EVENT
     table = repositories.config_versions(settings)
     if table.get({"config_version_id": config_version_id}, consistent=True):
         return
@@ -317,7 +320,8 @@ def _ensure_config_version(
         "key": key,
         "status": "uploaded",
         "size_bytes": int(upload["size_bytes"]),
-        "source": "vcs",
+        "source": SOURCE_PR if is_pr else SOURCE_PUSH,
+        "speculative": is_pr,
         "upload_id": str(upload["upload_id"]),
         "created_at": str(upload["created_at"]),
         "vcs": {

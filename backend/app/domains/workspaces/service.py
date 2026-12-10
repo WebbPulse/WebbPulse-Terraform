@@ -65,7 +65,9 @@ _log = logging.getLogger(__name__)
 __all__ = [
     "CONFIG_VERSION_ID_PREFIX",
     "WORKSPACE_ID_PREFIX",
+    "CONFIG_VERSION_VCS_WORKSPACE_CODE",
     "ConfigVersionNotFound",
+    "ConfigVersionVcsWorkspace",
     "HclNotAllowed",
     "ProjectNotFound",
     "RemoteStateConsumerNotFound",
@@ -119,6 +121,35 @@ class WorkspaceNameTaken(Exception):
 
 class RemoteStateConsumerNotFound(Exception):
     """A remote state sharing edit named a workspace that does not exist."""
+
+
+CONFIG_VERSION_VCS_WORKSPACE_CODE: Final = "CONFIG_VERSION_VCS_WORKSPACE"
+"""The `error_code` of an applyable upload refused on a workspace bound to a repository."""
+
+
+class ConfigVersionVcsWorkspace(Exception):
+    """An upload that could be applied was asked of a workspace bound to a repository.
+
+    Such a workspace applies only what its tracked branch holds, which ingest uploads
+    itself. A speculative upload, which `terraform plan` sends, is still allowed.
+    """
+
+
+def _refuse_vcs_upload(workspace: dict[str, Any]) -> None:
+    """Refuse an applyable upload to a workspace bound to a repository.
+
+    Args:
+        workspace: The stored workspace row.
+
+    Raises:
+        ConfigVersionVcsWorkspace: The workspace has a `vcs_repo`.
+    """
+    repo = workspace.get("vcs_repo")
+    if repo:
+        raise ConfigVersionVcsWorkspace(
+            f"This workspace applies what {repo}'s tracked branch holds, so it takes no uploaded "
+            "configuration it could apply. Push to the branch, or upload a speculative configuration to plan."
+        )
 
 
 ProjectNotFound = project_store.ProjectNotFound
@@ -694,11 +725,16 @@ def create_config_version(
     recorded. Nothing tells the control plane when the client's PUT lands, so the
     row stays `pending` until a read reconciles it against the object: see
     `reconcile_config_version`.
+
+    Raises:
+        WorkspaceNotFound: No such workspace.
+        ConfigVersionVcsWorkspace: The workspace is bound to a repository, and a v1
+            upload is never speculative.
     """
     from webbpulse.storage import presigned_put
 
     resolved = settings or get_settings()
-    get_workspace(workspace_id, settings=resolved)
+    _refuse_vcs_upload(get_workspace(workspace_id, settings=resolved))
 
     config_version_id = f"{CONFIG_VERSION_ID_PREFIX}{new_ulid()}"
     key = config_key(workspace_id, config_version_id)
@@ -739,9 +775,16 @@ def create_tfe_config_version(
     length. The row carries `max_bytes` instead, and the reconcile refuses an object
     over it. `speculative` and `auto_queue_runs` are kept for the run that names it, and
     `provisional`, which `terraform plan -out` sends, is kept so it reads back as sent.
+
+    Raises:
+        WorkspaceNotFound: No such workspace.
+        ConfigVersionVcsWorkspace: A non-speculative upload to a workspace bound to a
+            repository.
     """
     resolved = settings or get_settings()
-    get_workspace(workspace_id, settings=resolved)
+    workspace = get_workspace(workspace_id, settings=resolved)
+    if not speculative:
+        _refuse_vcs_upload(workspace)
 
     config_version_id = f"{CONFIG_VERSION_ID_PREFIX}{new_ulid()}"
     key = config_key(workspace_id, config_version_id)

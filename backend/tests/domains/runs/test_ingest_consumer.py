@@ -623,22 +623,28 @@ def test_push_runs_are_never_marked_superseded(settings, bind, state_machine):
 
 
 def test_a_push_does_not_supersede_an_api_run(settings, bind, auth_client, state_machine):
-    """Only runs from the same source are replaced."""
+    """Only runs from the same source are replaced.
+
+    The API run plans only, the one kind a workspace bound to a repository takes (TF-275).
+    """
     workspace = bind()
     deliver(upload(settings, claims(run_id="1"), tarball()), settings)
     [running] = runs_on(workspace, settings)
     created = auth_client.post(
-        f"/api/v1/workspaces/{workspace['workspace_id']}/config-versions", json={"size_bytes": 10}
+        f"/api/v2/workspaces/{workspace['workspace_id']}/configuration-versions",
+        json={"data": {"type": "configuration-versions", "attributes": {"speculative": True}}},
+        headers={"Content-Type": "application/vnd.api+json"},
     )
-    config_version_id = created.json()["config_version"]["config_version_id"]
+    assert created.status_code == 201, created.text
+    config_version_id = created.json()["data"]["id"]
     workspaces_service.mark_config_version_uploaded(config_version_id)
     api_run = auth_client.post(
         "/api/v1/runs",
-        json={"workspace_id": workspace["workspace_id"], "config_version_id": config_version_id},
+        json={"workspace_id": workspace["workspace_id"], "config_version_id": config_version_id, "plan_only": True},
     ).json()
-    assert api_run["status"] == "pending"
+    before = runs_service.get_run(api_run["run_id"], settings=settings)["status"]
     deliver(upload(settings, claims(run_id="2", sha="d" * 40), tarball()), settings)
-    assert runs_service.get_run(api_run["run_id"], settings=settings)["status"] == "pending"
+    assert runs_service.get_run(api_run["run_id"], settings=settings)["status"] == before
     assert runs_service.get_run(running["run_id"], settings=settings)["status"] == "planning"
 
 
@@ -723,6 +729,8 @@ def test_the_config_version_carries_the_readme_and_the_commit(settings, bind, st
     assert row["vcs"]["sha"] == HEAD_SHA
     assert row["vcs"]["branch"] == "main"
     assert row["vcs"]["pr_number"] is None
+    assert row["source"] == "vcs_push"
+    assert row["speculative"] is False
 
 
 def test_a_pull_request_config_version_records_its_number(settings, bind, state_machine):
@@ -732,6 +740,8 @@ def test_a_pull_request_config_version_records_its_number(settings, bind, state_
     run = runs_service.get_run(run_id, settings=settings)
     row = repositories.config_versions(settings).get({"config_version_id": run["config_version_id"]}) or {}
     assert row["vcs"]["pr_number"] == run["vcs"]["pr_number"]
+    assert row["source"] == "vcs_pr"
+    assert row["speculative"] is True
     assert row["readme_scanned"] is True
     assert "readme" not in row
 

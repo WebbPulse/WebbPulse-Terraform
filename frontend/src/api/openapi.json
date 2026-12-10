@@ -795,10 +795,18 @@
             "default": "api",
             "enum": [
               "api",
-              "vcs"
+              "vcs",
+              "vcs_push",
+              "vcs_pr",
+              "aws_connect"
             ],
             "title": "Source",
             "type": "string"
+          },
+          "speculative": {
+            "default": false,
+            "title": "Speculative",
+            "type": "boolean"
           },
           "status": {
             "enum": [
@@ -892,10 +900,18 @@
             "default": "api",
             "enum": [
               "api",
-              "vcs"
+              "vcs",
+              "vcs_push",
+              "vcs_pr",
+              "aws_connect"
             ],
             "title": "Source",
             "type": "string"
+          },
+          "speculative": {
+            "default": false,
+            "title": "Speculative",
+            "type": "boolean"
           },
           "status": {
             "enum": [
@@ -10273,7 +10289,7 @@
         ]
       },
       "post": {
-        "description": "Create a config version and return the presigned PUT for its tarball.",
+        "description": "Create a config version and return the presigned PUT for its tarball.\n\nA workspace bound to a repository takes no upload here: a v1 upload is never\nspeculative, and that workspace applies only what its tracked branch holds.",
         "operationId": "create_config_version_api_v1_workspaces__workspace_id__config_versions_post",
         "parameters": [
           {
