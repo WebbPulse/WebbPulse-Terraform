@@ -102,6 +102,7 @@ WORKSPACE_FIELDS: Final = frozenset(
         "trigger_patterns",
         "speculative_plans",
         "file_triggers_enabled",
+        "pr_plans_ignore_triggers",
         "project_id",
     }
 )

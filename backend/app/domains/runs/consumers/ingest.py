@@ -194,6 +194,46 @@ def _eligible(workspace: Mapping[str, Any], upload: Mapping[str, Any]) -> bool:
     return False
 
 
+def plans_every_pull_request(workspace: Mapping[str, Any], upload: Mapping[str, Any]) -> bool:
+    """Whether a pull request upload plans this workspace whatever paths it changed.
+
+    Set by the workspace's `pr_plans_ignore_triggers`, so a required check always
+    reflects a real plan. A push never qualifies, so the trigger patterns alone still
+    decide what applies.
+
+    Args:
+        workspace: The bound workspace row.
+        upload: The ingest record.
+
+    Returns:
+        True when the upload is a pull request the workspace plans and the flag is set.
+    """
+    return (
+        upload["event"] == PULL_REQUEST_EVENT
+        and workspace.get("pr_plans_ignore_triggers", False) is True
+        and _eligible(workspace, upload)
+    )
+
+
+def triggered(workspace: Mapping[str, Any], upload: Mapping[str, Any], paths: Optional[list[str]]) -> bool:
+    """Whether the upload's changed paths start a run on a workspace it is eligible for.
+
+    Args:
+        workspace: The bound workspace row.
+        upload: The ingest record.
+        paths: The changed paths, or `None` for every path.
+
+    Returns:
+        True when the workspace always triggers, plans every pull request, or a
+        changed path matches its trigger patterns.
+    """
+    return (
+        always_triggers(workspace)
+        or plans_every_pull_request(workspace, upload)
+        or paths_match(trigger_patterns(workspace), paths)
+    )
+
+
 def targets_base(workspace: Mapping[str, Any], upload: Mapping[str, Any]) -> bool:
     """Whether a pull request upload's base branch is the branch the workspace tracks.
 
@@ -499,11 +539,7 @@ def handle_record(record: Mapping[str, Any], *, settings: Settings | None = None
     matched: list[Mapping[str, Any]] = []
     if workspaces:
         paths = read_changed_paths(bucket, key, settings=resolved)
-        matched = [
-            workspace
-            for workspace in workspaces
-            if always_triggers(workspace) or paths_match(trigger_patterns(workspace), paths)
-        ]
+        matched = [workspace for workspace in workspaces if triggered(workspace, upload, paths)]
     if not matched:
         _log.info(
             "No bound workspace runs on this upload.", extra={"event": "runs.ingest.no_match", "upload_id": upload_id}
@@ -557,8 +593,10 @@ __all__ = [
     "handle_record",
     "parse_body",
     "paths_match",
+    "plans_every_pull_request",
     "read_changed_paths",
     "skip_reason",
     "targets_base",
     "trigger_patterns",
+    "triggered",
 ]
