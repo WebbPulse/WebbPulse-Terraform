@@ -1,8 +1,7 @@
 """Create every DynamoDB table against a local DynamoDB.
 
-The one product table with a TTL attribute is the GitHub table, whose one-time states
-expire. The spec leaves TTL to Terraform, since the service checks `expires_at` on
-every read and a local stack never lives long enough to need the sweep. The identity
+The product tables come from `TABLE_SPECS` through `webbpulse.dynamodb.create_tables`,
+which also turns on the TTL each spec declares, as Terraform does. The identity
 module's own tables, several of which do expire, are created by Terraform in a
 deployed environment and by this script locally, so a local stack can sign a user in
 without a deploy.
@@ -19,7 +18,9 @@ from botocore.exceptions import ClientError
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from app.common.db.tables import ALL_TABLES, local_table_name, table_definition  # noqa: E402
+from webbpulse.dynamodb import TableResolver, create_tables  # noqa: E402
+
+from app.common.db.tables import ALL_TABLES, TABLE_SPECS, local_prefix  # noqa: E402
 
 
 def parse_args() -> argparse.Namespace:
@@ -53,7 +54,7 @@ def _create(client: Any, physical: str, definition: dict[str, Any]) -> bool:
     return True
 
 
-def create_identity_tables(prefix: str, endpoint_url: str, region: str) -> list[str]:
+def create_identity_tables(prefix: str, endpoint_url: str | None, region: str) -> list[str]:
     """Create the identity module's own tables, which Terraform owns in a deployed stack.
 
     A local stack has no Terraform, so without these a login has nowhere to read a
@@ -64,12 +65,12 @@ def create_identity_tables(prefix: str, endpoint_url: str, region: str) -> list[
     client = boto3.client("dynamodb", endpoint_url=endpoint_url, region_name=region)
     created = []
     for spec in storage.TABLES:
-        definition = spec.create_table_request(prefix)
-        ttl = definition.pop("TimeToLiveSpecification", None)
+        definition = dict(spec.create_table_request(prefix))
+        ttl = spec.time_to_live_request(prefix)
         physical = definition["TableName"]
         if _create(client, physical, definition) and ttl is not None:
             try:
-                client.update_time_to_live(TableName=physical, TimeToLiveSpecification=ttl)
+                client.update_time_to_live(**ttl)
             except ClientError:
                 pass
         if physical not in created and definition:
@@ -77,31 +78,32 @@ def create_identity_tables(prefix: str, endpoint_url: str, region: str) -> list[
     return created
 
 
-def create_tables(environment: str, endpoint_url: str, region: str) -> list[str]:
-    """Create any missing table, leaving existing ones alone so reruns are safe."""
+def create_product_tables(environment: str, endpoint_url: str, region: str) -> list[str]:
+    """Create any missing product table, leaving existing ones alone so reruns are safe.
+
+    Args:
+        environment: The environment whose `local_prefix` names the tables.
+        endpoint_url: The local DynamoDB endpoint.
+        region: The region the client signs for.
+
+    Returns:
+        The physical names of the tables this call created.
+    """
     os.environ.setdefault("AWS_ACCESS_KEY_ID", "local")
     os.environ.setdefault("AWS_SECRET_ACCESS_KEY", "local")
-    client = boto3.client("dynamodb", endpoint_url=endpoint_url, region_name=region)
-    created = []
-    for logical in ALL_TABLES:
-        physical = local_table_name(logical, environment)
-        definition = table_definition(logical, physical)
-        try:
-            client.create_table(**definition)
-            client.get_waiter("table_exists").wait(TableName=physical)
-            created.append(physical)
-            print(f"created {physical}")
-        except ClientError as error:
-            if error.response["Error"]["Code"] != "ResourceInUseException":
-                raise
-            print(f"exists  {physical}")
+    prefix = local_prefix(environment)
+    resolver = TableResolver(prefix, region_name=region, endpoint_url=endpoint_url)
+    created = create_tables(resolver.client, TABLE_SPECS.values(), prefix)
+    for spec in TABLE_SPECS.values():
+        physical = resolver.name(spec)
+        print(f"{'created' if physical in created else 'exists '} {physical}")
     return created
 
 
 def main() -> None:
     """Create the product and identity tables and report how many were new."""
     args = parse_args()
-    created = create_tables(args.environment, args.endpoint_url, args.region)
+    created = create_product_tables(args.environment, args.endpoint_url, args.region)
     print(f"{len(created)} table(s) created, {len(ALL_TABLES) - len(created)} already present")
 
     prefix = args.identity_table_prefix or f"webbpulse-terraform-{args.environment}"

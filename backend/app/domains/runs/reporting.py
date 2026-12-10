@@ -903,6 +903,10 @@ def report_run(run_id: str, *, image: Mapping[str, Any] | None = None, settings:
         run = dict(image) if image is not None else service.get_run(run_id, settings=resolved)
         vcs = run.get("vcs") or {}
         if str(run.get("source")) not in (SOURCE_PUSH, SOURCE_PR) or not vcs.get("repo"):
+            _log.info(
+                "Skipped reporting a run with no repository to report to.",
+                extra={"event": "runs.report.no_repository", "source": str(run.get("source", "")), **extra},
+            )
             return False
         extra |= {"repository": vcs["repo"], "status": run.get("status")}
         with app_reader(str(vcs["repo"]), resolved) as reader:

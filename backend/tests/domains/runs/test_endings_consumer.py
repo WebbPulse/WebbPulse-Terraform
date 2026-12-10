@@ -166,3 +166,19 @@ def test_a_cleanup_waiting_on_its_workspace_is_retried_quietly(monkeypatch, capl
     assert deferred[0].levelno == logging.INFO
     assert deferred[0].exc_info is None
     assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
+
+
+def test_a_failed_stream_record_is_retried_by_its_sequence_number(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The mapping matches `itemIdentifier` on `SequenceNumber`, so the record's `eventID` is never reported."""
+
+    def broken(*_args: Any, **_kwargs: Any) -> None:
+        """Fail the way a throttled table would."""
+        raise RuntimeError("throttled")
+
+    record = _stream_record({"run_id": "run-1", "status": "errored"}, sequence="4200000000000000000001")
+    record["eventID"] = "c81e728d9d4c2f636f067f89cc14862c"
+    monkeypatch.setattr(dispatch, "route_record", broken)
+
+    envelope = dispatch.consume_batch({"Records": [record]})
+
+    assert [item[FAILURE_ITEM_KEY] for item in envelope[BATCH_FAILURES_KEY]] == ["4200000000000000000001"]

@@ -348,6 +348,10 @@ def fake_engine(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[...
         show_output: str | None = None,
         plan_writes: tuple[str, ...] = (),
         apply_reads: tuple[str, ...] = (),
+        init_failures: int = 0,
+        init_failure_output: str = "",
+        init_writes: tuple[tuple[str, str], ...] = (),
+        cache_writes: tuple[tuple[str, str], ...] = (),
     ) -> Path:
         document = json.dumps(PLAN_JSON_WITH_CHANGES if plan_json is None else plan_json)
         shown = document if show_output is None else show_output
@@ -360,6 +364,11 @@ VERSION = {version!r}
 PLAN_LINK = {plan_link!r}
 PLAN_WRITES = {plan_writes!r}
 APPLY_READS = {apply_reads!r}
+INIT_FAILURES = {init_failures!r}
+INIT_FAILURE_OUTPUT = {init_failure_output!r}
+INIT_WRITES = {init_writes!r}
+CACHE_WRITES = {cache_writes!r}
+INIT_COUNT = {str(bin_directory / "init-count")!r}
 
 if SUBCOMMAND == "version":
     if sys.argv[2:] == ["-json"]:
@@ -374,6 +383,21 @@ for key in sorted(os.environ):
         print(SUBCOMMAND + " holds " + key + "=" + os.environ[key])
 if SUBCOMMAND == "init":
     print("Initializing the backend...")
+    attempt = int(open(INIT_COUNT).read()) + 1 if os.path.exists(INIT_COUNT) else 1
+    open(INIT_COUNT, "w").write(str(attempt))
+    print("init attempt " + str(attempt))
+    if attempt <= INIT_FAILURES:
+        print(INIT_FAILURE_OUTPUT)
+        sys.exit(1)
+    if "TF_CLI_CONFIG_FILE" in os.environ:
+        for line in open(os.environ["TF_CLI_CONFIG_FILE"]).read().splitlines():
+            print("cli config " + line)
+    for relative, content in INIT_WRITES:
+        open(relative, "w").write(content)
+    for relative, content in CACHE_WRITES:
+        written = os.path.join(os.environ["TF_PLUGIN_CACHE_DIR"], relative)
+        os.makedirs(os.path.dirname(written), exist_ok=True)
+        open(written, "w").write(content)
     if ECHO:
         for key in sorted(os.environ):
             if key.startswith(("TF_VAR_", "PROVIDER_", "AWS_", "GOOGLE_", "ARM_")):

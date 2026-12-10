@@ -1,0 +1,398 @@
+{
+  "workspaces": {
+    "BillingMode": "PAY_PER_REQUEST",
+    "KeySchema": [
+      {
+        "AttributeName": "workspace_id",
+        "KeyType": "HASH"
+      }
+    ],
+    "AttributeDefinitions": [
+      {
+        "AttributeName": "workspace_id",
+        "AttributeType": "S"
+      },
+      {
+        "AttributeName": "name",
+        "AttributeType": "S"
+      },
+      {
+        "AttributeName": "vcs_repo_key",
+        "AttributeType": "S"
+      },
+      {
+        "AttributeName": "vcs_repository_id",
+        "AttributeType": "S"
+      }
+    ],
+    "GlobalSecondaryIndexes": [
+      {
+        "IndexName": "by_name",
+        "KeySchema": [
+          {
+            "AttributeName": "name",
+            "KeyType": "HASH"
+          }
+        ],
+        "Projection": {
+          "ProjectionType": "ALL"
+        }
+      },
+      {
+        "IndexName": "by_vcs_repo",
+        "KeySchema": [
+          {
+            "AttributeName": "vcs_repo_key",
+            "KeyType": "HASH"
+          }
+        ],
+        "Projection": {
+          "ProjectionType": "ALL"
+        }
+      },
+      {
+        "IndexName": "by_vcs_repository_id",
+        "KeySchema": [
+          {
+            "AttributeName": "vcs_repository_id",
+            "KeyType": "HASH"
+          }
+        ],
+        "Projection": {
+          "ProjectionType": "ALL"
+        }
+      }
+    ],
+    "TableName": "webbpulse-terraform-development-workspaces"
+  },
+  "runs": {
+    "BillingMode": "PAY_PER_REQUEST",
+    "KeySchema": [
+      {
+        "AttributeName": "run_id",
+        "KeyType": "HASH"
+      }
+    ],
+    "AttributeDefinitions": [
+      {
+        "AttributeName": "run_id",
+        "AttributeType": "S"
+      },
+      {
+        "AttributeName": "workspace_id",
+        "AttributeType": "S"
+      },
+      {
+        "AttributeName": "created_at",
+        "AttributeType": "S"
+      },
+      {
+        "AttributeName": "collection",
+        "AttributeType": "S"
+      }
+    ],
+    "GlobalSecondaryIndexes": [
+      {
+        "IndexName": "by_workspace",
+        "KeySchema": [
+          {
+            "AttributeName": "workspace_id",
+            "KeyType": "HASH"
+          },
+          {
+            "AttributeName": "created_at",
+            "KeyType": "RANGE"
+          }
+        ],
+        "Projection": {
+          "ProjectionType": "ALL"
+        }
+      },
+      {
+        "IndexName": "by_recency",
+        "KeySchema": [
+          {
+            "AttributeName": "collection",
+            "KeyType": "HASH"
+          },
+          {
+            "AttributeName": "run_id",
+            "KeyType": "RANGE"
+          }
+        ],
+        "Projection": {
+          "ProjectionType": "ALL"
+        }
+      }
+    ],
+    "TableName": "webbpulse-terraform-development-runs"
+  },
+  "variables": {
+    "BillingMode": "PAY_PER_REQUEST",
+    "KeySchema": [
+      {
+        "AttributeName": "workspace_id",
+        "KeyType": "HASH"
+      },
+      {
+        "AttributeName": "key",
+        "KeyType": "RANGE"
+      }
+    ],
+    "AttributeDefinitions": [
+      {
+        "AttributeName": "workspace_id",
+        "AttributeType": "S"
+      },
+      {
+        "AttributeName": "key",
+        "AttributeType": "S"
+      }
+    ],
+    "TableName": "webbpulse-terraform-development-variables"
+  },
+  "config-versions": {
+    "BillingMode": "PAY_PER_REQUEST",
+    "KeySchema": [
+      {
+        "AttributeName": "config_version_id",
+        "KeyType": "HASH"
+      }
+    ],
+    "AttributeDefinitions": [
+      {
+        "AttributeName": "config_version_id",
+        "AttributeType": "S"
+      },
+      {
+        "AttributeName": "workspace_id",
+        "AttributeType": "S"
+      },
+      {
+        "AttributeName": "created_at",
+        "AttributeType": "S"
+      }
+    ],
+    "GlobalSecondaryIndexes": [
+      {
+        "IndexName": "by_workspace",
+        "KeySchema": [
+          {
+            "AttributeName": "workspace_id",
+            "KeyType": "HASH"
+          },
+          {
+            "AttributeName": "created_at",
+            "KeyType": "RANGE"
+          }
+        ],
+        "Projection": {
+          "ProjectionType": "ALL"
+        }
+      }
+    ],
+    "TableName": "webbpulse-terraform-development-config-versions"
+  },
+  "users": {
+    "BillingMode": "PAY_PER_REQUEST",
+    "KeySchema": [
+      {
+        "AttributeName": "id",
+        "KeyType": "HASH"
+      }
+    ],
+    "AttributeDefinitions": [
+      {
+        "AttributeName": "id",
+        "AttributeType": "S"
+      },
+      {
+        "AttributeName": "email_lower",
+        "AttributeType": "S"
+      }
+    ],
+    "GlobalSecondaryIndexes": [
+      {
+        "IndexName": "email_lower-index",
+        "KeySchema": [
+          {
+            "AttributeName": "email_lower",
+            "KeyType": "HASH"
+          }
+        ],
+        "Projection": {
+          "ProjectionType": "ALL"
+        }
+      }
+    ],
+    "TableName": "webbpulse-terraform-development-users"
+  },
+  "github": {
+    "BillingMode": "PAY_PER_REQUEST",
+    "KeySchema": [
+      {
+        "AttributeName": "pk",
+        "KeyType": "HASH"
+      },
+      {
+        "AttributeName": "sk",
+        "KeyType": "RANGE"
+      }
+    ],
+    "AttributeDefinitions": [
+      {
+        "AttributeName": "pk",
+        "AttributeType": "S"
+      },
+      {
+        "AttributeName": "sk",
+        "AttributeType": "S"
+      }
+    ],
+    "TableName": "webbpulse-terraform-development-github"
+  },
+  "vcs-uploads": {
+    "BillingMode": "PAY_PER_REQUEST",
+    "KeySchema": [
+      {
+        "AttributeName": "upload_id",
+        "KeyType": "HASH"
+      }
+    ],
+    "AttributeDefinitions": [
+      {
+        "AttributeName": "upload_id",
+        "AttributeType": "S"
+      }
+    ],
+    "TableName": "webbpulse-terraform-development-vcs-uploads"
+  },
+  "registry": {
+    "BillingMode": "PAY_PER_REQUEST",
+    "KeySchema": [
+      {
+        "AttributeName": "pk",
+        "KeyType": "HASH"
+      },
+      {
+        "AttributeName": "sk",
+        "KeyType": "RANGE"
+      }
+    ],
+    "AttributeDefinitions": [
+      {
+        "AttributeName": "pk",
+        "AttributeType": "S"
+      },
+      {
+        "AttributeName": "sk",
+        "AttributeType": "S"
+      }
+    ],
+    "TableName": "webbpulse-terraform-development-registry"
+  },
+  "notification-configurations": {
+    "BillingMode": "PAY_PER_REQUEST",
+    "KeySchema": [
+      {
+        "AttributeName": "workspace_id",
+        "KeyType": "HASH"
+      },
+      {
+        "AttributeName": "notification_id",
+        "KeyType": "RANGE"
+      }
+    ],
+    "AttributeDefinitions": [
+      {
+        "AttributeName": "workspace_id",
+        "AttributeType": "S"
+      },
+      {
+        "AttributeName": "notification_id",
+        "AttributeType": "S"
+      }
+    ],
+    "TableName": "webbpulse-terraform-development-notification-configurations"
+  },
+  "projects": {
+    "BillingMode": "PAY_PER_REQUEST",
+    "KeySchema": [
+      {
+        "AttributeName": "project_id",
+        "KeyType": "HASH"
+      }
+    ],
+    "AttributeDefinitions": [
+      {
+        "AttributeName": "project_id",
+        "AttributeType": "S"
+      },
+      {
+        "AttributeName": "name_key",
+        "AttributeType": "S"
+      }
+    ],
+    "GlobalSecondaryIndexes": [
+      {
+        "IndexName": "by_name",
+        "KeySchema": [
+          {
+            "AttributeName": "name_key",
+            "KeyType": "HASH"
+          }
+        ],
+        "Projection": {
+          "ProjectionType": "ALL"
+        }
+      }
+    ],
+    "TableName": "webbpulse-terraform-development-projects"
+  },
+  "audit": {
+    "BillingMode": "PAY_PER_REQUEST",
+    "KeySchema": [
+      {
+        "AttributeName": "tenant_id",
+        "KeyType": "HASH"
+      },
+      {
+        "AttributeName": "event_id",
+        "KeyType": "RANGE"
+      }
+    ],
+    "AttributeDefinitions": [
+      {
+        "AttributeName": "tenant_id",
+        "AttributeType": "S"
+      },
+      {
+        "AttributeName": "event_id",
+        "AttributeType": "S"
+      },
+      {
+        "AttributeName": "target_key",
+        "AttributeType": "S"
+      }
+    ],
+    "GlobalSecondaryIndexes": [
+      {
+        "IndexName": "target_key-event_id-index",
+        "KeySchema": [
+          {
+            "AttributeName": "target_key",
+            "KeyType": "HASH"
+          },
+          {
+            "AttributeName": "event_id",
+            "KeyType": "RANGE"
+          }
+        ],
+        "Projection": {
+          "ProjectionType": "ALL"
+        }
+      }
+    ],
+    "TableName": "webbpulse-terraform-development-audit"
+  }
+}
