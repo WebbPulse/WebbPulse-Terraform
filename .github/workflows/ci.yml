@@ -299,6 +299,12 @@ jobs:
       - name: Every ungated route is allowlisted
         run: python3 .github/scripts/check_ungated_routes.py
 
+  standards:
+    name: Standards
+    permissions:
+      contents: read
+    uses: WebbPulse/.github/.github/workflows/standards.yml@f1abd15f83d8ebc0137a58f0c103283cd3ceb67c # v3.51.0
+
   all-checks-passed:
     name: all-checks-passed
     runs-on: ubuntu-latest
@@ -311,6 +317,7 @@ jobs:
       - runner
       - runner-image
       - terraform-fmt
+      - standards
     if: always()
     steps:
       - name: Fail unless every upstream job succeeded or was skipped
