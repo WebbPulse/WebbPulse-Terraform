@@ -1,13 +1,9 @@
-export { ThemeProvider } from './ThemeProvider';
-export { useTheme, type ThemeState } from './themeContext';
+export { themeStore, useTheme } from './theme';
+export { THEME_OPTIONS } from './themeOptions';
+export { themeBootAsset, type ThemeBootAsset } from './bootAsset';
 export { ThemeToggle, type ThemeToggleProps } from './ThemeToggle';
-export {
-  applyTheme,
-  otherTheme,
-  readStoredTheme,
-  resolveInitialTheme,
-  storeTheme,
-  DEFAULT_THEME,
-  THEME_STORAGE_KEY,
-  type Theme,
-} from './theme';
+export type {
+  ResolvedTheme,
+  ThemePreference,
+  ThemeState,
+} from '@webbpulse/app-shell/theme';
