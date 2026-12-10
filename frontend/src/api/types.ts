@@ -345,6 +345,12 @@ export type ApiKeyCreated = Schemas['ApiKeyCreated'];
 /** The caller's API keys, newest first. */
 export type ApiKeyList = Schemas['ApiKeyList'];
 
+/** Where the caller stands on every legal document, and which they still owe. */
+export type LegalAcceptanceStatus = Schemas['LegalAcceptanceStatus'];
+
+/** The versions of the legal documents the caller accepted. */
+export type LegalAcceptanceCreate = Schemas['LegalAcceptanceCreate'];
+
 /** One recorded change in the audit trail: who, when, what and what moved. */
 export type AuditEvent = Schemas['AuditEvent'];
 

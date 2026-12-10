@@ -97,8 +97,19 @@ the phase, and a `RUN_TOKEN` in the environment is ignored. The runner then:
    provider the lock file selects whose `h1:` package hash the bucket holds is
    unpacked into a local filesystem mirror first, and `init` gets a
    `TF_CLI_CONFIG_FILE` that installs those providers from it and never from the
-   registry. After a successful `init`, each locked public provider the engine
-   left in its plugin cache is uploaded under its own hash. An `init` that fails
+   registry. A locked public provider the bucket lacks is fetched from its
+   publisher's release downloads instead, `releases.hashicorp.com` for the
+   `hashicorp` namespace and the publisher's GitHub releases otherwise. It is
+   used only when its archive matches one of the lock file's `zh:` hashes and its
+   files match one of its `h1:` hashes. A HashiCorp archive must also be listed in
+   a SHA256SUMS file carrying a good signature from the baked HashiCorp key.
+   It is then kept in the bucket, and a fetch that fails leaves the provider to
+   `init`. After a successful `init`, each locked public provider the engine
+   left in its plugin cache is uploaded under its own hash. To fill a bucket
+   ahead of time, run `python -m app.provider_seed --bucket <bucket>` with an
+   operator SSO profile and `ENGINE_KEYRING_DIRECTORY` naming a directory that
+   holds HashiCorp's key as `terraform.gpg`. Pass lock files as paths or as
+   `--git <repository>@<ref>`. Seeding is idempotent. An `init` that fails
    on a registry or release host answering 5xx, or not at all, runs again after
    30 and 90 seconds, and a failure that outlasts that names the upstream outage.
 6. Streams the engine's combined output line by line to the `<run_id>/<phase>`

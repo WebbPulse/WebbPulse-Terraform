@@ -802,6 +802,50 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/legal/acceptance": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read Legal Acceptance
+         * @description Which legal documents the caller has accepted, and which they still must.
+         *
+         *     Args:
+         *         current: The request's claims.
+         *
+         *     Returns:
+         *         The caller's acceptance status.
+         */
+        get: operations["read_legal_acceptance_api_v1_legal_acceptance_get"];
+        put?: never;
+        /**
+         * Accept Legal Documents
+         * @description Record that the caller accepted the current version of every legal document.
+         *
+         *     The body names the versions the page showed, so a tab left open across a
+         *     version bump is refused with 409 `LEGAL_ACCEPTANCE_REQUIRED` rather than
+         *     recording acceptance of text the person never saw.
+         *
+         *     Args:
+         *         payload: The versions the caller accepted.
+         *         current: The request's claims.
+         *
+         *     Returns:
+         *         The caller's acceptance status after recording.
+         *
+         *     Raises:
+         *         HTTPException: 403 for an API key or run token, 409 for any version but the current one.
+         */
+        post: operations["accept_legal_documents_api_v1_legal_acceptance_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/oauth/authorizations": {
         parameters: {
             query?: never;
@@ -2439,6 +2483,43 @@ export interface components {
             status: "pending" | "planning" | "planned" | "awaiting_confirmation" | "applying" | "applied" | "planned_and_finished" | "errored" | "cancelled" | "discarded";
             /** Updated At */
             updated_at?: string | null;
+        };
+        /**
+         * LegalAcceptanceCreate
+         * @description The versions the caller accepted, exactly as the page they read named them.
+         */
+        LegalAcceptanceCreate: {
+            /** Versions */
+            versions: {
+                [key: string]: string;
+            };
+        };
+        /**
+         * LegalAcceptanceStatus
+         * @description Where the caller stands on every legal document.
+         */
+        LegalAcceptanceStatus: {
+            /** Documents */
+            documents: components["schemas"]["LegalDocumentStatus"][];
+            /** Outstanding */
+            outstanding: ("terms" | "privacy")[];
+        };
+        /**
+         * LegalDocumentStatus
+         * @description One document: the version in force and what the caller last accepted of it.
+         */
+        LegalDocumentStatus: {
+            /** Accepted At */
+            accepted_at?: string | null;
+            /** Accepted Version */
+            accepted_version?: string | null;
+            /** Current Version */
+            current_version: string;
+            /**
+             * Document
+             * @enum {string}
+             */
+            document: "terms" | "privacy";
         };
         /**
          * LogEvent
@@ -6076,6 +6157,68 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["RepositoryList"];
+                };
+            };
+            /** @description Request validation failed. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    read_legal_acceptance_api_v1_legal_acceptance_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LegalAcceptanceStatus"];
+                };
+            };
+            /** @description Request validation failed. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    accept_legal_documents_api_v1_legal_acceptance_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LegalAcceptanceCreate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LegalAcceptanceStatus"];
                 };
             };
             /** @description Request validation failed. */

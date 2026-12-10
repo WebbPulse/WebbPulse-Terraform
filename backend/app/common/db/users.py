@@ -19,6 +19,7 @@ from pydantic import BaseModel, Field, field_validator
 from webbpulse.dynamodb import Repository
 
 from ..composition.settings import Settings, get_settings
+from ..legal import LegalAcceptance, LegalDocument, acceptances_at
 from .tables import USERS, local_table_name
 
 EMAIL_INDEX: Final = "email_lower-index"
@@ -69,6 +70,9 @@ class User(BaseModel):
     disabled: bool = False
     is_admin: bool = False
     created_at: datetime = Field(default_factory=utc_now)
+    legal_acceptances: dict[str, LegalAcceptance] = Field(default_factory=dict)
+    """The latest acceptance of each legal document, keyed by document. Empty on a row
+    written before acceptances were recorded, which reads as nothing accepted."""
 
     @field_validator("email")
     @classmethod
@@ -165,6 +169,32 @@ class UserRepository:
         if item is None:
             raise KeyError(user_id)
         return _as_user(item)
+
+    def record_legal_acceptance(self, user_id: str, versions: Mapping[LegalDocument, str], at: datetime) -> User:
+        """Record that this user accepted these document versions at `at`, and return the row.
+
+        Each named document's record is replaced, so the row keeps the latest acceptance
+        of each and a document left out keeps the one it had.
+
+        Args:
+            user_id: The user who accepted.
+            versions: The version accepted for each document.
+            at: When they accepted.
+
+        Returns:
+            The stored user, carrying the new acceptances.
+
+        Raises:
+            KeyError: When no row has this id.
+        """
+        stored = self.get(user_id)
+        if stored is None:
+            raise KeyError(user_id)
+        merged = {**stored.legal_acceptances, **acceptances_at(versions, at)}
+        return self.update(
+            user_id,
+            legal_acceptances={document: record.model_dump(mode="json") for document, record in merged.items()},
+        )
 
     def delete(self, user_id: str) -> bool:
         """Hard-delete this user row, returning whether one was there."""
