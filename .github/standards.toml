@@ -1,0 +1,37 @@
+[[allow]]
+rule = "floor"
+path = ".github/standards.toml"
+contains = "[presets] python"
+ticket = "TF-269"
+expires = 2027-03-08
+
+[[allow]]
+rule = "floor"
+path = "backend/pyproject.toml"
+ticket = "TF-269"
+expires = 2027-03-08
+
+[[allow]]
+rule = "floor"
+path = "backend/pyrightconfig.json"
+ticket = "TF-269"
+expires = 2027-03-08
+
+[[allow]]
+rule = "floor"
+path = "runner/pyproject.toml"
+ticket = "TF-269"
+expires = 2027-03-08
+
+[[allow]]
+rule = "floor"
+path = "runner/pyrightconfig.json"
+ticket = "TF-269"
+expires = 2027-03-08
+
+[[allow]]
+rule = "floor"
+path = "frontend/package.json"
+contains = "--max-warnings 0"
+ticket = "TF-270"
+expires = 2027-03-08
