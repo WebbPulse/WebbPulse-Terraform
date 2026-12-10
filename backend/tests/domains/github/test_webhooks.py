@@ -21,6 +21,7 @@ import pytest
 from app.common.composition import settings as settings_module
 from app.common.github import loader
 from app.common.github.webhooks import (
+    MAX_BODY_BYTES,
     MAX_DELIVERY_AGE,
     TAG_KIND,
     WEBHOOK_KIND,
@@ -128,7 +129,7 @@ def test_an_unsigned_delivery_is_refused(client, queue):
     """No signature header is a 401 in the API's error envelope, and nothing is queued."""
     response = send(client, "push", push(), secret=None)
     assert response.status_code == 401
-    assert response.json()["detail"]["error_code"] == "GITHUB_WEBHOOK_REFUSED"
+    assert response.json()["error_code"] == "GITHUB_WEBHOOK_REFUSED"
     assert queued(queue) == []
 
 
@@ -148,7 +149,32 @@ def test_with_no_secret_configured_every_delivery_is_refused(client, queue, monk
     """An App without a webhook secret accepts nothing, however the delivery is signed."""
     monkeypatch.delenv("GITHUB_WEBHOOK_SECRET")
     loader.invalidate()
-    assert send(client, "push", push()).status_code == 401
+    response = send(client, "push", push())
+    assert response.status_code == 503
+    assert response.json()["error_code"] == "GITHUB_WEBHOOK_REFUSED"
+    assert queued(queue) == []
+
+
+def test_a_delivery_over_the_body_cap_is_refused_unread(client, queue, monkeypatch):
+    """A body past `MAX_BODY_BYTES` is a 413, even when correctly signed, and nothing is queued."""
+    monkeypatch.setattr(webhooks_router, "delivery_message", lambda *args: pytest.fail("handler ran"))
+    oversized = b"x" * (MAX_BODY_BYTES + 1)
+    response = send(client, "push", None, raw=oversized)
+    assert response.status_code == 413
+    assert response.json()["error_code"] == "GITHUB_WEBHOOK_REFUSED"
+    assert queued(queue) == []
+
+
+def test_a_delivery_at_the_body_cap_reaches_the_signature_check(client, queue):
+    """A body of exactly `MAX_BODY_BYTES` is read and judged on its signature, not its size."""
+    at_cap = b"x" * MAX_BODY_BYTES
+    assert send(client, "push", None, secret="wrong", raw=at_cap).status_code == 401
+
+
+def test_the_gate_lets_other_paths_through(client, queue):
+    """Only the webhook path is guarded; an unsigned post beneath it reaches routing and 404s."""
+    response = client.post(f"{WEBHOOK_PATH}/elsewhere", content=b"{}")
+    assert response.status_code == 404
     assert queued(queue) == []
 
 

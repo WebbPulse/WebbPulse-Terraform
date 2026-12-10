@@ -53,7 +53,7 @@ def _create(client: Any, physical: str, definition: dict[str, Any]) -> bool:
     return True
 
 
-def create_identity_tables(prefix: str, endpoint_url: str, region: str) -> list[str]:
+def create_identity_tables(prefix: str, endpoint_url: str | None, region: str) -> list[str]:
     """Create the identity module's own tables, which Terraform owns in a deployed stack.
 
     A local stack has no Terraform, so without these a login has nowhere to read a
@@ -64,12 +64,12 @@ def create_identity_tables(prefix: str, endpoint_url: str, region: str) -> list[
     client = boto3.client("dynamodb", endpoint_url=endpoint_url, region_name=region)
     created = []
     for spec in storage.TABLES:
-        definition = spec.create_table_request(prefix)
-        ttl = definition.pop("TimeToLiveSpecification", None)
+        definition = dict(spec.create_table_request(prefix))
+        ttl = spec.time_to_live_request(prefix)
         physical = definition["TableName"]
         if _create(client, physical, definition) and ttl is not None:
             try:
-                client.update_time_to_live(TableName=physical, TimeToLiveSpecification=ttl)
+                client.update_time_to_live(**ttl)
             except ClientError:
                 pass
         if physical not in created and definition:

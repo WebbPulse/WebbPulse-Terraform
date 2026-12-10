@@ -1,10 +1,11 @@
 """GitHub App webhooks: the signature gate in front of the route, and the queued message.
 
 The webhook route has no authorizer, since GitHub cannot present one. What stands in
-for it is `WebhookSignatureMiddleware`, the outermost layer of the application that
-serves the route. It reads the raw body, checks `X-Hub-Signature-256` against the
+for it is `webbpulse.http.GitHubSignatureMiddleware`, the outermost layer of the
+application that serves the route, guarding `WEBHOOK_PATH` with `webhook_secret` and a
+`MAX_BODY_BYTES` cap. It reads the raw body, checks `X-Hub-Signature-256` against the
 `GITHUB_WEBHOOK_SECRET` key of the `app` secret, and answers 401 before any routing,
-parsing or handler runs. With no secret configured every delivery is refused.
+parsing or handler runs. With no secret configured every delivery is refused with a 503.
 
 A verified delivery the bridge acts on becomes one compact message, built from the
 signed payload alone. A branch push or a pull request goes to the webhooks queue
@@ -21,11 +22,10 @@ from __future__ import annotations
 import json
 import logging
 import re
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Mapping
 from datetime import datetime, timedelta, timezone
 from typing import Any, Final, Optional
 
-from webbpulse.http import SignatureMismatch, verify_hmac_signature
 from webbpulse.integrations.github import GitHubNotConfigured
 
 from ..composition.settings import Settings
@@ -89,12 +89,6 @@ _SEMVER_TAG_REF = re.compile(
 _DELIVERY = re.compile(r"^[A-Za-z0-9-]{1,64}$")
 _SHA = re.compile(r"^[0-9a-f]{40}$")
 
-Scope = dict[str, Any]
-Message = dict[str, Any]
-Receive = Callable[[], Awaitable[Message]]
-Send = Callable[[Message], Awaitable[None]]
-ASGIApp = Callable[[Scope, Receive, Send], Awaitable[None]]
-
 
 class MalformedDelivery(Exception):
     """A queued delivery this consumer cannot read."""
@@ -110,81 +104,6 @@ def webhook_secret(settings: Settings) -> Optional[str]:
         return None
     value = app.webhook_secret.get_secret_value()
     return value or None
-
-
-class WebhookSignatureMiddleware:
-    """Refuse every request to the webhook path whose body the App's secret did not sign."""
-
-    def __init__(self, app: ASGIApp, settings: Settings, path: str = WEBHOOK_PATH) -> None:
-        """Wrap `app`, guarding `path` with the secret `settings` resolves."""
-        self.app = app
-        self.settings = settings
-        self.path = path
-
-    def _guarded(self, scope: Scope) -> bool:
-        """Whether this request is one the gate must check."""
-        if scope["type"] != "http":
-            return False
-        return str(scope.get("path", "")).rstrip("/") == self.path
-
-    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        """Buffer the body, verify it, then replay it to the app or answer 401."""
-        if not self._guarded(scope):
-            await self.app(scope, receive, send)
-            return
-        chunks: list[bytes] = []
-        size = 0
-        more = True
-        while more:
-            message = await receive()
-            if message["type"] == "http.disconnect":
-                return
-            chunk = message.get("body", b"")
-            size += len(chunk)
-            if size > MAX_BODY_BYTES:
-                await _refuse(send, 413, "The delivery is too large.")
-                return
-            chunks.append(chunk)
-            more = bool(message.get("more_body", False))
-        body = b"".join(chunks)
-        headers = {key.decode("latin-1").lower(): value.decode("latin-1") for key, value in scope.get("headers", [])}
-        secret = webhook_secret(self.settings)
-        try:
-            if secret is None:
-                raise SignatureMismatch("No webhook secret is configured.")
-            verify_hmac_signature(body, headers.get(SIGNATURE_HEADER), secret)
-        except SignatureMismatch:
-            _log.warning(
-                "Refused a webhook delivery with a bad signature.",
-                extra={"event": "github.webhook.refused", "delivery": headers.get(DELIVERY_HEADER, "")[:64]},
-            )
-            await _refuse(send, 401, "The signature does not match.")
-            return
-
-        replayed = False
-
-        async def replay() -> Message:
-            """Hand the buffered body over once, then pass through to the real receive."""
-            nonlocal replayed
-            if not replayed:
-                replayed = True
-                return {"type": "http.request", "body": body, "more_body": False}
-            return await receive()
-
-        await self.app(scope, replay, send)
-
-
-async def _refuse(send: Send, status: int, message: str) -> None:
-    """Answer with this API's error envelope, without touching the app."""
-    payload = json.dumps({"detail": {"message": message, "error_code": "GITHUB_WEBHOOK_REFUSED"}}).encode()
-    await send(
-        {
-            "type": "http.response.start",
-            "status": status,
-            "headers": [(b"content-type", b"application/json"), (b"content-length", str(len(payload)).encode())],
-        }
-    )
-    await send({"type": "http.response.body", "body": payload})
 
 
 def _repository(payload: Mapping[str, Any]) -> dict[str, Any]:
@@ -466,7 +385,6 @@ __all__ = [
     "WEBHOOK_KIND",
     "WEBHOOK_PATH",
     "MalformedDelivery",
-    "WebhookSignatureMiddleware",
     "delivery_message",
     "parse_message",
     "parse_release_message",

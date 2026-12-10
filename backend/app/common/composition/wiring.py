@@ -124,9 +124,16 @@ def _github_unprefixed_routers(settings: Settings) -> "list[APIRouter]":
 
 def _github_outer_middleware(app: "FastAPI", settings: Settings) -> None:
     """The webhook signature gate, outside everything else on the github function."""
-    from ..github.webhooks import WebhookSignatureMiddleware
+    from webbpulse.http import GitHubSignatureMiddleware
 
-    app.add_middleware(WebhookSignatureMiddleware, settings=settings)
+    from ..github.webhooks import MAX_BODY_BYTES, WEBHOOK_PATH, webhook_secret
+
+    app.add_middleware(
+        GitHubSignatureMiddleware,
+        path=WEBHOOK_PATH,
+        secret=lambda: webhook_secret(settings),
+        max_body_bytes=MAX_BODY_BYTES,
+    )
 
 
 def _registry_routers() -> "list[APIRouter]":
