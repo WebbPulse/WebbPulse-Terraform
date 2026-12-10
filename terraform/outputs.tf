@@ -212,3 +212,8 @@ output "provider_mirror_bucket" {
   description = "Bucket the runner restores provider packages from and keeps them in, so init survives a public registry outage"
   value       = module.provider_mirror.bucket
 }
+
+output "e2e_identity_route_keys" {
+  description = "JSON array of the METHOD /path route keys the staging access gate requires an identity access token on (null when the gate is off). Value for E2E_IDENTITY_ROUTE_KEYS on the staging GitHub Environment, which Platform publishes; an empty array means the gate enforces no route."
+  value       = length(module.access_gate) == 0 ? null : jsonencode(module.access_gate[0].identity_jwt_route_keys)
+}
