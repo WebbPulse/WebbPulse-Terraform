@@ -10,7 +10,7 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from webbpulse.identity import AuthenticationRefused
+from webbpulse.identity import AuthenticationRefused, LoginRejected
 from webbpulse.identity.claims import coerce_claims
 from webbpulse.identity.ephemeral_sweep import ephemeral_candidates
 from webbpulse.identity.scopes import SCOPES_KEY
@@ -24,9 +24,13 @@ from app.common.identity.identity_hooks import (
     REGISTRATION_ATTRIBUTES,
     ControlPlaneIdentityHooks,
 )
+from app.common.legal import ACCEPTANCE_ATTRIBUTE, ACCEPTANCE_REQUIRED_CODE, CURRENT_LEGAL_VERSIONS
 from app.domains.runs.actor import actor_from_claims
 
 EMAIL = "Someone@Example.COM"
+
+ACCEPTED: dict[str, object] = {ACCEPTANCE_ATTRIBUTE: dict(CURRENT_LEGAL_VERSIONS)}
+"""The register attribute a sign-up form sends once the person ticks the acceptance box."""
 
 
 @pytest.fixture
@@ -251,7 +255,7 @@ def test_registration_ignores_privileged_attributes(hooks: ControlPlaneIdentityH
     """`is_admin`, `disabled` and an `id` in the register attributes take server defaults."""
     created = hooks.create_user(
         email="new@example.com",
-        attributes={"is_admin": True, "disabled": True, "id": "chosen-id", "email_verified": False},
+        attributes={"is_admin": True, "disabled": True, "id": "chosen-id", "email_verified": False, **ACCEPTED},
     )
 
     stored = hooks.load_user_by_id(str(created["id"]))
@@ -266,18 +270,18 @@ def test_registration_keeps_the_allowlisted_attributes(hooks: ControlPlaneIdenti
     """The display name and verification flag the package supplies pass through."""
     created = hooks.create_user(
         email="new@example.com",
-        attributes={"display_name": "New Person", "email_verified": True, "name": "Ignored"},
+        attributes={"display_name": "New Person", "email_verified": True, "name": "Ignored", **ACCEPTED},
     )
 
     assert created["display_name"] == "New Person"
     assert created["email_verified"] is True
     assert created["email"] == "new@example.com"
-    assert set(REGISTRATION_ATTRIBUTES) == {"display_name", "email_verified"}
+    assert set(REGISTRATION_ATTRIBUTES) == {"display_name", "email_verified", ACCEPTANCE_ATTRIBUTE}
 
 
 def test_registration_falls_back_to_the_local_part_for_a_display_name(hooks: ControlPlaneIdentityHooks) -> None:
     """With no display name supplied, the address's local part stands in."""
-    created = hooks.create_user(email="someone.new@example.com", attributes={})
+    created = hooks.create_user(email="someone.new@example.com", attributes=ACCEPTED)
 
     assert created["display_name"] == "someone.new"
     assert created["email_verified"] is False
@@ -296,3 +300,43 @@ def test_an_ephemeral_user_may_be_created_as_an_admin(hooks: ControlPlaneIdentit
     assert stored["disabled"] is False
     assert hooks.claims_for(stored)["roles"] == ["admin"]
     assert set(EPHEMERAL_ATTRIBUTES) == {"display_name", "email_verified", "is_admin"}
+
+
+def test_a_sign_up_that_accepted_nothing_is_refused(hooks: ControlPlaneIdentityHooks) -> None:
+    """Without `accepted_legal_versions` the sign-up is refused and no row is written."""
+    with pytest.raises(LoginRejected) as refused:
+        hooks.create_user(email="new@example.com", attributes={"display_name": "New Person"})
+
+    assert refused.value.error_code == ACCEPTANCE_REQUIRED_CODE
+    assert refused.value.status_code == 400
+    assert hooks.load_user_by_email("new@example.com") is None
+
+
+def test_a_sign_up_that_accepted_an_old_version_is_refused(hooks: ControlPlaneIdentityHooks) -> None:
+    """Accepting anything but the current version of every document is no acceptance."""
+    stale = {**CURRENT_LEGAL_VERSIONS, "terms": "2000-01-01"}
+
+    with pytest.raises(LoginRejected) as refused:
+        hooks.create_user(email="new@example.com", attributes={ACCEPTANCE_ATTRIBUTE: stale})
+
+    assert refused.value.error_code == ACCEPTANCE_REQUIRED_CODE
+    assert hooks.load_user_by_email("new@example.com") is None
+
+
+def test_a_sign_up_records_what_it_accepted_and_when(hooks: ControlPlaneIdentityHooks) -> None:
+    """The accepted versions land on the row, stamped with the row's creation time."""
+    created = hooks.create_user(email="new@example.com", attributes=ACCEPTED)
+
+    stored = UserRepository().get(str(created["id"]))
+    assert stored is not None
+    assert {document: record.version for document, record in stored.legal_acceptances.items()} == dict(
+        CURRENT_LEGAL_VERSIONS
+    )
+    assert all(record.accepted_at == stored.created_at for record in stored.legal_acceptances.values())
+
+
+def test_an_ephemeral_user_needs_no_acceptance(hooks: ControlPlaneIdentityHooks) -> None:
+    """The admin-gated e2e route creates its users without the sign-up form's acceptance."""
+    created = hooks.create_user(email="e2e-run-4@e2e.invalid", attributes={"email_verified": True})
+
+    assert created["legal_acceptances"] == {}

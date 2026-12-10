@@ -23,6 +23,7 @@ import {
   Mark,
   useDeviceHandOff,
 } from '../components';
+import { LegalFooter } from '../components/LegalFooter';
 
 /** Asks the identity service whether a passkey is a way in on this deployment. */
 function probePasskeyLogin(): Promise<'available' | 'unavailable' | 'unknown'> {
@@ -248,6 +249,7 @@ export function SignIn({
             </form>
           )}
         </div>
+        <LegalFooter className="mt-6" />
       </div>
     </div>
   );

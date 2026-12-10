@@ -14,6 +14,7 @@ import { Link, useSearchParams } from 'react-router-dom';
 import { api } from '../api';
 import { Button, ErrorNotice, Mark, buttonClass } from '../components';
 import { isLoopback, loginRequest } from './terraformLoginRequest';
+import { LegalFooter } from '../components/LegalFooter';
 
 /** The listener's `host:port`, shown so the person can match it to their terminal. */
 function listener(redirectUri: string): string {
@@ -123,6 +124,7 @@ export function TerraformLogin(): React.ReactElement {
             </>
           )}
         </div>
+        <LegalFooter className="mt-6" />
       </div>
     </div>
   );

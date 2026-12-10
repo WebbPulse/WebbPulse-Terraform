@@ -22,7 +22,9 @@ export {
   formatRelative,
   shortRunId,
 } from './format';
-export { Layout, Mark } from './Layout';
+export { Layout, Mark, type LayoutProps } from './Layout';
+export { LegalAcceptancePrompt } from './LegalAcceptancePrompt';
+export { LegalFooter, type LegalFooterProps } from './LegalFooter';
 export { Markdown, type MarkdownProps, type UrlResolver } from './Markdown';
 export { PageHeader, type Crumb, type PageHeaderProps } from './PageHeader';
 export {

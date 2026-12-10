@@ -22,7 +22,7 @@
   },
   "dependencies": {
     "@webbpulse/api-client": "0.25.0",
-    "@webbpulse/app-shell": "0.1.0",
+    "@webbpulse/app-shell": "0.2.0",
     "@webbpulse/auth": "0.32.2",
     "@webbpulse/config": ">=0.14.0 <1",
     "@webbpulse/discovery": ">=0.13.20 <1",

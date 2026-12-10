@@ -10,11 +10,18 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import Any, Final
 
-from webbpulse.identity import AuthenticationRefused
+from webbpulse.identity import AuthenticationRefused, LoginRejected
 from webbpulse.identity.ephemeral_sweep import is_ephemeral_email
 
 from app.common.core.auth import ALL_SCOPES
 from app.common.db.users import User, UserRepository
+from app.common.legal import (
+    ACCEPTANCE_ATTRIBUTE,
+    ACCEPTANCE_REQUIRED_CODE,
+    LegalAcceptanceRequired,
+    acceptances_at,
+    require_current_versions,
+)
 
 REFUSAL_MESSAGE: Final = "This account may not sign in."
 """One message for every refusal, so a caller cannot tell a disabled account from
@@ -27,13 +34,18 @@ READ_SCOPES: Final = tuple(scope for scope in ALL_SCOPES if scope.endswith(":rea
 """What a non-admin holds: every read scope and no write or apply one. Derived from
 `ALL_SCOPES` rather than listed again, so a new scope cannot be forgotten here."""
 
-REGISTRATION_ATTRIBUTES: Final = ("display_name", "email_verified")
+REGISTRATION_ATTRIBUTES: Final = ("display_name", "email_verified", ACCEPTANCE_ATTRIBUTE)
 """The register `attributes` keys a sign-up may set. `build_identity_settings` hands
 them to the package as `registration_attributes`, so the register route drops every
-other key, and `create_user` copies only these as a backstop. The package sets
-`email_verified` itself, so `is_admin` and `disabled` always take the model default."""
+other key, and `create_user` copies only the profile ones as a backstop. The package sets
+`email_verified` itself, so `is_admin` and `disabled` always take the model default.
+`accepted_legal_versions` is never stored as sent: `create_user` checks it against the
+current versions and records acceptances of its own."""
 
-EPHEMERAL_ATTRIBUTES: Final = (*REGISTRATION_ATTRIBUTES, "is_admin")
+PROFILE_ATTRIBUTES: Final = ("display_name", "email_verified")
+"""The register attributes copied onto the users row as they arrive."""
+
+EPHEMERAL_ATTRIBUTES: Final = (*PROFILE_ATTRIBUTES, "is_admin")
 """What an `e2e-<run>@e2e.invalid` row may also carry. Only the admin-gated ephemeral
 route can create such an address while registration is off, and the e2e suite needs its
 login user to be an admin to exercise the write routes."""
@@ -103,17 +115,41 @@ class ControlPlaneIdentityHooks:
         the protocol requires it and `scripts/create_user.py` writes through the same
         repository this returns.
 
+        A sign-up must name the current terms and privacy versions under
+        `accepted_legal_versions`, and is refused with `LEGAL_ACCEPTANCE_REQUIRED`
+        before any row is written otherwise; the acceptance is recorded on the new row,
+        stamped with its creation time. The admin-gated ephemeral route is exempt: an
+        e2e account accepts nothing, and the signed-in prompt asks it like anyone else.
+
         The package's register route already keeps only `REGISTRATION_ATTRIBUTES`, and
-        this copies only those too, so no other create path can set `is_admin` or
-        `disabled` either. The admin-gated ephemeral route passes its attributes through
-        unfiltered, so an ephemeral e2e address may also carry `is_admin`, per
+        this copies only the profile ones too, so no other create path can set
+        `is_admin` or `disabled` either. The ephemeral route passes its attributes
+        through unfiltered, so an ephemeral e2e address may also carry `is_admin`, per
         `EPHEMERAL_ATTRIBUTES`. The display name falls back to the address's local part.
+
+        Args:
+            email: The normalised address of the new account.
+            attributes: What the sign-up supplied alongside it.
+
+        Returns:
+            The stored row as a plain mapping.
+
+        Raises:
+            LoginRejected: When a non-ephemeral sign-up has not accepted the current versions.
         """
-        allowed = EPHEMERAL_ATTRIBUTES if is_ephemeral_email(email) else REGISTRATION_ATTRIBUTES
+        ephemeral = is_ephemeral_email(email)
+        allowed = EPHEMERAL_ATTRIBUTES if ephemeral else PROFILE_ATTRIBUTES
         record = {key: attributes[key] for key in allowed if key in attributes}
         record["email"] = email
         record["display_name"] = str(record.get("display_name") or _display_name_from(email))
-        return _as_mapping(self._users.create(User(**record)))
+        user = User(**record)
+        if not ephemeral:
+            try:
+                accepted = require_current_versions(attributes.get(ACCEPTANCE_ATTRIBUTE))
+            except LegalAcceptanceRequired as refusal:
+                raise LoginRejected(str(refusal), error_code=ACCEPTANCE_REQUIRED_CODE, status_code=400) from refusal
+            user.legal_acceptances = acceptances_at(accepted, user.created_at)
+        return _as_mapping(self._users.create(user))
 
     def mark_email_verified(self, user_id: str) -> None:
         """Record that this user's address is confirmed, on the `users` row.
