@@ -142,9 +142,9 @@ variable "runner_task_cpu" {
 }
 
 variable "runner_task_memory" {
-  description = "Fargate memory in MiB for the runner task, as one of the strings ECS accepts for runner_task_cpu"
+  description = "Fargate memory in MiB for the runner task, as one of the strings ECS accepts for runner_task_cpu. Memory does not count against the Fargate vCPU quota, so it is sized for the largest configuration: every provider configuration is its own plugin process"
   type        = string
-  default     = "2048"
+  default     = "8192"
 }
 
 variable "provider_mirror_retention_days" {

@@ -14,8 +14,12 @@ A key is the package's own hash, so an upload can only ever serve a lock file
 that already trusts exactly those bytes, and the engine checks the mirror against
 the lock file once more as it installs. Only providers from the public registries
 are kept, so nothing from a private registry is shared between workspaces.
-Everything here is best effort: a mirror that cannot be read or written leaves
-`init` to install directly, as it would without one.
+A locked provider the bucket lacks can be fetched from its publisher's release
+downloads instead (`app.provider_release`), checked against the lock file's
+hashes, and kept, so a registry outage does not fail `init` for a provider no
+earlier run installed. `seed` does the same ahead of time for a list of lock
+files. Everything here is best effort: a mirror that cannot be read or written
+leaves `init` to install directly, as it would without one.
 """
 
 from __future__ import annotations
@@ -33,7 +37,7 @@ import tarfile
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Callable, Iterator, Sequence
+from typing import TYPE_CHECKING, Callable, Iterator, Literal, Protocol, Sequence
 
 from botocore.exceptions import BotoCoreError, ClientError
 
@@ -63,11 +67,50 @@ HASHES_ATTRIBUTE = re.compile(r"^\s*hashes\s*=\s*\[(?P<hashes>.*?)\]", re.MULTIL
 QUOTED = re.compile(r'"([^"]+)"')
 ADDRESS = re.compile(r"^[a-z0-9.-]+/[A-Za-z0-9_-]+/[A-Za-z0-9_-]+$")
 VERSION = re.compile(r"^\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?$")
+ARCHIVE_HASH = re.compile(r"^zh:[0-9a-fA-F]{64}$")
 MAX_LOCK_FILE_BYTES = 1024 * 1024
 
 
 class MirrorError(RuntimeError):
-    """A provider package could not be hashed, packed or unpacked safely."""
+    """A provider package could not be hashed, packed, unpacked or fetched safely."""
+
+
+class PackageSource(Protocol):
+    """Somewhere other than the bucket a locked provider package can be fetched from."""
+
+    def fetch(self, provider: LockedProvider, target: str, destination: Path) -> str:
+        """Fetch, verify and unpack one locked provider package.
+
+        Args:
+            provider: The locked provider.
+            target: The `<os>_<arch>` platform to fetch.
+            destination: An empty directory the package is unpacked into.
+
+        Returns:
+            The unpacked package's `h1:` hash, one the lock file records.
+
+        Raises:
+            MirrorError: The package could not be fetched or does not verify.
+        """
+        ...
+
+
+SeedOutcome = Literal["present", "seeded", "failed"]
+
+
+@dataclass(frozen=True)
+class SeedResult:
+    """What `ProviderMirror.seed` did for one locked provider.
+
+    Attributes:
+        provider: The locked provider.
+        outcome: `present` when the bucket already held it, `seeded` when it was fetched and kept, else `failed`.
+        detail: The kept object key, or why it failed.
+    """
+
+    provider: LockedProvider
+    outcome: SeedOutcome
+    detail: str
 
 
 @dataclass(frozen=True)
@@ -78,11 +121,13 @@ class LockedProvider:
         address: The provider's source address, `<host>/<namespace>/<type>`.
         version: The selected version.
         hashes: The `h1:` package hashes the lock file accepts for it.
+        archives: The lowercase hex SHA-256 of each package archive the lock file's `zh:` hashes accept.
     """
 
     address: str
     version: str
     hashes: tuple[str, ...]
+    archives: tuple[str, ...] = ()
 
     @property
     def host(self) -> str:
@@ -127,7 +172,7 @@ def parse_lock_file(text: str) -> list[LockedProvider]:
         text: The lock file's contents.
 
     Returns:
-        Each provider with a valid address and version, and its `h1:` hashes.
+        Each provider with a valid address and version, and its `h1:` and `zh:` hashes.
     """
     providers: list[LockedProvider] = []
     for block in PROVIDER_BLOCK.finditer(text):
@@ -138,7 +183,8 @@ def parse_lock_file(text: str) -> list[LockedProvider]:
         hashes_match = HASHES_ATTRIBUTE.search(block.group("body"))
         found = QUOTED.findall(hashes_match.group("hashes")) if hashes_match else []
         hashes = tuple(value for value in found if value.startswith("h1:"))
-        providers.append(LockedProvider(address, version_match.group("version"), hashes))
+        archives = tuple(value.removeprefix("zh:").lower() for value in found if ARCHIVE_HASH.match(value))
+        providers.append(LockedProvider(address, version_match.group("version"), hashes, archives))
     return providers
 
 
@@ -315,6 +361,7 @@ class ProviderMirror:
         bucket: str,
         log: Callable[[str], None],
         target: str | None = None,
+        source: PackageSource | None = None,
     ) -> None:
         """Bind the mirror to a bucket.
 
@@ -323,11 +370,13 @@ class ProviderMirror:
             bucket: The mirror bucket.
             log: Where progress and best effort failures are reported.
             target: The provider platform, this host's when None.
+            source: Where a locked provider the bucket lacks is fetched from, none when None.
         """
         self._client = client
         self._bucket = bucket
         self._log = log
         self._target = target or target_platform()
+        self._source = source
 
     def key(self, provider: LockedProvider, package: str) -> str | None:
         """The object key a provider package is kept under.
@@ -382,7 +431,7 @@ class ProviderMirror:
         return {CLI_CONFIG_VARIABLE: str(config)}
 
     def _restore_one(self, provider: LockedProvider, mirror_directory: Path, run_directory: Path) -> bool:
-        """Unpack one provider from the first of its locked hashes the bucket holds.
+        """Unpack one provider from the first of its locked hashes the bucket holds, else from the source.
 
         Args:
             provider: The locked provider.
@@ -411,7 +460,83 @@ class ProviderMirror:
                 return True
             shutil.rmtree(destination, ignore_errors=True)
             self._log(f"provider mirror discarded {provider.address} {provider.version}: its files do not match")
-        return False
+        return self._restore_from_source(provider, destination, run_directory)
+
+    def _restore_from_source(self, provider: LockedProvider, destination: Path, run_directory: Path) -> bool:
+        """Fetch one provider the bucket lacks from the source into the mirror, and keep it in the bucket.
+
+        Args:
+            provider: The locked provider.
+            destination: Its directory in the filesystem mirror.
+            run_directory: Where the upload is staged.
+
+        Returns:
+            Whether a verified package was unpacked.
+        """
+        if self._source is None:
+            return False
+        shutil.rmtree(destination, ignore_errors=True)
+        try:
+            package = self._source.fetch(provider, self._target, destination)
+        except MirrorError as error:
+            shutil.rmtree(destination, ignore_errors=True)
+            self._log(f"provider mirror could not fetch {provider.address} {provider.version}: {error}")
+            return False
+        self._log(f"provider mirror fetched {provider.address} {provider.version} from its release downloads")
+        key = self.key(provider, package)
+        if key is not None:
+            try:
+                self._upload(key, destination, run_directory)
+            except (BotoCoreError, ClientError, OSError, tarfile.TarError, MirrorError) as error:
+                self._log(f"provider mirror did not keep {provider.address} {provider.version}: {type(error).__name__}")
+        return True
+
+    def seed(self, providers: Sequence[LockedProvider], run_directory: Path) -> list[SeedResult]:
+        """Fetch every public locked provider the bucket lacks from the source and keep it.
+
+        Args:
+            providers: The locked providers, from any number of lock files.
+            run_directory: Where packages are unpacked and staged.
+
+        Returns:
+            One result per public provider, in the order given.
+
+        Raises:
+            MirrorError: The mirror has no source to fetch from.
+        """
+        if self._source is None:
+            raise MirrorError("seeding needs a package source")
+        results: list[SeedResult] = []
+        for provider in self._mirrored(providers):
+            try:
+                results.append(self._seed_one(provider, self._source, run_directory))
+            except (BotoCoreError, ClientError, OSError, tarfile.TarError, MirrorError) as error:
+                results.append(SeedResult(provider, "failed", str(error) or type(error).__name__))
+        return results
+
+    def _seed_one(self, provider: LockedProvider, source: PackageSource, run_directory: Path) -> SeedResult:
+        """Keep one locked provider in the bucket unless one of its locked hashes is already there.
+
+        Args:
+            provider: The locked provider.
+            source: Where the package is fetched from.
+            run_directory: Where the package is unpacked and staged.
+
+        Returns:
+            The result for this provider.
+        """
+        for package in provider.hashes:
+            key = self.key(provider, package)
+            if key is not None and self._exists(key):
+                return SeedResult(provider, "present", key)
+        with tempfile.TemporaryDirectory(dir=run_directory) as scratch:
+            destination = Path(scratch) / "package"
+            package = source.fetch(provider, self._target, destination)
+            key = self.key(provider, package)
+            if key is None:
+                return SeedResult(provider, "failed", f"{package} is not a well formed hash")
+            self._upload(key, destination, run_directory)
+        return SeedResult(provider, "seeded", key)
 
     def capture(self, working_directory: Path, cache_directory: Path, run_directory: Path) -> int:
         """Upload every locked provider package `init` left in the plugin cache that the bucket lacks.
@@ -455,14 +580,24 @@ class ProviderMirror:
         key = self.key(provider, package) if package in provider.hashes else None
         if key is None or self._exists(key):
             return 0
+        self._upload(key, source, run_directory)
+        return 1
+
+    def _upload(self, key: str, package_directory: Path, run_directory: Path) -> None:
+        """Pack an unpacked provider package and upload it under a key.
+
+        Args:
+            key: The object key.
+            package_directory: The unpacked package.
+            run_directory: Where the archive is staged.
+        """
         with tempfile.NamedTemporaryFile(dir=run_directory, suffix=".tar.gz") as staged:
             with tarfile.open(fileobj=staged, mode="w:gz") as archive:
-                for name, path in sorted(_package_files(source)):
+                for name, path in sorted(_package_files(package_directory)):
                     _add_file(archive, name, path)
             staged.flush()
             staged.seek(0)
             self._client.upload_fileobj(staged, self._bucket, key)
-        return 1
 
     def _exists(self, key: str) -> bool:
         """Whether the bucket already holds a key.

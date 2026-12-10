@@ -22,7 +22,7 @@ from typing import TYPE_CHECKING, Callable, cast
 import boto3
 import httpx
 
-from app import engine, identity, install, isolation, provider_mirror, workspace
+from app import engine, identity, install, isolation, provider_mirror, provider_release, workspace
 from app.api import ApiError, RunnerApi, build_client
 from app.credential_files import CredentialFiles
 from app.heartbeat import Heartbeat
@@ -182,7 +182,7 @@ def _mirror(
     directory: Path,
     environment: dict[str, str],
 ) -> tuple[dict[str, str], Callable[[], None] | None]:
-    """Restore the locked providers the mirror holds, and say how to keep what `init` installs.
+    """Restore the locked providers the mirror holds or fetches, and say how to keep what `init` installs.
 
     The mirror is off without a bucket or an S3 client, and a workspace that names
     its own CLI configuration keeps it.
@@ -201,7 +201,9 @@ def _mirror(
     if not env.provider_mirror_bucket or clients.s3 is None or provider_mirror.CLI_CONFIG_VARIABLE in environment:
         return {}, None
     try:
-        mirror = provider_mirror.ProviderMirror(clients.s3, env.provider_mirror_bucket, sink.write)
+        mirror = provider_mirror.ProviderMirror(
+            clients.s3, env.provider_mirror_bucket, sink.write, source=provider_release.ReleaseSource(clients.http)
+        )
     except provider_mirror.MirrorError as error:
         sink.write(f"provider mirror off: {error}")
         return {}, None

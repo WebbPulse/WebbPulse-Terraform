@@ -22,10 +22,11 @@ module "access_gate" {
   invite_sms_message   = "WebbPulse Terraform at ${local.host}. Username {username}, temporary password {####}"
 
   identity_jwt = local.identity_jwt_gate_enforced ? {
-    issuer           = local.identity_issuer
-    audience         = local.identity_audience
-    audiences        = var.device_login_enabled ? [local.identity_audience, local.identity_device_audience] : null
-    api_key_prefixes = [local.api_key_prefix]
+    issuer              = local.identity_issuer
+    audience            = local.identity_audience
+    audiences           = var.device_login_enabled ? [local.identity_audience, local.identity_device_audience] : null
+    api_key_prefixes    = [local.api_key_prefix]
+    signing_public_keys = module.identity.signing_public_keys_pem
   } : null
 
   identity_jwt_route_keys = local.identity_jwt_gate_enforced ? module.api.identity_jwt_route_keys : []
