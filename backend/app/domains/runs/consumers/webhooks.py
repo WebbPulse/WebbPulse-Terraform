@@ -24,6 +24,12 @@ A pull request is planned against GitHub's merge commit, exactly as the workflow
 the pull request is read until its merge state settles; a request whose head has
 moved on is left to the newer delivery, and one that cannot merge is dropped.
 
+A workspace that plans every pull request (`pr_plans_ignore_triggers`) may carry a
+required check, so a pull request delivery it would plan is never dropped silently.
+One that cannot merge, whose archive the repack refuses, or that fails its last
+receive before the dead letter queue gets a failing check on its head for each such
+workspace, and a failing aggregate, rather than leaving the check "expected".
+
 A pull request moved to another base branch is planned again like a new push to it,
 and every bound workspace the new base no longer plans has its check on the head
 replaced by a neutral one saying so, so no result planned against the old base is
@@ -68,6 +74,14 @@ MAX_TARBALL_BYTES: Final = 200_000_000
 """The largest repository archive fetched, so the download and the repack both fit
 in the function's temporary storage."""
 
+MAX_RECEIVES: Final = 5
+"""The webhooks queue's `max_receive_count` in `terraform/github_webhooks.tf`: a delivery
+that fails this receive parks on the dead letter queue."""
+
+UNMERGEABLE_REASON: Final = "The pull request cannot merge into its base branch, so there is no merge commit to plan."
+REJECTED_REASON: Final = "The repository archive was refused before planning: {reason}"
+EXHAUSTED_REASON: Final = "The delivery failed on every attempt ({error}) and was set aside without a plan."
+
 MERGEABLE_ATTEMPTS: Final = 4
 MERGEABLE_WAIT_SECONDS: Final = 2.0
 
@@ -89,6 +103,10 @@ sleep: Callable[[float], None] = time.sleep
 
 class MergeStatePending(Exception):
     """GitHub has not computed the pull request's merge commit yet, so the message is retried."""
+
+
+class Unmergeable(Exception):
+    """The pull request conflicts with its base, so GitHub has no merge commit to plan."""
 
 
 def upload_id_for(delivery: str) -> str:
@@ -134,14 +152,17 @@ def _settled_pull(reader: reporting.GitHubReader, message: Mapping[str, Any]) ->
 
     Raises:
         MergeStatePending: GitHub is still computing the merge commit.
+        Unmergeable: The pull request conflicts with its base.
     """
     number = int(message["pr_number"])
     for attempt in range(MERGEABLE_ATTEMPTS):
         pull = reader.client.get_pull_request(reader.repository, number, installation_id=reader.installation)
         if pull.head_sha != str(message["head_sha"]):
             return None
-        if (pull.state or "open") != "open" or pull.mergeable is False:
+        if (pull.state or "open") != "open":
             return None
+        if pull.mergeable is False:
+            raise Unmergeable(f"pull request {number} cannot merge")
         if pull.mergeable is True and pull.merge_commit_sha:
             return pull
         if attempt + 1 < MERGEABLE_ATTEMPTS:
@@ -165,7 +186,12 @@ def _pull_paths(reader: reporting.GitHubReader, number: int) -> Optional[list[st
 
 
 def resolve(reader: reporting.GitHubReader, message: Mapping[str, Any]) -> Optional[dict[str, Any]]:
-    """The commit to plan, the head it reports on and the changed paths, or `None` to drop the delivery."""
+    """The commit to plan, the head it reports on and the changed paths, or `None` to drop the delivery.
+
+    Raises:
+        MergeStatePending: GitHub is still computing the pull request's merge commit.
+        Unmergeable: The pull request conflicts with its base.
+    """
     if message["event"] == PUSH:
         return {"sha": str(message["sha"]), "head_sha": None, "paths": message.get("paths")}
     pull = _settled_pull(reader, message)
@@ -180,8 +206,8 @@ def resolve(reader: reporting.GitHubReader, message: Mapping[str, Any]) -> Optio
 
 def _runs_on(workspace: Mapping[str, Any], upload: Mapping[str, Any], paths: Optional[list[str]]) -> bool:
     """Whether a bound workspace would run on this upload, by the ingest consumer's own rules."""
-    return ingest._eligible(workspace, upload) and (  # pyright: ignore[reportPrivateUsage]
-        ingest.always_triggers(workspace) or ingest.paths_match(ingest.trigger_patterns(workspace), paths)
+    return ingest._eligible(workspace, upload) and ingest.triggered(  # pyright: ignore[reportPrivateUsage]
+        workspace, upload, paths
     )
 
 
@@ -240,6 +266,81 @@ def retire_unplanned(
         reporting.retire_check_run(reader, existing[0])
         retired.append(name)
     return retired
+
+
+def _pull_request_upload(upload_id: str, message: Mapping[str, Any]) -> dict[str, Any]:
+    """The upload a pull request delivery names before any commit is resolved, reporting on its head."""
+    upload: dict[str, Any] = {
+        "upload_id": upload_id,
+        "repo": str(message["repo"]),
+        "repository_id": str(message["repository_id"]),
+        "event": str(message["event"]),
+        "pr_number": int(message["pr_number"]),
+        "head_sha": str(message["head_sha"]),
+    }
+    for field in ("base_branch", "default_branch"):
+        if message.get(field):
+            upload[field] = str(message[field])
+    return upload
+
+
+def report_dropped(upload_id: str, message: Mapping[str, Any], reason: str, *, settings: Settings) -> list[str]:
+    """Fail the checks of every workspace that plans every pull request on a delivery that will not plan.
+
+    A push is never reported, since the flag only covers pull requests, and a
+    pull request no such workspace would plan posts nothing, as before.
+
+    Args:
+        upload_id: The delivery's upload id.
+        message: The parsed delivery.
+        reason: Why the delivery will not be planned, shown on each failing check.
+        settings: The environment.
+
+    Returns:
+        The names of the workspaces reported.
+    """
+    if message["event"] == PUSH:
+        return []
+    upload = _pull_request_upload(upload_id, message)
+    bound = workspace_vcs.bound_workspaces(str(message["repo"]), str(message["repository_id"]), settings=settings)
+    flagged = [workspace for workspace in bound if ingest.plans_every_pull_request(workspace, upload)]
+    if not flagged:
+        return []
+    skipped = [
+        {
+            "workspace_id": str(workspace["workspace_id"]),
+            "workspace_name": str(workspace.get("name") or workspace["workspace_id"]),
+            "reason": reason,
+        }
+        for workspace in flagged
+    ]
+    reporting.report_dropped(upload, skipped, settings=settings)
+    names = [item["workspace_name"] for item in skipped]
+    _log.warning(
+        "Failed the checks of a pull request delivery that will not plan.",
+        extra={
+            "event": "runs.webhook.dropped_reported",
+            "upload_id": upload_id,
+            "delivery": message["delivery"],
+            "workspaces": names,
+        },
+    )
+    return names
+
+
+def final_receive(record: Mapping[str, Any]) -> bool:
+    """Whether this is the queue's last receive of the record before the dead letter queue.
+
+    A record with no receive count, as a direct call sends, is never the last.
+    """
+    attributes = record.get("attributes")
+    if not isinstance(attributes, Mapping):
+        return False
+    try:
+        count = int(str(attributes.get("ApproximateReceiveCount", "0")))
+    except ValueError:
+        return False
+    return count >= MAX_RECEIVES
 
 
 def _tracked(workspaces: Iterable[Mapping[str, Any]], branch: str) -> bool:
@@ -337,6 +438,10 @@ def _ingest(
 def handle_record(record: Mapping[str, Any], *, settings: Settings | None = None) -> Optional[str]:
     """Ingest one queued delivery. Returns the upload id, or `None` when it was dropped.
 
+    On the queue's last receive a failure first fails the checks of every workspace
+    that plans every pull request, then raises so the delivery still parks on the
+    dead letter queue.
+
     Raises:
         MalformedDelivery: The body is not a usable `github_webhook` message.
         MergeStatePending: A pull request's merge commit is not ready, so SQS retries.
@@ -346,6 +451,24 @@ def handle_record(record: Mapping[str, Any], *, settings: Settings | None = None
     resolved_settings = settings or get_settings()
     message = parse_message(record)
     upload_id = upload_id_for(str(message["delivery"]))
+    try:
+        return _handle(message, upload_id, resolved_settings)
+    except Exception as error:
+        if final_receive(record):
+            report_dropped(
+                upload_id, message, EXHAUSTED_REASON.format(error=type(error).__name__), settings=resolved_settings
+            )
+        raise
+
+
+def _handle(message: Mapping[str, Any], upload_id: str, resolved_settings: Settings) -> Optional[str]:
+    """Ingest one parsed delivery. Returns the upload id, or `None` when it was dropped.
+
+    Raises:
+        MergeStatePending: A pull request's merge commit is not ready, so SQS retries.
+        TarballUnavailable: The archive could not be fetched, so SQS retries.
+        GitHubError: GitHub failed a read, so SQS retries.
+    """
     extra: dict[str, Any] = {"upload_id": upload_id, "delivery": message["delivery"], "repository": message["repo"]}
     existing = repositories.vcs_uploads(resolved_settings).get({"upload_id": upload_id}, consistent=True)
     if existing is not None and (
@@ -357,7 +480,12 @@ def handle_record(record: Mapping[str, Any], *, settings: Settings | None = None
         if reader is None:
             _log.warning("No GitHub App to fetch a delivery through.", extra={"event": "runs.webhook.no_app", **extra})
             return None
-        resolved = resolve(reader, message)
+        try:
+            resolved = resolve(reader, message)
+        except Unmergeable:
+            report_dropped(upload_id, message, UNMERGEABLE_REASON, settings=resolved_settings)
+            _log.info("Dropped a pull request that cannot merge.", extra={"event": "runs.webhook.unmergeable", **extra})
+            return None
         if resolved is None:
             _log.info("Dropped a delivery GitHub has moved past.", extra={"event": "runs.webhook.moot", **extra})
             return None
@@ -390,6 +518,7 @@ def handle_record(record: Mapping[str, Any], *, settings: Settings | None = None
         try:
             _ingest(reader, item, resolved["paths"], resolved_settings)
         except ArchiveRejected as error:
+            report_dropped(upload_id, message, REJECTED_REASON.format(reason=error), settings=resolved_settings)
             _log.warning(
                 "Dropped a delivery whose archive the repack refused.",
                 extra={"event": "runs.webhook.rejected", "reason": str(error), **extra},
@@ -407,10 +536,14 @@ __all__ = [
     "KIND",
     "ArchiveRejected",
     "MAX_TARBALL_BYTES",
+    "MAX_RECEIVES",
     "MergeStatePending",
     "TarballUnavailable",
+    "Unmergeable",
+    "final_receive",
     "handle_record",
     "repack",
+    "report_dropped",
     "resolve",
     "retire_unplanned",
     "upload_id_for",

@@ -150,6 +150,7 @@ def workspace_resource(
         "name": name,
         "operations": True,
         "permissions": permissions(held),
+        "pr-plans-ignore-triggers": bool(item.get("pr_plans_ignore_triggers", False)),
         "queue-all-runs": False,
         "resource-count": resource_count,
         "source": "tfe-api",

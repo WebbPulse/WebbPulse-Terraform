@@ -273,6 +273,9 @@ class WorkspaceBase(BaseModel):
     file_triggers_enabled: bool = True
     """Whether uploads are filtered by changed paths. False always triggers a run, the
     way HCP Terraform's "Always trigger runs" does."""
+    pr_plans_ignore_triggers: bool = False
+    """Whether every pull request into the tracked branch plans, whatever paths it changed.
+    Pushes still go by the trigger patterns, so this never starts an apply."""
     plan_assume_role_arns: list[str] = Field(default_factory=list, max_length=PLAN_ASSUME_ROLE_ARNS_MAX)
     """Exact role ARNs a plan session may assume beside its read only access, such as
     Route 53 reader roles. An apply is not limited by this list."""
@@ -339,6 +342,7 @@ CLEARABLE_WORKSPACE_FIELDS: Final = (
     "trigger_patterns",
     "speculative_plans",
     "file_triggers_enabled",
+    "pr_plans_ignore_triggers",
     "plan_assume_role_arns",
     "plan_secret_arns",
     "run_api_token_scopes",
@@ -389,6 +393,8 @@ class WorkspaceUpdate(BaseModel):
     trigger_patterns: Optional[list[str]] = Field(default=None, max_length=50)
     speculative_plans: Optional[bool] = None
     file_triggers_enabled: Optional[bool] = None
+    pr_plans_ignore_triggers: Optional[bool] = None
+    """Plan every pull request into the tracked branch, whatever paths it changed. Null turns it off."""
     plan_assume_role_arns: Optional[list[str]] = Field(default=None, max_length=PLAN_ASSUME_ROLE_ARNS_MAX)
     """Replace the roles a plan may assume. Null or an empty list leaves none."""
     plan_secret_arns: Optional[list[str]] = Field(default=None, max_length=PLAN_SECRET_ARNS_MAX)

@@ -789,6 +789,8 @@ def publish(reader: GitHubReader, run: Mapping[str, Any], *, settings: Settings)
 
 NO_RUNS_SUMMARY: Final = "No workspace bound to this repository runs on this change."
 SKIPPED_TITLE: Final = "Run not started"
+DROPPED_TITLE: Final = "Pull request not planned"
+"""What a workspace that plans every pull request shows when a delivery could not be planned."""
 
 
 def upload_as_run(upload: Mapping[str, Any]) -> dict[str, Any]:
@@ -816,13 +818,31 @@ def publish_upload(
     """
     run = upload_as_run(upload)
     sha = verified_commit(reader, run)
+    _publish_failures(reader, sha, skipped, title=SKIPPED_TITLE, settings=settings)
+    if skipped and run["source"] == SOURCE_PR:
+        publish_comment(reader, run, settings=settings, head=sha, skipped=skipped)
+    return sha
+
+
+def _publish_failures(
+    reader: GitHubReader, sha: str, skipped: list[dict[str, str]], *, title: str, settings: Settings
+) -> None:
+    """Post a failing check per skipped workspace on `sha`, then the aggregate over them.
+
+    Args:
+        reader: The App reader on the repository.
+        sha: The verified commit the checks land on.
+        skipped: The workspaces that did not run, each with its reason.
+        title: The title each workspace's failing check carries.
+        settings: The environment the run links point into.
+    """
     for item in skipped:
         upsert_check_run(
             reader,
             sha,
             f"{CHECK_NAME}/{item['workspace_name']}",
-            CheckState("completed", "failure", SKIPPED_TITLE),
-            CheckRunOutput(title=SKIPPED_TITLE, summary=item["reason"]),
+            CheckState("completed", "failure", title),
+            CheckRunOutput(title=title, summary=item["reason"]),
             details_url=None,
             external_id=None,
         )
@@ -837,9 +857,86 @@ def publish_upload(
         details_url=None,
         external_id=None,
     )
-    if skipped and run["source"] == SOURCE_PR:
-        publish_comment(reader, run, settings=settings, head=sha, skipped=skipped)
-    return sha
+
+
+def verified_head(reader: GitHubReader, upload: Mapping[str, Any]) -> str:
+    """The head a pull request upload names, once GitHub confirms it is still the open request's head.
+
+    A dropped delivery has no merge commit to verify against, so the head is checked
+    against the pull request itself, and a head the request has moved past is left to
+    the newer delivery.
+
+    Args:
+        reader: The App reader on the repository.
+        upload: The pull request upload, naming its number and head.
+
+    Returns:
+        The head commit.
+
+    Raises:
+        UnverifiedCommit: The upload names no number or head, the request is closed,
+            or its head has moved on.
+    """
+    number = upload.get("pr_number")
+    head = str(upload.get("head_sha") or "")
+    if number is None or not head:
+        raise UnverifiedCommit("the pull request upload carries no number or head")
+    pull = reader.client.get_pull_request(reader.repository, int(number), installation_id=reader.installation)
+    if (pull.state or "open") != "open":
+        raise UnverifiedCommit("the pull request is no longer open")
+    if pull.head_sha != head:
+        raise UnverifiedCommit("the head is no longer the pull request's")
+    return head
+
+
+def report_dropped(
+    upload: Mapping[str, Any], skipped: list[dict[str, str]], *, settings: Settings | None = None
+) -> bool:
+    """Fail the checks of a pull request delivery that could not be planned. Never raises.
+
+    Each of `skipped` is a workspace that plans every pull request and so has a
+    check someone may require; leaving it unposted would hold the pull request on
+    "expected" forever. Each gets a failing check carrying its reason, and the
+    aggregate fails with them, on the head the upload names.
+
+    Args:
+        upload: The pull request upload, naming its repository, number and head.
+        skipped: The workspaces left unplanned, each with its reason.
+        settings: The environment, or the process's own.
+
+    Returns:
+        Whether anything was posted.
+    """
+    resolved = settings or get_settings()
+    extra: dict[str, Any] = {"upload_id": upload.get("upload_id"), "repository": upload.get("repo")}
+    if not skipped:
+        return False
+    try:
+        with app_reader(str(upload["repo"]), resolved) as reader:
+            if reader is None:
+                _log.info(
+                    "No GitHub App to report a dropped delivery through.",
+                    extra={"event": "runs.report.no_app", **extra},
+                )
+                return False
+            sha = verified_head(reader, upload)
+            _publish_failures(reader, sha, skipped, title=DROPPED_TITLE, settings=resolved)
+        _log.info(
+            "Reported a pull request delivery that could not be planned.",
+            extra={"event": "runs.report.dropped_sent", "sha": sha, "workspaces": len(skipped), **extra},
+        )
+        return True
+    except UnverifiedCommit as exc:
+        _log.info(
+            "Skipped reporting a dropped delivery GitHub has moved past.",
+            extra={"event": "runs.report.unverified", "reason": str(exc), **extra},
+        )
+    except Exception as exc:
+        _log.warning(
+            "Reporting a dropped delivery to GitHub failed.",
+            extra={"event": "runs.report.failed", "error_type": type(exc).__name__, **extra},
+        )
+    return False
 
 
 @contextmanager
@@ -951,6 +1048,7 @@ __all__ = [
     "record_message",
     "record_pull_request",
     "retire_check_run",
+    "report_dropped",
     "report_run",
     "report_upload",
     "run_url",
@@ -958,4 +1056,5 @@ __all__ = [
     "superseded_on_commit",
     "upload_as_run",
     "verified_commit",
+    "verified_head",
 ]

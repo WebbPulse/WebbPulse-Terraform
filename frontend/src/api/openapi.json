@@ -5245,6 +5245,11 @@
             "title": "Plan Secret Arns",
             "type": "array"
           },
+          "pr_plans_ignore_triggers": {
+            "default": false,
+            "title": "Pr Plans Ignore Triggers",
+            "type": "boolean"
+          },
           "project_id": {
             "default": "prj-default",
             "title": "Project Id",
@@ -5469,6 +5474,11 @@
             "title": "Plan Secret Arns",
             "type": "array"
           },
+          "pr_plans_ignore_triggers": {
+            "default": false,
+            "title": "Pr Plans Ignore Triggers",
+            "type": "boolean"
+          },
           "project_id": {
             "anyOf": [
               {
@@ -5673,6 +5683,11 @@
             "maxItems": 10,
             "title": "Plan Secret Arns",
             "type": "array"
+          },
+          "pr_plans_ignore_triggers": {
+            "default": false,
+            "title": "Pr Plans Ignore Triggers",
+            "type": "boolean"
           },
           "project_id": {
             "default": "prj-default",
@@ -6025,6 +6040,17 @@
               }
             ],
             "title": "Plan Secret Arns"
+          },
+          "pr_plans_ignore_triggers": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pr Plans Ignore Triggers"
           },
           "project_id": {
             "anyOf": [
