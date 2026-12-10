@@ -484,6 +484,62 @@ def test_the_stream_drops_records_that_change_nothing_reportable(push_ready, set
     assert push_ready.requests == []
 
 
+def dropped(caplog: pytest.LogCaptureFixture) -> list[tuple[str, str, str]]:
+    """Every `runs.report.dropped` line logged, as reason, run id and status."""
+    return [
+        (str(getattr(line, "reason", "")), str(getattr(line, "run_id", "")), str(getattr(line, "status", "")))
+        for line in caplog.records
+        if getattr(line, "event", "") == reports.DROPPED_EVENT and line.levelno == logging.INFO
+    ]
+
+
+def test_every_dropped_stream_record_is_logged_with_its_reason(push_ready, settings, caplog):
+    """Each drop path logs at info under one event, so a silent drop can be told from no delivery."""
+    caplog.set_level(logging.INFO, logger=reports.__name__)
+    run = store_run(settings, "run-1", "ws-1", "applied")
+    api = {**run, "source": "api"}
+    nameless = {key: value for key, value in run.items() if key != "run_id"}
+
+    reports.handle_record(stream_record(run, run, event="REMOVE"), settings=settings)
+    reports.handle_record(stream_record(api, {**api, "status": "applying"}), settings=settings)
+    reports.handle_record(stream_record(nameless, {**nameless, "status": "applying"}), settings=settings)
+    reports.handle_record(stream_record(run, dict(run)), settings=settings)
+
+    assert dropped(caplog) == [
+        ("not_a_write", "run-1", "applied"),
+        ("not_vcs", "run-1", "applied"),
+        ("no_run_id", "", "applied"),
+        ("status_unchanged", "run-1", "applied"),
+    ]
+    assert push_ready.requests == []
+
+
+def test_a_terminal_transition_is_reported_and_its_repeat_write_is_logged(push_ready, settings, caplog):
+    """`finish_run` then `MarkApplied` both write `applied`: the first reports, the second logs its drop."""
+    caplog.set_level(logging.INFO, logger=reports.__name__)
+    applying = store_run(settings, "run-1", "ws-1", "applying")
+    applied = {**applying, "status": "applied", "finished_at": "2026-12-10T01:51:47Z"}
+    set_status(settings, "run-1", "applied")
+
+    assert reports.handle_record(stream_record(applied, applying), settings=settings) is True
+    assert reports.handle_record(stream_record(applied, dict(applied)), settings=settings) is False
+
+    [own] = push_ready.named("webbpulse-terraform/network")
+    assert own["status"] == "completed"
+    assert dropped(caplog) == [("status_unchanged", "run-1", "applied")]
+
+
+def test_a_run_with_no_repository_logs_why_it_was_not_reported(push_ready, settings, caplog):
+    """A VCS image missing its repository is skipped with an info line rather than silently."""
+    caplog.set_level(logging.INFO, logger=reporting.__name__)
+    run = store_run(settings, "run-1", "ws-1", "applied", vcs={})
+    assert reports.handle_record(stream_record(run, {**run, "status": "applying"}), settings=settings) is False
+    assert [getattr(line, "event", "") for line in caplog.records if line.name == reporting.__name__] == [
+        "runs.report.no_repository"
+    ]
+    assert push_ready.requests == []
+
+
 def test_an_unreadable_stream_record_is_dropped(settings):
     """A malformed image is logged and acknowledged, never raised."""
     record = {
