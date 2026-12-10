@@ -4070,6 +4070,11 @@ export interface components {
             /** Plan Secret Arns */
             plan_secret_arns?: string[];
             /**
+             * Pr Plans Ignore Triggers
+             * @default false
+             */
+            pr_plans_ignore_triggers?: boolean;
+            /**
              * Project Id
              * @default prj-default
              */
@@ -4151,6 +4156,11 @@ export interface components {
             plan_role_arn?: string | null;
             /** Plan Secret Arns */
             plan_secret_arns?: string[];
+            /**
+             * Pr Plans Ignore Triggers
+             * @default false
+             */
+            pr_plans_ignore_triggers?: boolean;
             /** Project Id */
             project_id?: string | null;
             /** Run Role Arn */
@@ -4229,6 +4239,11 @@ export interface components {
             plan_role_arn?: string | null;
             /** Plan Secret Arns */
             plan_secret_arns?: string[];
+            /**
+             * Pr Plans Ignore Triggers
+             * @default false
+             */
+            pr_plans_ignore_triggers?: boolean;
             /**
              * Project Id
              * @default prj-default
@@ -4344,6 +4359,8 @@ export interface components {
             plan_role_arn?: string | null;
             /** Plan Secret Arns */
             plan_secret_arns?: string[] | null;
+            /** Pr Plans Ignore Triggers */
+            pr_plans_ignore_triggers?: boolean | null;
             /** Project Id */
             project_id?: string | null;
             /** Remote State Consumer Ids */

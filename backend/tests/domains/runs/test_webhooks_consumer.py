@@ -454,6 +454,109 @@ def test_a_pull_request_github_has_moved_past_is_dropped(settings, bind, github,
     assert fake.tarball_fetches() == 0
 
 
+def test_a_flagged_workspace_plans_a_pull_request_touching_no_watched_path(settings, bind, github, state_machine):
+    """`pr_plans_ignore_triggers` fetches and plans an application only pull request."""
+    workspace = bind(working_directory="infra", pr_plans_ignore_triggers=True)
+    fake = github()
+    fake.pulls = [{"state": "open", "head": {"sha": HEAD_SHA}, "mergeable": True, "merge_commit_sha": MERGE_SHA}]
+    fake.files = [{"filename": "app/main.py"}]
+    upload_id = consumed(pr_message(), settings)
+    record = repositories.vcs_uploads(settings).get({"upload_id": upload_id}) or {}
+    assert "report_only" not in record
+    [run_id] = ingested(settings, upload_id)
+    run = runs_service.get_run(run_id, settings=settings)
+    assert run["workspace_id"] == workspace["workspace_id"]
+    assert run["plan_only"] is True
+
+
+def test_a_flagged_workspace_still_filters_pushes(settings, bind, github, reported):
+    """A push touching no watched path is reported as needing no runs and never fetched."""
+    bind(working_directory="infra", pr_plans_ignore_triggers=True)
+    fake = github()
+    upload_id = consumed(push_message(paths=["app/main.py"]), settings)
+    assert reported == [(upload_id, [])]
+    assert fake.tarball_fetches() == 0
+
+
+def failed_checks(fake: FakeGitHub) -> dict[str, tuple[str, str]]:
+    """Every check posted on the head, by name, as its conclusion and title."""
+    return {
+        run["name"]: (run["conclusion"], run["output"]["title"])
+        for run in fake.check_runs
+        if run["head_sha"] == HEAD_SHA
+    }
+
+
+def test_a_conflicted_pull_request_fails_a_flagged_workspace_check(settings, bind, github, reported):
+    """A pull request with no merge commit to plan fails the flagged workspace's check and the aggregate."""
+    bind("prod", pr_plans_ignore_triggers=True)
+    bind("other")
+    fake = github()
+    fake.pulls = [{"state": "open", "head": {"sha": HEAD_SHA}, "mergeable": False, "merge_commit_sha": None}]
+    assert consume(pr_message(), settings) is None
+    assert failed_checks(fake) == {
+        "webbpulse-terraform/prod": ("failure", reporting.DROPPED_TITLE),
+        "webbpulse-terraform": ("failure", "Workspace could not run"),
+    }
+    [check] = fake.checks_named("webbpulse-terraform/prod")
+    assert check["output"]["summary"] == webhooks.UNMERGEABLE_REASON
+    assert fake.tarball_fetches() == 0
+    assert reported == []
+
+
+def queued(message: dict[str, Any], receives: int) -> dict[str, Any]:
+    """The SQS record for `message` on its `receives`th receive."""
+    return {"body": json.dumps(message), "attributes": {"ApproximateReceiveCount": str(receives)}}
+
+
+def test_a_merge_commit_that_never_settles_fails_on_the_last_receive(settings, bind, github):
+    """The last receive before the dead letter queue fails the flagged check, then still raises."""
+    bind("prod", pr_plans_ignore_triggers=True)
+    fake = github()
+    fake.pulls = [{"state": "open", "head": {"sha": HEAD_SHA}, "mergeable": None, "merge_commit_sha": None}]
+    with pytest.raises(webhooks.MergeStatePending):
+        webhooks.handle_record(queued(pr_message(), webhooks.MAX_RECEIVES - 1), settings=settings)
+    assert fake.check_runs == []
+    with pytest.raises(webhooks.MergeStatePending):
+        webhooks.handle_record(queued(pr_message(), webhooks.MAX_RECEIVES), settings=settings)
+    conclusion, title = failed_checks(fake)["webbpulse-terraform/prod"]
+    assert (conclusion, title) == ("failure", reporting.DROPPED_TITLE)
+    [check] = fake.checks_named("webbpulse-terraform/prod")
+    assert "MergeStatePending" in check["output"]["summary"]
+
+
+def test_an_unflagged_workspace_posts_nothing_on_the_last_receive(settings, bind, github):
+    """Without the flag a parked delivery posts no check, as before."""
+    bind("prod")
+    fake = github()
+    fake.pulls = [{"state": "open", "head": {"sha": HEAD_SHA}, "mergeable": None, "merge_commit_sha": None}]
+    with pytest.raises(webhooks.MergeStatePending):
+        webhooks.handle_record(queued(pr_message(), webhooks.MAX_RECEIVES), settings=settings)
+    assert fake.check_runs == []
+
+
+def test_a_push_posts_nothing_on_the_last_receive(settings, bind, github):
+    """The flag covers pull requests only, so a parked push posts no check."""
+    bind("prod", pr_plans_ignore_triggers=True)
+    fake = github()
+    fake.redirect = "https://attacker.example.com/archive.tar.gz"
+    with pytest.raises(webhooks.TarballUnavailable):
+        webhooks.handle_record(queued(push_message(), webhooks.MAX_RECEIVES), settings=settings)
+    assert fake.check_runs == []
+
+
+def test_a_head_moved_on_is_not_failed_on_the_last_receive(settings, bind, github):
+    """A newer head owns the checks, so a parked delivery for the old head posts nothing."""
+    bind("prod", pr_plans_ignore_triggers=True)
+    fake = github()
+    pending = {"state": "open", "head": {"sha": HEAD_SHA}, "mergeable": None, "merge_commit_sha": None}
+    moved = {"state": "open", "head": {"sha": "f" * 40}, "mergeable": True, "merge_commit_sha": MERGE_SHA}
+    fake.pulls = [pending] * webhooks.MERGEABLE_ATTEMPTS + [moved]
+    with pytest.raises(webhooks.MergeStatePending):
+        webhooks.handle_record(queued(pr_message(), webhooks.MAX_RECEIVES), settings=settings)
+    assert fake.check_runs == []
+
+
 def test_a_capped_file_listing_means_every_path(settings, bind, github, state_machine):
     """Past the listing cap the changed paths are `*`."""
     bind()

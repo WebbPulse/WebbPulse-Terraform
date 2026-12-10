@@ -211,6 +211,22 @@ def test_always_trigger_runs_can_be_set_and_cleared(auth_client, workspace):
     assert auth_client.patch(url, json={"file_triggers_enabled": None}).json()["file_triggers_enabled"] is True
 
 
+def test_pull_request_plans_ignoring_triggers_can_be_set_and_cleared(auth_client, workspace):
+    """Off by default; a null reads back as off."""
+    url = f"{BASE}/{workspace['workspace_id']}"
+    assert workspace["pr_plans_ignore_triggers"] is False
+    assert auth_client.patch(url, json={"pr_plans_ignore_triggers": True}).json()["pr_plans_ignore_triggers"] is True
+    assert auth_client.get(url).json()["pr_plans_ignore_triggers"] is True
+    assert auth_client.patch(url, json={"pr_plans_ignore_triggers": None}).json()["pr_plans_ignore_triggers"] is False
+
+
+def test_pull_request_plans_ignoring_triggers_is_set_on_create(auth_client):
+    """A new workspace can start with the flag on."""
+    response = auth_client.post(BASE, json=WORKSPACE_PAYLOAD | {"pr_plans_ignore_triggers": True})
+    assert response.status_code == 201, response.text
+    assert response.json()["pr_plans_ignore_triggers"] is True
+
+
 @pytest.mark.parametrize(
     ("given", "stored"),
     [("./stacks/app/", "stacks/app"), ("stacks//app", "stacks/app"), (".", ""), ("  ", ""), ("a/./b", "a/b")],

@@ -268,6 +268,48 @@ def test_always_triggers_reads_the_flag():
     assert ingest.always_triggers({}) is False
 
 
+def test_a_flagged_workspace_plans_a_pull_request_touching_none_of_its_paths(settings, bind, state_machine):
+    """`pr_plans_ignore_triggers` plans a pull request that changes only application code."""
+    flagged = bind("flagged", working_directory="terraform", pr_plans_ignore_triggers=True)
+    filtered = bind("filtered", working_directory="terraform")
+    [run_id] = deliver(upload(settings, pr_claims(9), tarball("app/main.py\n")), settings)
+    run = runs_service.get_run(run_id, settings=settings)
+    assert run["workspace_id"] == flagged["workspace_id"]
+    assert run["plan_only"] is True
+    assert runs_on(filtered, settings) == []
+
+
+def test_a_flagged_workspace_still_filters_pushes(settings, bind, state_machine):
+    """The flag never starts a push run, so it can never auto-apply on an unrelated change."""
+    flagged = bind("flagged", working_directory="terraform", pr_plans_ignore_triggers=True)
+    assert deliver(upload(settings, claims(), tarball("app/main.py\n")), settings) == []
+    assert runs_on(flagged, settings) == []
+
+
+def test_a_flagged_workspace_still_skips_a_pull_request_into_another_base(settings, bind, state_machine):
+    """The flag bypasses the paths only, not the base branch match."""
+    prod = bind("prod", tracked_branch="main", working_directory="terraform", pr_plans_ignore_triggers=True)
+    assert deliver(upload_into(settings, "staging", tarball("app/main.py\n")), settings) == []
+    assert runs_on(prod, settings) == []
+
+
+@pytest.mark.parametrize(
+    ("event", "flag", "speculative", "plans"),
+    [
+        ("pull_request", True, True, True),
+        ("pull_request", False, True, False),
+        ("pull_request", True, False, False),
+        ("push", True, True, False),
+    ],
+)
+def test_plans_every_pull_request(event, flag, speculative, plans):
+    """Only a pull request on a flagged workspace that takes pull request plans bypasses the paths."""
+    workspace = {"pr_plans_ignore_triggers": flag, "speculative_plans": speculative, "tracked_branch": "main"}
+    upload_record = {"event": event, "branch": "main", "base_branch": "main"}
+    assert ingest.plans_every_pull_request(workspace, upload_record) is plans
+    assert ingest.triggered(workspace | {"trigger_patterns": ["terraform/**"]}, upload_record, ["app/x.py"]) is plans
+
+
 def test_a_star_changed_path_matches_every_workspace(settings, bind, state_machine):
     """The workflow writes `*` when it could not diff."""
     workspace = bind(trigger_patterns=["nowhere/**"])
