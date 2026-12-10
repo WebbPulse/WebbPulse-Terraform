@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import hmac
 import json
@@ -11,10 +12,12 @@ import boto3
 import httpx
 import pytest
 from fastapi.testclient import TestClient
+from webbpulse.ratelimit import RateLimiter
 
 from app.common.core.auth import ALL_SCOPES, STEP_UP_MAX_AGE_SECONDS
 from app.common.db import repositories
 from app.common.notifications import sender, store
+from app.domains.workspaces import notifications_router
 from tests.conftest import REGION, TABLE_PREFIX, person_headers, seed_user
 
 SLACK_URL = "https://hooks.slack.com/services/T000/B000/slack-secret-path"
@@ -22,6 +25,7 @@ DISCORD_URL = "https://discord.com/api/webhooks/123/discord-secret-path"
 GENERIC_URL = "https://receiver.example.com/hooks/generic-secret-path?k=v"
 TOKEN = "generic-signing-token"
 PUBLIC_ADDRESS = "93.184.216.34"
+PINNED_EPOCH = 1_800_000_000.0
 
 
 def _path(workspace: dict[str, Any], suffix: str = "") -> str:
@@ -324,8 +328,10 @@ def test_verify_never_follows_a_redirect(auth_client, workspace, receiver):
     assert len(receiver.requests) == 1
 
 
-def test_verify_is_rate_limited_per_configuration(auth_client, workspace, receiver):
+def test_verify_is_rate_limited_per_configuration(auth_client, workspace, receiver, monkeypatch):
     """Past twenty a minute, a test delivery is a 429 with Retry-After."""
+    pinned = functools.partial(RateLimiter, clock=lambda: PINNED_EPOCH)
+    monkeypatch.setattr(notifications_router, "RateLimiter", pinned)
     boto3.client("dynamodb", region_name=REGION).create_table(
         TableName=f"{TABLE_PREFIX}-rate-limits",
         KeySchema=[{"AttributeName": "pk", "KeyType": "HASH"}],

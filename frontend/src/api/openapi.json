@@ -1461,6 +1461,99 @@
         "title": "LatestRun",
         "type": "object"
       },
+      "LegalAcceptanceCreate": {
+        "description": "The versions the caller accepted, exactly as the page they read named them.",
+        "properties": {
+          "versions": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "maxProperties": 8,
+            "title": "Versions",
+            "type": "object"
+          }
+        },
+        "required": [
+          "versions"
+        ],
+        "title": "LegalAcceptanceCreate",
+        "type": "object"
+      },
+      "LegalAcceptanceStatus": {
+        "description": "Where the caller stands on every legal document.",
+        "properties": {
+          "documents": {
+            "items": {
+              "$ref": "#/components/schemas/LegalDocumentStatus"
+            },
+            "title": "Documents",
+            "type": "array"
+          },
+          "outstanding": {
+            "items": {
+              "enum": [
+                "terms",
+                "privacy"
+              ],
+              "type": "string"
+            },
+            "title": "Outstanding",
+            "type": "array"
+          }
+        },
+        "required": [
+          "documents",
+          "outstanding"
+        ],
+        "title": "LegalAcceptanceStatus",
+        "type": "object"
+      },
+      "LegalDocumentStatus": {
+        "description": "One document: the version in force and what the caller last accepted of it.",
+        "properties": {
+          "accepted_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Accepted At"
+          },
+          "accepted_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Accepted Version"
+          },
+          "current_version": {
+            "title": "Current Version",
+            "type": "string"
+          },
+          "document": {
+            "enum": [
+              "terms",
+              "privacy"
+            ],
+            "title": "Document",
+            "type": "string"
+          }
+        },
+        "required": [
+          "document",
+          "current_version"
+        ],
+        "title": "LegalDocumentStatus",
+        "type": "object"
+      },
       "LogEvent": {
         "description": "One line from the runner's log stream.",
         "properties": {
@@ -5245,6 +5338,11 @@
             "title": "Plan Secret Arns",
             "type": "array"
           },
+          "pr_plans_ignore_triggers": {
+            "default": false,
+            "title": "Pr Plans Ignore Triggers",
+            "type": "boolean"
+          },
           "project_id": {
             "default": "prj-default",
             "title": "Project Id",
@@ -5469,6 +5567,11 @@
             "title": "Plan Secret Arns",
             "type": "array"
           },
+          "pr_plans_ignore_triggers": {
+            "default": false,
+            "title": "Pr Plans Ignore Triggers",
+            "type": "boolean"
+          },
           "project_id": {
             "anyOf": [
               {
@@ -5673,6 +5776,11 @@
             "maxItems": 10,
             "title": "Plan Secret Arns",
             "type": "array"
+          },
+          "pr_plans_ignore_triggers": {
+            "default": false,
+            "title": "Pr Plans Ignore Triggers",
+            "type": "boolean"
           },
           "project_id": {
             "default": "prj-default",
@@ -6025,6 +6133,17 @@
               }
             ],
             "title": "Plan Secret Arns"
+          },
+          "pr_plans_ignore_triggers": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pr Plans Ignore Triggers"
           },
           "project_id": {
             "anyOf": [
@@ -8095,6 +8214,78 @@
         "summary": "List Repositories",
         "tags": [
           "github"
+        ]
+      }
+    },
+    "/api/v1/legal/acceptance": {
+      "get": {
+        "description": "Which legal documents the caller has accepted, and which they still must.\n\nArgs:\n    current: The request's claims.\n\nReturns:\n    The caller's acceptance status.",
+        "operationId": "read_legal_acceptance_api_v1_legal_acceptance_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LegalAcceptanceStatus"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed."
+          }
+        },
+        "summary": "Read Legal Acceptance",
+        "tags": [
+          "workspaces"
+        ]
+      },
+      "post": {
+        "description": "Record that the caller accepted the current version of every legal document.\n\nThe body names the versions the page showed, so a tab left open across a\nversion bump is refused with 409 `LEGAL_ACCEPTANCE_REQUIRED` rather than\nrecording acceptance of text the person never saw.\n\nArgs:\n    payload: The versions the caller accepted.\n    current: The request's claims.\n\nReturns:\n    The caller's acceptance status after recording.\n\nRaises:\n    HTTPException: 403 for an API key or run token, 409 for any version but the current one.",
+        "operationId": "accept_legal_documents_api_v1_legal_acceptance_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LegalAcceptanceCreate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LegalAcceptanceStatus"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed."
+          }
+        },
+        "summary": "Accept Legal Documents",
+        "tags": [
+          "workspaces"
         ]
       }
     },

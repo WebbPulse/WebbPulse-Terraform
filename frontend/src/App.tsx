@@ -6,6 +6,7 @@ import { AuthProvider, type AnyAuthClient } from '@webbpulse/auth/react';
 import { api } from './api';
 import {
   Layout,
+  LegalAcceptancePrompt,
   RequireAuth,
   RequireGuest,
   RouteErrorBoundary,
@@ -22,6 +23,7 @@ import {
   ModuleDetail,
   NewWorkspace,
   NotFound,
+  Privacy,
   ProjectDetail,
   Projects,
   ProviderDetail,
@@ -31,6 +33,7 @@ import {
   Security,
   SignIn,
   TerraformLogin,
+  Terms,
   Workspaces,
   workspaceRoutes,
 } from './pages';
@@ -54,6 +57,8 @@ export function AppRoutes(): React.ReactElement {
             </RequireGuest>
           }
         />
+        <Route path="/terms" element={<Terms />} />
+        <Route path="/privacy" element={<Privacy />} />
         <Route
           path="/oauth/authorize"
           element={
@@ -65,7 +70,7 @@ export function AppRoutes(): React.ReactElement {
         <Route
           element={
             <RequireAuth>
-              <Layout />
+              <Layout banner={<LegalAcceptancePrompt />} />
             </RequireAuth>
           }
         >

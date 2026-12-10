@@ -22,7 +22,7 @@
   },
   "dependencies": {
     "@webbpulse/api-client": "0.25.0",
-    "@webbpulse/app-shell": "0.1.0",
+    "@webbpulse/app-shell": "0.2.0",
     "@webbpulse/auth": "0.32.2",
     "@webbpulse/config": ">=0.14.0 <1",
     "@webbpulse/discovery": ">=0.13.20 <1",
@@ -36,7 +36,7 @@
   "devDependencies": {
     "@eslint/js": "^10.0.1",
     "@tailwindcss/vite": "^4.3.5",
-    "@testing-library/jest-dom": "^7.0.1",
+    "@testing-library/jest-dom": "^8.0.0",
     "@testing-library/react": "^16.3.3",
     "@testing-library/user-event": "^14.6.14",
     "@types/react": "^19.3.3",
@@ -52,7 +52,7 @@
     "eslint-plugin-react-hooks": "^7.1.1",
     "eslint-plugin-react-refresh": "^0.5.8",
     "globals": "^17.15.0",
-    "jsdom": "^30.0.1",
+    "jsdom": "^31.0.1",
     "openapi-typescript": "^7.13.0",
     "prettier": "^3.10.2",
     "tailwindcss": "^4.3.3",

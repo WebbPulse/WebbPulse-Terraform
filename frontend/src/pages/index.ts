@@ -1,3 +1,4 @@
+export { Privacy, Terms } from './legal';
 export { NewWorkspace } from './NewWorkspace';
 export { NotFound } from './NotFound';
 export { ProjectDetail } from './ProjectDetail';
