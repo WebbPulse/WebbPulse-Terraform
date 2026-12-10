@@ -23,6 +23,7 @@ from app.common.core import auth
 from app.common.core.auth import ALL_SCOPES
 from app.common.db.identity_tables import identity_table_prefix
 from app.common.identity.package_glue import build_identity_settings, consent_theme
+from app.common.legal import ACCEPTANCE_ATTRIBUTE
 from tests.conftest import TOKEN_LIFETIME_SECONDS, person_headers, seed_user
 
 USER_ID = "user-device"
@@ -166,13 +167,13 @@ def test_browser_sessions_slide_for_12_hours_up_to_7_days(identity_environment: 
     assert identity.cookie_kwargs()["max_age"] == 12 * 3600
 
 
-def test_registration_allowlists_only_the_display_name_and_verification_flag(identity_environment: None) -> None:
+def test_registration_allowlists_only_the_profile_and_the_legal_acceptance(identity_environment: None) -> None:
     """The package's register route may pass on these keys and nothing else, `is_admin` included."""
     del identity_environment
     settings_module.reset_settings_cache()
     identity = build_identity_settings(settings_module.get_settings())
     settings_module.reset_settings_cache()
-    assert identity.registration_attributes == ["display_name", "email_verified"]
+    assert identity.registration_attributes == ["display_name", "email_verified", ACCEPTANCE_ATTRIBUTE]
     assert "is_admin" not in identity.registration_attributes
 
 

@@ -6,6 +6,7 @@ import { AuthProvider, type AnyAuthClient } from '@webbpulse/auth/react';
 import { api } from './api';
 import {
   Layout,
+  LegalAcceptancePrompt,
   RequireAuth,
   RequireGuest,
   RouteErrorBoundary,
@@ -69,7 +70,7 @@ export function AppRoutes(): React.ReactElement {
         <Route
           element={
             <RequireAuth>
-              <Layout />
+              <Layout banner={<LegalAcceptancePrompt />} />
             </RequireAuth>
           }
         >

@@ -7,7 +7,6 @@ import { useAuth } from '@webbpulse/auth/react';
 import { ThemeToggle } from '../theme';
 import { BrandMark, Wordmark } from './Brand';
 import { Button } from './Button';
-import { LegalAcceptancePrompt } from './LegalAcceptancePrompt';
 import { LegalFooter } from './LegalFooter';
 import { RailGroupLabel, RailLink } from './RailLink';
 import { RouteErrorBoundary } from './RouteErrorBoundary';
@@ -230,13 +229,22 @@ function emailOf(user: unknown): string | null {
   return null;
 }
 
+/** Props for {@link Layout}. */
+export interface LayoutProps {
+  /** Shown above the routed page, such as a prompt to accept updated terms. */
+  banner?: React.ReactNode;
+}
+
 /**
  * The rail, the page and a skip link ahead of both.
  *
  * Inside a workspace the rail gives way to that workspace's sections, the way
  * a workspace takes over the sidebar in the hosted product this follows.
+ *
+ * @param props - An optional banner to show above every page.
+ * @returns The layout.
  */
-export function Layout(): React.ReactElement {
+export function Layout({ banner }: LayoutProps = {}): React.ReactElement {
   const { logout, user } = useAuth();
   const navigate = useNavigate();
   const email = emailOf(user);
@@ -352,7 +360,7 @@ export function Layout(): React.ReactElement {
             id="main"
             className="mx-auto w-full max-w-6xl flex-1 px-4 py-6 md:px-8"
           >
-            <LegalAcceptancePrompt />
+            {banner}
             <RouteErrorBoundary>
               <Outlet />
             </RouteErrorBoundary>
