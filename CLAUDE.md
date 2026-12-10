@@ -39,16 +39,19 @@ CodeArtifact tokens last twelve hours and come from the Artifacts profile, not
 staging:
 
 ```bash
-export UV_INDEX_CODEARTIFACT_USERNAME=aws
-export UV_INDEX_CODEARTIFACT_PASSWORD="$(AWS_PROFILE=WebbPulse-Artifacts/AgentToolkit \
+UV_INDEX_CODEARTIFACT_USERNAME=aws \
+UV_INDEX_CODEARTIFACT_PASSWORD="$(AWS_PROFILE=WebbPulse-Artifacts/AgentToolkit \
   aws codeartifact get-authorization-token \
   --domain webbpulse --domain-owner 432410731887 --region us-west-2 \
-  --query authorizationToken --output text)"
+  --query authorizationToken --output text)" \
+  uv --directory backend sync
 
 AWS_PROFILE=WebbPulse-Artifacts/AgentToolkit AWS_REGION=us-west-2 \
   aws codeartifact login --tool npm --domain webbpulse --domain-owner 432410731887 \
   --repository npm --namespace @webbpulse
 ```
+
+Fetch the token inside the command that uses it. Never `export` it or hold it in a shell variable: it outlives the command and can leak into a transcript.
 
 `frontend/.npmrc` deliberately carries no token. The runner has no `webbpulse`
 dependency and needs no token.

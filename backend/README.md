@@ -31,15 +31,18 @@ domain's Lambda runs, and carries only its own routes.
 
 ## Commands
 
-`webbpulse` is served from CodeArtifact, so point uv at it before the first
-`uv sync` or `uv lock`. The token lasts twelve hours.
+`webbpulse` is served from CodeArtifact, so `uv sync` and `uv lock` need a
+token for its index:
 
 ```bash
-export UV_INDEX_CODEARTIFACT_USERNAME=aws
-export UV_INDEX_CODEARTIFACT_PASSWORD="$(aws codeartifact get-authorization-token \
+UV_INDEX_CODEARTIFACT_USERNAME=aws \
+UV_INDEX_CODEARTIFACT_PASSWORD="$(aws codeartifact get-authorization-token \
   --domain webbpulse --domain-owner 432410731887 --region us-west-2 \
-  --query authorizationToken --output text)"
+  --query authorizationToken --output text)" \
+  uv sync
 ```
+
+Fetch the token inside the command that uses it. Never `export` it or hold it in a shell variable: it outlives the command and can leak into a transcript.
 
 ```bash
 uv sync                      # install, including dev dependencies
