@@ -22,7 +22,7 @@ from webbpulse.identity.scopes import claims_scopes
 from ...common import audit
 from ...common.composition.settings import get_settings
 from ...common.core import variable_cipher
-from ...common.core.auth import RUNS_APPLY, RUNS_READ, RUNS_WRITE, scopes
+from ...common.core.auth import RUNS_APPLY, RUNS_READ, RUNS_WRITE, run_api_workspace_binding, scopes
 from ...common.tfe.jsonapi import (
     JsonApiRoute,
     conflict,
@@ -43,7 +43,12 @@ from .schemas.run import Phase
 if TYPE_CHECKING:  # pragma: no cover
     from webbpulse.identity.claims import AuthorizerClaims
 
-router = APIRouter(prefix="/api/v2", include_in_schema=False, route_class=JsonApiRoute)
+router = APIRouter(
+    prefix="/api/v2",
+    include_in_schema=False,
+    route_class=JsonApiRoute,
+    dependencies=[Depends(run_api_workspace_binding)],
+)
 
 ULID = r"[0-9A-HJKMNP-TV-Z]{26}"
 
@@ -163,6 +168,8 @@ async def create_run(
     for `-auto-approve`, needs `runs:apply`, since it is a confirmation made up front.
     `save-plan`, which `terraform plan -out` sends, keeps the plan waiting for the
     `terraform apply <planfile>` that confirms it, and never applies on its own.
+    A run that is not plan only on a configuration version from a pull request or an
+    untracked branch is a 422 with the code `CONFIG_VERSION_PLAN_ONLY`.
     """
     attributes, relationships = await request_attributes(request)
     held = claims_scopes(current)
@@ -188,6 +195,8 @@ async def create_run(
         raise unprocessable(str(error)) from error
     except variable_cipher.MasterKeyUnavailable as error:
         raise unprocessable("Run variables cannot be sealed in this environment.") from error
+    except service.ConfigVersionPlanOnly as error:
+        raise unprocessable(str(error), error_code=service.CONFIG_VERSION_PLAN_ONLY_CODE) from error
     return document(tfe_runs.run_resource(created, held), status_code=201)
 
 
