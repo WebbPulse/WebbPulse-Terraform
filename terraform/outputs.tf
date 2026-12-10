@@ -207,3 +207,8 @@ output "oidc_signing_key_arn" {
   description = "The KMS key that signs workload identity tokens now. Empty when the issuer is off"
   value       = local.oidc_active_key
 }
+
+output "provider_mirror_bucket" {
+  description = "Bucket the runner restores provider packages from and keeps them in, so init survives a public registry outage"
+  value       = module.provider_mirror.bucket
+}

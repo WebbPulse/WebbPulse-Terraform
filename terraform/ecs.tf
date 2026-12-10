@@ -12,6 +12,16 @@ locals {
       actions   = ["logs:CreateLogStream", "logs:PutLogEvents"]
       resources = ["${aws_cloudwatch_log_group.runner.arn}:*"]
     },
+    {
+      sid       = "ReadWriteProviderMirror"
+      actions   = ["s3:GetObject", "s3:PutObject"]
+      resources = ["${module.provider_mirror.bucket_arn}/providers/*"]
+    },
+    {
+      sid       = "ListProviderMirror"
+      actions   = ["s3:ListBucket"]
+      resources = [module.provider_mirror.bucket_arn]
+    },
   ]
 }
 
@@ -37,6 +47,8 @@ module "runner" {
         AWS_REGION_NAME  = var.aws_region
         PHASE            = phase
         RUNNER_LOG_GROUP = aws_cloudwatch_log_group.runner.name
+
+        PROVIDER_MIRROR_BUCKET = module.provider_mirror.bucket
       }
 
       log_retention_days = 30
