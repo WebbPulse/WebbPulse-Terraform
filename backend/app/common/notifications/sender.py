@@ -1,10 +1,10 @@
 """The one HTTP POST a notification delivery makes, guarded against reaching inside.
 
-A generic webhook URL is chosen by whoever configures it, so the sender resolves the
-host itself, refuses any address that is not globally routable, and connects only to
-the addresses it checked, with the original host as the TLS server name and `Host`
-header. A DNS answer that changes between the check and the connect cannot redirect
-the request, and redirects are never followed.
+A generic webhook URL is chosen by whoever configures it, so the POST goes through
+`webbpulse.http.safe_client`: the host is resolved once, any answer that is not a
+public unicast address refuses the delivery, the connection is pinned to the checked
+address with the original host as the TLS server name and `Host` header, and
+redirects are never followed.
 
 IPv4 addresses are tried before IPv6 ones and a refused connection falls through to
 the next checked address, since Lambda outside a VPC has no IPv6 egress and many
@@ -16,20 +16,26 @@ credential for Slack and Discord.
 
 from __future__ import annotations
 
-import ipaddress
 import math
-import socket
-import ssl
 from dataclasses import dataclass
 from http import HTTPStatus
 from typing import TYPE_CHECKING, Final
-from urllib.parse import SplitResult, urlsplit, urlunsplit
 
 import httpx
 from webbpulse.http import parse_retry_after
+from webbpulse.http.safe_client import (
+    SafeHttpError,
+    category_for_response,
+    classify,
+    parse_destination,
+    safe_client,
+    system_resolver,
+)
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Mapping, Sequence
+
+    from webbpulse.http.safe_client import ErrorCategory, HostTransportFactory
 
 TIMEOUT_SECONDS: Final = 10.0
 """Slack and Discord answer in well under a second; a slow generic receiver gets ten."""
@@ -52,6 +58,22 @@ HTTP_ERROR: Final = "http_error"
 
 RETRYABLE_ERRORS: Final = frozenset({DNS_FAILED, TIMEOUT, CONNECTION_FAILED, TLS_ERROR})
 """Faults a later attempt may not hit. A blocked address or a refused redirect will recur."""
+
+STORED_ERRORS: Final[Mapping[ErrorCategory, str]] = {
+    "invalid_url": INVALID_URL,
+    "non_public": BLOCKED_ADDRESS,
+    "dns_failure": DNS_FAILED,
+    "timeout": TIMEOUT,
+    "too_large": HTTP_ERROR,
+    "connection_failed": CONNECTION_FAILED,
+    "tls_error": TLS_ERROR,
+    "redirect_refused": REDIRECT_REFUSED,
+    "http_error": HTTP_ERROR,
+}
+"""The shared client's failure categories as this plane stores them on a delivery.
+
+The stored strings predate the shared client and are kept, so a delivery recorded
+before the move reads the same as one recorded after it."""
 
 
 @dataclass(frozen=True)
@@ -76,15 +98,30 @@ class SendResult:
         return self.status_code == HTTPStatus.TOO_MANY_REQUESTS or self.status_code >= HTTPStatus.INTERNAL_SERVER_ERROR
 
 
-def resolve(host: str, port: int) -> list[str]:
-    """Every address the host resolves to. Patched in tests."""
-    answers = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
-    return sorted({str(answer[4][0]) for answer in answers})
+def resolve(host: str, port: int) -> Sequence[str]:
+    """Every address the host resolves to, through the system resolver. Patched in tests.
+
+    Args:
+        host: The host name.
+        port: The port the connection will use.
+
+    Returns:
+        The address texts, in the resolver's order.
+    """
+    return system_resolver(host, port)
 
 
 def _transport() -> httpx.BaseTransport | None:
-    """The transport the client sends through. Patched in tests."""
+    """The transport each checked address is reached through, the shared client's own when `None`. Patched in tests."""
     return None
+
+
+def _transport_for_host() -> HostTransportFactory | None:
+    """The per-host transport factory handed to the shared client, from `_transport`."""
+    transport = _transport()
+    if transport is None:
+        return None
+    return lambda _host: transport
 
 
 def _retry_after(response: httpx.Response) -> int | None:
@@ -101,99 +138,74 @@ def _retry_after(response: httpx.Response) -> int | None:
     return None if seconds is None else math.ceil(seconds)
 
 
-def _checked_addresses(host: str, port: int) -> list[str] | SendResult:
-    """Every address to try in order, IPv4 first, or the refusal as a result."""
-    try:
-        literal = ipaddress.ip_address(host)
-    except ValueError:
-        literal = None
-    if literal is not None:
-        addresses = [str(literal)]
-    else:
-        try:
-            addresses = resolve(host, port)
-        except (OSError, UnicodeError):
-            return SendResult(status_code=None, error=DNS_FAILED)
-    if not addresses:
-        return SendResult(status_code=None, error=DNS_FAILED)
-    parsed = [ipaddress.ip_address(address.split("%", 1)[0]) for address in addresses]
-    if any(not address.is_global or address.is_multicast for address in parsed):
-        return SendResult(status_code=None, error=BLOCKED_ADDRESS)
-    return [
-        address
-        for _, address in sorted(zip(parsed, addresses, strict=True), key=lambda pair: (pair[0].version, pair[1]))
-    ]
+def _excerpt(response: httpx.Response) -> str | None:
+    """The start of a streamed response body, read no further than `READ_LIMIT_BYTES`.
+
+    Args:
+        response: The receiver's answer, not yet read.
+
+    Returns:
+        Up to `EXCERPT_CHARACTERS` of the decoded body, or `None` when it is empty.
+    """
+    raw = b""
+    for chunk in response.iter_bytes():
+        raw += chunk
+        if len(raw) >= READ_LIMIT_BYTES:
+            break
+    return raw.decode("utf-8", errors="replace")[:EXCERPT_CHARACTERS].strip() or None
 
 
-def _send_to(
-    address: str, parts: SplitResult, host: str, body: bytes, request_headers: Mapping[str, str]
-) -> SendResult:
-    """POST to one checked address, raising `httpx.ConnectError` when no connection was made."""
-    netloc = f"[{address}]" if ":" in address else address
-    if parts.port:
-        netloc = f"{netloc}:{parts.port}"
-    target = urlunsplit(("https", netloc, parts.path or "/", parts.query, ""))
-    with httpx.Client(timeout=TIMEOUT_SECONDS, follow_redirects=False, transport=_transport()) as client:
-        request = client.build_request(
-            "POST", target, content=body, headers=dict(request_headers), extensions={"sni_hostname": host}
-        )
-        response = client.send(request, stream=True)
-        try:
-            raw = b""
-            for chunk in response.iter_bytes():
-                raw += chunk
-                if len(raw) >= READ_LIMIT_BYTES:
-                    break
-        finally:
-            response.close()
-    excerpt = raw.decode("utf-8", errors="replace")[:EXCERPT_CHARACTERS].strip() or None
-    if HTTPStatus.MULTIPLE_CHOICES <= response.status_code < HTTPStatus.BAD_REQUEST:
-        return SendResult(status_code=response.status_code, error=REDIRECT_REFUSED, response_excerpt=None)
-    error = None if HTTPStatus.OK <= response.status_code < HTTPStatus.MULTIPLE_CHOICES else HTTP_ERROR
+def _result(response: httpx.Response) -> SendResult:
+    """The outcome a receiver's answer stands for, with its excerpt and `Retry-After`.
+
+    Args:
+        response: The receiver's answer, not yet read.
+
+    Returns:
+        The result; a refused redirect keeps no excerpt.
+    """
+    category = category_for_response(response)
+    if category == "redirect_refused":
+        return SendResult(status_code=response.status_code, error=REDIRECT_REFUSED)
     return SendResult(
         status_code=response.status_code,
-        error=error,
-        response_excerpt=excerpt,
+        error=None if category is None else STORED_ERRORS[category],
+        response_excerpt=_excerpt(response),
         retry_after=_retry_after(response),
     )
 
 
-def _is_tls_failure(error: httpx.ConnectError) -> bool:
-    """Whether a connect error came from the TLS handshake rather than the connection."""
-    cause = error.__cause__ or error.__context__
-    return isinstance(cause, ssl.SSLError) or "SSL" in type(cause).__name__ or "certificate" in str(error).lower()
+def post(url: str, body: bytes, headers: Mapping[str, str]) -> SendResult:
+    """POST `body` to `url` and report what happened, never raising for a network fault.
 
+    Args:
+        url: The receiver's URL, which must be `https` to a public host.
+        body: The JSON payload.
+        headers: Extra request headers, such as a signature.
 
-def post(url: str, body: bytes, headers: Mapping[str, str]) -> SendResult:  # noqa: PLR0911
-    """POST `body` to `url` and report what happened, never raising for a network fault."""
+    Returns:
+        The receiver's status, or the stored category of what failed.
+    """
+    request_headers = {"Content-Type": "application/json", **headers}
     try:
-        parts = urlsplit(url)
-        port = parts.port or 443
-    except ValueError:
+        parse_destination(url)
+        with (
+            safe_client(
+                max_redirects=0,
+                max_bytes=None,
+                deadline_seconds=TIMEOUT_SECONDS,
+                resolver=resolve,
+                prefer_ipv4=True,
+                headers={"User-Agent": USER_AGENT},
+                transport_for_host=_transport_for_host(),
+            ) as client,
+            client.stream("POST", url, content=body, headers=request_headers) as response,
+        ):
+            return _result(response)
+    except (SafeHttpError, httpx.HTTPError) as error:
+        return SendResult(status_code=None, error=STORED_ERRORS[classify(error)])
+    except httpx.InvalidURL:
         return SendResult(status_code=None, error=INVALID_URL)
-    host = parts.hostname
-    if parts.scheme != "https" or not host:
-        return SendResult(status_code=None, error=INVALID_URL)
-    addresses = _checked_addresses(host, port)
-    if isinstance(addresses, SendResult):
-        return addresses
-    request_headers = {
-        "Content-Type": "application/json",
-        "User-Agent": USER_AGENT,
-        **headers,
-        "Host": host if not parts.port else f"{host}:{parts.port}",
-    }
-    for address in addresses:
-        try:
-            return _send_to(address, parts, host, body, request_headers)
-        except httpx.TimeoutException:
-            return SendResult(status_code=None, error=TIMEOUT)
-        except httpx.ConnectError as error:
-            if _is_tls_failure(error):
-                return SendResult(status_code=None, error=TLS_ERROR)
-        except httpx.HTTPError:
-            return SendResult(status_code=None, error=CONNECTION_FAILED)
-    return SendResult(status_code=None, error=CONNECTION_FAILED)
 
 
 __all__ = [
@@ -203,6 +215,7 @@ __all__ = [
     "HTTP_ERROR",
     "INVALID_URL",
     "REDIRECT_REFUSED",
+    "STORED_ERRORS",
     "TIMEOUT",
     "TLS_ERROR",
     "SendResult",

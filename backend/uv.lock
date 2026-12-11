@@ -3322,6 +3322,11 @@ otel = [
 passkeys = [
     { name = "webauthn" },
 ]
+safe-http = [
+    { name = "fastapi" },
+    { name = "httpx" },
+    { name = "starlette" },
+]
 security = [
     { name = "bcrypt" },
     { name = "pyjwt" },
@@ -3350,7 +3355,7 @@ dependencies = [
     { name = "pydantic-settings" },
     { name = "python-hcl2" },
     { name = "uvicorn", extra = ["standard"] },
-    { name = "webbpulse", extra = ["aws-otel", "dynamodb", "fastapi", "github", "identity", "otel", "passkeys", "security"] },
+    { name = "webbpulse", extra = ["aws-otel", "dynamodb", "fastapi", "github", "identity", "otel", "passkeys", "safe-http", "security"] },
 ]
 
 [package.dev-dependencies]
@@ -3381,7 +3386,7 @@ requires-dist = [
     { name = "pydantic-settings", specifier = ">=2.15.0" },
     { name = "python-hcl2", specifier = ">=8.1" },
     { name = "uvicorn", extras = ["standard"], specifier = ">=0.52.4" },
-    { name = "webbpulse", extras = ["fastapi", "dynamodb", "otel", "aws-otel", "security", "identity", "passkeys", "github"], specifier = "==0.145.2", index = "https://webbpulse-432410731887.d.codeartifact.us-west-2.amazonaws.com/pypi/python/simple/" },
+    { name = "webbpulse", extras = ["fastapi", "dynamodb", "otel", "aws-otel", "security", "identity", "passkeys", "github", "safe-http"], specifier = "==0.145.2", index = "https://webbpulse-432410731887.d.codeartifact.us-west-2.amazonaws.com/pypi/python/simple/" },
 ]
 
 [package.metadata.requires-dev]
