@@ -134,6 +134,10 @@ def create_run(
     `pending_run_role_arn` rather than its current role. It is a 409 carrying
     `PENDING_RUN_ROLE_MISSING` when no role is staged.
 
+    A run that is not plan only on a config version that may only be planned, one
+    that is speculative or came from a pull request or an untracked branch, is a 422
+    carrying `CONFIG_VERSION_PLAN_ONLY`.
+
     The actor is taken from the verified claims here, because this request is the
     only moment the triggering principal is known.
     """
@@ -155,6 +159,11 @@ def create_run(
         raise _not_found("No such config version.") from error
     except service.ConfigVersionNotReady as error:
         raise _conflict("That config version has no uploaded configuration.") from error
+    except service.ConfigVersionPlanOnly as error:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail={"message": str(error), "error_code": service.CONFIG_VERSION_PLAN_ONLY_CODE},
+        ) from error
     return service.render_run(created)
 
 

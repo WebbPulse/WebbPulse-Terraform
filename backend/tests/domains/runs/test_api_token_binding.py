@@ -442,3 +442,30 @@ def test_a_person_is_not_bound(auth_client, created_run, other_workspace):
     """The binding concerns run tokens only; an agent key still reaches every workspace."""
     assert auth_client.get(_path(other_workspace["workspace_id"])).status_code == 200
     assert len(auth_client.get("/api/v1/workspaces").json()["items"]) == 2
+
+
+def test_a_run_token_cannot_reach_another_workspaces_runs_over_v2(
+    app, api_origin, auth_client, created_run, runner_client, other_workspace
+):
+    """The v2 runs routes bind a run token before its scopes are checked, so another workspace is refused outright.
+
+    A run token holds no `runs:*` scope today, so the scope guard would refuse it as well;
+    the binding keeps that true if a grant ever gains one (TF-275).
+    """
+    token = _token(auth_client, runner_client, created_run, WRITE_GRANT)
+    other = other_workspace["workspace_id"]
+    body = {
+        "data": {
+            "type": "runs",
+            "attributes": {},
+            "relationships": {"workspace": {"data": {"type": "workspaces", "id": other}}},
+        }
+    }
+
+    with _as(app, token) as client:
+        created = client.post("/api/v2/runs", json=body, headers={"Content-Type": "application/vnd.api+json"})
+        listed = client.get(f"/api/v2/workspaces/{other}/runs")
+
+    for response in (created, listed):
+        assert response.status_code == 403, response.text
+        assert response.json()["errors"][0]["code"] == RUN_TOKEN_WORKSPACE_BOUND_CODE

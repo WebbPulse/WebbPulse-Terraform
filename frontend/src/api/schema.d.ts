@@ -1128,6 +1128,10 @@ export interface paths {
          *     `pending_run_role_arn` rather than its current role. It is a 409 carrying
          *     `PENDING_RUN_ROLE_MISSING` when no role is staged.
          *
+         *     A run that is not plan only on a config version that may only be planned, one
+         *     that is speculative or came from a pull request or an untracked branch, is a 422
+         *     carrying `CONFIG_VERSION_PLAN_ONLY`.
+         *
          *     The actor is taken from the verified claims here, because this request is the
          *     only moment the triggering principal is known.
          */
