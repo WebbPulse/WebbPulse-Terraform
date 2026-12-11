@@ -4,7 +4,7 @@ version = "0"
 requires-python = ">=3.13"
 license = "LicenseRef-PolyForm-Strict-1.0.0"
 dependencies = [
-  "webbpulse[fastapi,dynamodb,otel,aws-otel,security,identity,passkeys,github]==0.142.0",
+  "webbpulse[fastapi,dynamodb,otel,aws-otel,security,identity,passkeys,github]==0.145.2",
   "cryptography>=43",
   "fastapi>=0.141.1",
   "boto3>=1.43.90",
@@ -15,9 +15,9 @@ dependencies = [
 ]
 
 [dependency-groups]
-e2e = ["webbpulse[e2e,tf]==0.142.0"]
+e2e = ["webbpulse[e2e,tf]==0.145.2"]
 dev = [
-  "webbpulse[testing]==0.142.0",
+  "webbpulse[testing]==0.145.2",
   "moto[dynamodb,s3,secretsmanager,stepfunctions,logs]>=5.2.3",
   "boto3-stubs[dynamodb,ecs,kms,logs,s3,secretsmanager,sqs,ssm,stepfunctions,sts]>=1.40",
   "botocore-stubs>=1.40",
@@ -45,9 +45,6 @@ webbpulse = { index = "codeartifact" }
 [tool.ruff]
 extend = "../.webbpulse/ruff.toml"
 extend-exclude = ["build", "dist", "htmlcov", ".venv", "venv"]
-
-[tool.ruff.lint.extend-per-file-ignores]
-"e2e/**" = ["ANN", "D", "INP001", "PLR2004", "S101", "SLF001"]
 
 [tool.ruff.lint.flake8-type-checking]
 runtime-evaluated-base-classes = ["pydantic.BaseModel", "pydantic_settings.BaseSettings"]

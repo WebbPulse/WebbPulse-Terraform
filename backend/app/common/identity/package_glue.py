@@ -166,6 +166,7 @@ def build_router(settings: Settings) -> APIRouter:
         DeviceGrantStores,
         DynamoCredentialStore,
         DynamoDeviceCodeStore,
+        DynamoDeviceGrantStore,
         DynamoIdentityTokenStore,
         DynamoLoginAttemptStore,
         DynamoOAuthLinkStore,
@@ -182,7 +183,7 @@ def build_router(settings: Settings) -> APIRouter:
     from webbpulse.identity.api_keys import API_KEYS_TABLE, DynamoApiKeyStore  # noqa: PLC0415
 
     from app.common.db.identity_tables import identity_table_prefix  # noqa: PLC0415
-    from app.common.identity.audited_device_grants import AuditedDeviceGrantStore  # noqa: PLC0415
+    from app.common.identity.identity_events import ControlPlaneIdentityEvents  # noqa: PLC0415
     from app.common.identity.identity_hooks import ControlPlaneIdentityHooks  # noqa: PLC0415
 
     prefix = identity_table_prefix(settings)
@@ -205,7 +206,7 @@ def build_router(settings: Settings) -> APIRouter:
     device_stores = (
         DeviceGrantStores(
             codes=DynamoDeviceCodeStore(repository(DEVICE_CODES_TABLE)),
-            grants=AuditedDeviceGrantStore(repository(DEVICE_GRANTS_TABLE)),
+            grants=DynamoDeviceGrantStore(repository(DEVICE_GRANTS_TABLE), events=ControlPlaneIdentityEvents()),
         )
         if identity_settings.device_grant_enabled
         else None
