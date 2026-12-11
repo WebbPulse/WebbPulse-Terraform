@@ -50,6 +50,9 @@ updates:
     cooldown:
       default-days: 5
       semver-major-days: 14
+    ignore:
+      - dependency-name: "typescript"
+        versions: [">=7.0.0"]
     groups:
       minor-patch:
         applies-to: version-updates
