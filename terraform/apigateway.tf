@@ -331,11 +331,13 @@ module "api" {
 
   default_integration = null
 
-  routes = local.domain_functions_enabled ? merge(
-    { "GET /health" = { integration = "workspaces" } },
-    local.product_routes,
-    local.auth_routes,
-  ) : {}
+  routes = local.domain_functions_enabled ? {
+    for key, route in merge(
+      { "GET /health" = { integration = "workspaces" } },
+      local.product_routes,
+      local.auth_routes,
+    ) : key => merge(route, local.lambda_api_routes_enabled ? { integration = "api" } : {})
+  } : {}
 
   throttling_burst_limit = 100
   throttling_rate_limit  = 50

@@ -10,6 +10,8 @@ locals {
 
   lambda_api_consumers_enabled = local.lambda_api_enabled && var.lambda_api_consumers_enabled
 
+  lambda_api_routes_enabled = local.lambda_api_enabled && var.lambda_api_routes_enabled
+
   lambda_domain_consumers_enabled = !local.lambda_api_consumers_enabled
 
   lambda_worker_timeout = local.registry_timeout
@@ -171,7 +173,7 @@ module "lambda_api" {
   application_log_level = "INFO"
   system_log_level      = "INFO"
 
-  warm_ping = false
+  warm_ping = local.lambda_api_routes_enabled
 }
 
 module "lambda_worker_event_source" {
