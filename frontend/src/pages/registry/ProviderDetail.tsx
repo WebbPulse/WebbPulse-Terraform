@@ -33,6 +33,7 @@ import {
   providerSnippet,
 } from './providerText';
 import { VersionStatusBadge } from './VersionStatusBadge';
+import { contract } from '../../api/contract';
 
 /** The provider page. */
 export function ProviderDetail(): React.ReactElement {
@@ -42,13 +43,14 @@ export function ProviderDetail(): React.ReactElement {
   const auth = useQueryAuth();
   const isAdmin = useIsAdmin();
   const [pollFast, setPollFast] = useState(false);
-  const query = usePolledQuery<Provider>(
+  const query = usePolledQuery(
     async ({ signal }) => {
       const provider = await api.getProvider(namespace, type, { signal });
       setPollFast(provider.versions.some((v) => v.status === 'pending'));
       return provider;
     },
     {
+      parse: contract('Provider'),
       intervalMs: pollFast ? 5_000 : 30_000,
       queryKey: providerKey(namespace, type),
       auth,

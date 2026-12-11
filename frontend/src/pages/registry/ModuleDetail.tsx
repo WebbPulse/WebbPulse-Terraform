@@ -25,7 +25,6 @@ import {
   type Module,
   type ModuleDocs,
   type ModuleVersion,
-  type ModuleVersionDetail,
 } from '../../api';
 import {
   Button,
@@ -60,6 +59,7 @@ import {
   usageSnippet,
 } from './moduleText';
 import { VersionStatusBadge } from './VersionStatusBadge';
+import { contract } from '../../api/contract';
 
 type TabId =
   | 'readme'
@@ -89,7 +89,7 @@ export function ModuleDetail(): React.ReactElement {
   const [search, setSearch] = useSearchParams();
   const key = moduleKey(address.namespace, address.name, address.provider);
   const [pollFast, setPollFast] = useState(false);
-  const query = usePolledQuery<Module>(
+  const query = usePolledQuery(
     async ({ signal }) => {
       const module = await api.getModule(
         address.namespace,
@@ -100,7 +100,12 @@ export function ModuleDetail(): React.ReactElement {
       setPollFast(hasPending(module.versions));
       return module;
     },
-    { intervalMs: pollFast ? 5_000 : 30_000, queryKey: key, auth }
+    {
+      parse: contract('Module'),
+      intervalMs: pollFast ? 5_000 : 30_000,
+      queryKey: key,
+      auth,
+    }
   );
   const module = query.data;
   const crumbs = [{ label: 'Registry', to: '/registry' }];
@@ -155,7 +160,7 @@ function ModulePage({
   const isAdmin = useIsAdmin();
   const [tab, setTab] = useState<TabId>('readme');
   const published = selected?.status === 'published';
-  const detail = usePolledQuery<ModuleVersionDetail>(
+  const detail = usePolledQuery(
     ({ signal }) =>
       api.getModuleVersion(
         module.namespace,
@@ -165,6 +170,7 @@ function ModulePage({
         { signal }
       ),
     {
+      parse: contract('ModuleVersionDetail'),
       intervalMs: 300_000,
       queryKey: [
         'registry-version',

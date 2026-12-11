@@ -8,12 +8,7 @@ import {
 } from '@webbpulse/api-client/react';
 import { useAuth, useQueryAuth } from '@webbpulse/auth/react';
 
-import {
-  api,
-  type ApiKey,
-  type ApiKeyCreated,
-  type ApiKeyList,
-} from '../../api';
+import { api, type ApiKey, type ApiKeyCreated } from '../../api';
 import {
   Button,
   CopyButton,
@@ -30,6 +25,7 @@ import {
   formatDateTime,
 } from '../../components';
 import { RowsSkeleton } from './Skeleton';
+import { contract } from '../../api/contract';
 
 /** The refetch key for the key list. */
 export const API_KEYS_KEY = 'api-keys';
@@ -102,10 +98,12 @@ export function expiryFrom(days: number, now: number = Date.now()): string {
 /** The API keys page. */
 export function ApiKeys(): React.ReactElement {
   const auth = useQueryAuth();
-  const keys = usePolledQuery<ApiKeyList>(
-    ({ signal }) => api.listApiKeys({ signal }),
-    { intervalMs: 60_000, queryKey: API_KEYS_KEY, auth }
-  );
+  const keys = usePolledQuery(({ signal }) => api.listApiKeys({ signal }), {
+    parse: contract('ApiKeyList'),
+    intervalMs: 60_000,
+    queryKey: API_KEYS_KEY,
+    auth,
+  });
   const [creating, setCreating] = useState(false);
   const [created, setCreated] = useState<ApiKeyCreated | null>(null);
   const [revoking, setRevoking] = useState<ApiKey | null>(null);

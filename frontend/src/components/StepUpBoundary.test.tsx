@@ -101,7 +101,17 @@ function backend(correctPassword: string): {
     if (path.endsWith('/api-keys')) {
       return Promise.resolve(
         steppedUp
-          ? jsonResponse({ key_id: 'k', key: 'wpk_x', name: 'agent' }, 201)
+          ? jsonResponse(
+              {
+                key_id: 'k',
+                key: 'wpk_x',
+                name: 'agent',
+                prefix: 'wpk_x',
+                scopes: [],
+                created_at: '2026-12-10T00:00:00Z',
+              },
+              201
+            )
           : stepUpRequired()
       );
     }

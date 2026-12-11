@@ -18,12 +18,7 @@ import {
 } from '@webbpulse/api-client/react';
 import { useQueryAuth } from '@webbpulse/auth/react';
 
-import {
-  api,
-  type Project,
-  type RunList as RunPage,
-  type WorkspaceList,
-} from '../api';
+import { api, type Project } from '../api';
 import {
   Button,
   buttonClass,
@@ -41,6 +36,7 @@ import {
   withParam,
 } from './workspaceListingRules';
 import { PROJECTS_KEY, WORKSPACES_KEY } from './Workspaces';
+import { contract } from '../api/contract';
 
 /** How many runs the recent runs list shows. */
 const RECENT_RUNS = 20;
@@ -53,23 +49,34 @@ export function ProjectDetail(): React.ReactElement {
   const sort = readSort(params.get('sort'));
   const search = params.get('q') ?? '';
   const projectKey = `project:${projectId}`;
-  const project = usePolledQuery<Project>(
+  const project = usePolledQuery(
     ({ signal }) => api.getProject(projectId, { signal }),
-    { intervalMs: 60_000, queryKey: projectKey, auth }
+    {
+      parse: contract('Project'),
+      intervalMs: 60_000,
+      queryKey: projectKey,
+      auth,
+    }
   );
-  const workspaces = usePolledQuery<WorkspaceList>(
+  const workspaces = usePolledQuery(
     ({ signal }) =>
       api.listWorkspaces({ signal }, { project_id: projectId, sort }),
     {
+      parse: contract('WorkspaceList'),
       intervalMs: 30_000,
       queryKey: [WORKSPACES_KEY, sort, projectId],
       auth,
     }
   );
-  const runs = usePolledQuery<RunPage>(
+  const runs = usePolledQuery(
     ({ signal }) =>
       api.listRuns({ project_id: projectId, limit: RECENT_RUNS }, { signal }),
-    { intervalMs: 10_000, queryKey: `project-runs:${projectId}`, auth }
+    {
+      parse: contract('RunList'),
+      intervalMs: 10_000,
+      queryKey: `project-runs:${projectId}`,
+      auth,
+    }
   );
   const update = (key: string, value: string, fallback = ''): void => {
     setParams((current) => withParam(current, key, value, fallback), {

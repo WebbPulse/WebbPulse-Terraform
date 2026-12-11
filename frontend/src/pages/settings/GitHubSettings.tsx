@@ -12,7 +12,6 @@ import {
   api,
   type GitHubAppStatus,
   type Installation,
-  type InstallationList,
   type WebhookConfig,
 } from '../../api';
 import {
@@ -35,6 +34,7 @@ import { goTo, postManifest } from './githubNavigation';
 import { repositoryAccess } from './repositoryAccess';
 import { RepositoryListing } from './RepositoryListing';
 import { RowsSkeleton, SectionSkeleton } from './Skeleton';
+import { contract } from '../../api/contract';
 
 /** The refetch key for the App status. */
 export const GITHUB_APP_KEY = 'github-app';
@@ -60,10 +60,12 @@ type Owner = 'organization' | 'personal';
 /** The GitHub settings page. */
 export function GitHubSettings(): React.ReactElement {
   const auth = useQueryAuth();
-  const app = usePolledQuery<GitHubAppStatus>(
-    ({ signal }) => api.getGitHubApp({ signal }),
-    { intervalMs: 60_000, queryKey: GITHUB_APP_KEY, auth }
-  );
+  const app = usePolledQuery(({ signal }) => api.getGitHubApp({ signal }), {
+    parse: contract('GitHubAppStatus'),
+    intervalMs: 60_000,
+    queryKey: GITHUB_APP_KEY,
+    auth,
+  });
   const status = app.data;
 
   return (
@@ -450,9 +452,14 @@ function Webhook({ app }: { app: GitHubAppStatus }): React.ReactElement {
 function Installations({ app }: { app: GitHubAppStatus }): React.ReactElement {
   const auth = useQueryAuth();
   const [removing, setRemoving] = useState<Installation | null>(null);
-  const query = usePolledQuery<InstallationList>(
+  const query = usePolledQuery(
     ({ signal }) => api.listGitHubInstallations({ signal }),
-    { intervalMs: 60_000, queryKey: GITHUB_INSTALLATIONS_KEY, auth }
+    {
+      parse: contract('InstallationList'),
+      intervalMs: 60_000,
+      queryKey: GITHUB_INSTALLATIONS_KEY,
+      auth,
+    }
   );
   const install = useMutationWithRefetch(
     () => api.startGitHubInstall(),
