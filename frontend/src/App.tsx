@@ -5,7 +5,6 @@ import { AuthProvider } from '@webbpulse/auth/react';
 
 import { api } from './api';
 import {
-  ClearCacheOnUserChange,
   Layout,
   LegalAcceptancePrompt,
   RequireAuth,
@@ -112,7 +111,9 @@ export function AppRoutes(): React.ReactElement {
  *
  * `AuthProvider` is given the API's own auth client, so the session the guards
  * read is the one the API client refreshes through rather than a second copy
- * with its own token. `StepUpBoundary` inside it owns the one password prompt
+ * with its own token. `AuthProvider` also mounts the shared
+ * `useIdentityCacheClear`, which empties the polled query cache whenever the
+ * signed-in identity changes. `StepUpBoundary` inside it owns the one password prompt
  * every step-up gated call goes through. The router commits each navigation synchronously rather
  * inside a transition, so the page on screen always follows the address bar even
  * while polled pages keep rendering. The theme lives in a store outside the
@@ -125,7 +126,6 @@ export function App(): React.ReactElement {
   return (
     <BrowserRouter useTransitions={false}>
       <AuthProvider client={api.getAuthClient()}>
-        <ClearCacheOnUserChange />
         <StepUpBoundary>
           <AppRoutes />
         </StepUpBoundary>

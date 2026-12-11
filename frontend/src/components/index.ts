@@ -4,8 +4,6 @@ export {
   type BrandMarkProps,
   type WordmarkProps,
 } from './Brand';
-export { ClearCacheOnUserChange } from './ClearCacheOnUserChange';
-export { identityKeyOf } from './identityKey';
 export { cellClass } from './cellClass';
 export { CodeBlock, type CodeBlockProps } from './CodeBlock';
 export { CopyButton, type CopyButtonProps } from './CopyButton';
