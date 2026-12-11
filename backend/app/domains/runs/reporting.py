@@ -670,7 +670,8 @@ def commit_runs(
     The commit is the one the checks land on: a pull request's head, or the pushed
     commit. A pull request whose head was planned again, against a newer merge
     commit, counts only the newer run of each workspace, so an older run of the
-    same head can never stand in for one still planning.
+    same head can never stand in for one still planning. A run the pull request's
+    base change retired is left out, so the aggregate counts only the current base.
 
     Args:
         run: The run being reported.
@@ -686,7 +687,13 @@ def commit_runs(
         """Whether a run came from the same commit."""
         return _same_stream(run, item) and commit_of(item) == commit
 
-    return _newest_per_workspace(_bound_runs(run, match, settings=settings, workspace_name=workspace_name))
+    found = _bound_runs(run, match, settings=settings, workspace_name=workspace_name)
+    return _newest_per_workspace([item for item in found if not base_retired(item)])
+
+
+def base_retired(run: Mapping[str, Any]) -> bool:
+    """Whether the pull request moved to a base the run's workspace no longer plans, retiring the run."""
+    return isinstance(run.get(service.BASE_RETIRED_ATTRIBUTE), Mapping)
 
 
 def superseded_on_commit(run: Mapping[str, Any]) -> bool:
@@ -808,9 +815,15 @@ def check_summary(run: Mapping[str, Any], *, settings: Settings) -> str:
 def publish(reader: GitHubReader, run: Mapping[str, Any], *, settings: Settings) -> str:
     """Report one run: its own check, the commit's aggregate and the pull request comment.
 
+    A run the pull request's base change retired posts neither its check nor the
+    aggregate, which belong to the new base's runs, and only brings the comment up to date.
+
     Returns the commit the reports landed on.
     """
     sha = verified_commit(reader, run)
+    if base_retired(run):
+        publish_comment(reader, run, settings=settings)
+        return sha
     record_message(reader, run, sha, settings=settings)
     record_pull_request(reader, run, sha, settings=settings)
     workspace = workspace_reads.get_workspace(str(run["workspace_id"]), settings=settings)
@@ -1207,6 +1220,7 @@ __all__ = [
     "UnverifiedCommitError",
     "aggregate_state",
     "app_reader",
+    "base_retired",
     "check_state",
     "check_summary",
     "comment_body",

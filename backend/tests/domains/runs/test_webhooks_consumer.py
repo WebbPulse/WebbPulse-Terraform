@@ -549,6 +549,71 @@ def test_a_base_change_plans_the_new_base_and_retires_the_old_check(settings, bi
     assert fake.checks_named("webbpulse-terraform/stage") == []
 
 
+def old_base_run(settings, run_id: str, workspace_id: str, status: str) -> None:
+    """Store a plan pull request 7 started against its old base."""
+    repositories.runs(settings).put(
+        {
+            "run_id": run_id,
+            "workspace_id": workspace_id,
+            "status": status,
+            "plan_only": True,
+            "source": "vcs_pr",
+            "vcs": {
+                "repo": REPO,
+                "repository_id": REPOSITORY_ID,
+                "sha": MERGE_SHA,
+                "head_sha": HEAD_SHA,
+                "pr_number": 7,
+            },
+            "created_at": "2026-12-10T00:00:00Z",
+        }
+    )
+
+
+@pytest.mark.usefixtures("state_machine")
+def test_a_base_change_retires_the_old_base_plans_of_workspaces_it_no_longer_plans(settings, bind, github):
+    """A queued or planning old-base plan is cancelled, a finished one only marked, and the new base's untouched."""
+    prod = str(bind("prod", tracked_branch="main")["workspace_id"])
+    stage = str(bind("stage", tracked_branch="staging")["workspace_id"])
+    old_base_run(settings, "run-01M9A000000000000000000001", prod, "pending")
+    old_base_run(settings, "run-01M9A000000000000000000002", prod, "planning")
+    old_base_run(settings, "run-01M9A000000000000000000003", prod, "errored")
+    old_base_run(settings, "run-01M9A000000000000000000004", stage, "planning")
+    fake = github()
+    fake.pulls = [{"state": "open", "head": {"sha": HEAD_SHA}, "mergeable": True, "merge_commit_sha": MERGE_SHA}]
+    fake.files = [{"filename": "main.tf"}]
+    message = pr_message() | {"base_branch": "staging", "default_branch": "main", "base_changed": True}
+    consumed(message, settings)
+
+    def stored(suffix: str) -> dict[str, Any]:
+        """The stored old-base run with this id suffix."""
+        return runs_service.get_run(f"run-01M9A00000000000000000000{suffix}", settings=settings)
+
+    retired = {"base_branch": "staging", "head_sha": HEAD_SHA}
+    assert [(stored(n)["status"], stored(n).get("base_retired")) for n in "123"] == [
+        ("cancelled", retired),
+        ("cancelled", retired),
+        ("errored", retired),
+    ]
+    assert stored("4")["status"] == "planning"
+    assert "base_retired" not in stored("4")
+
+
+@pytest.mark.usefixtures("state_machine")
+def test_a_new_head_leaves_old_plans_unretired(settings, bind, github):
+    """Only a base change retires plans; an ordinary delivery leaves them to the newer runs."""
+    prod = str(bind("prod", tracked_branch="main")["workspace_id"])
+    bind("stage", tracked_branch="staging")
+    old_base_run(settings, "run-01M9A000000000000000000001", prod, "planning")
+    fake = github()
+    fake.pulls = [{"state": "open", "head": {"sha": HEAD_SHA}, "mergeable": True, "merge_commit_sha": MERGE_SHA}]
+    fake.files = [{"filename": "main.tf"}]
+    consumed(pr_message() | {"base_branch": "staging", "default_branch": "main"}, settings)
+    run = runs_service.get_run("run-01M9A000000000000000000001", settings=settings)
+    assert run["status"] == "planning"
+    assert "base_retired" not in run
+
+
 @pytest.mark.usefixtures("state_machine")
 def test_a_new_head_leaves_other_workspaces_checks_alone(settings, bind, github):
     """Only a base change retires checks; an ordinary pull request delivery never touches them."""
