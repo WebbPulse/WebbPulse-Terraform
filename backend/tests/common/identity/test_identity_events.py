@@ -13,8 +13,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 from webbpulse.audit import AuditQuery
-from webbpulse.dynamodb import Repository
-from webbpulse.identity import DEVICE_GRANTS_TABLE, DeviceGrantRecord, DynamoDeviceGrantStore
+from webbpulse.identity import DeviceGrantRecord, dynamo_device_grant_stores
 
 from app.common import audit
 from app.common.composition import settings as settings_module
@@ -23,6 +22,7 @@ from app.common.identity.identity_events import ControlPlaneIdentityEvents
 
 if TYPE_CHECKING:
     from webbpulse.audit import AuditEvent
+    from webbpulse.identity import DeviceGrantStore
 
 GRANT_ID = "grant-audited"
 USER_ID = "user-device"
@@ -31,17 +31,16 @@ SCOPES = ("workspaces:read", "runs:write")
 
 
 @pytest.fixture
-def store(identity_tables: str) -> DynamoDeviceGrantStore:
+def store(identity_tables: str) -> DeviceGrantStore:
     """The device grant store over the identity tables, told of grants by the control plane's sink."""
     del identity_tables
     settings = settings_module.get_settings()
-    repository = Repository(
-        DEVICE_GRANTS_TABLE,
-        prefix=identity_table_prefix(settings),
+    return dynamo_device_grant_stores(
+        identity_table_prefix(settings),
         region_name=settings.AWS_REGION_NAME or None,
         endpoint_url=settings.dynamodb_endpoint_url,
-    )
-    return DynamoDeviceGrantStore(repository, events=ControlPlaneIdentityEvents())
+        events=ControlPlaneIdentityEvents(),
+    ).grants
 
 
 def _grant() -> DeviceGrantRecord:
@@ -63,7 +62,7 @@ def _opened() -> list[AuditEvent]:
     return audit.store().list_events(audit.AUDIT_TENANT, query, limit=10).events
 
 
-def test_a_written_grant_is_recorded_as_opened_by_its_user_on_the_cli(store: DynamoDeviceGrantStore) -> None:
+def test_a_written_grant_is_recorded_as_opened_by_its_user_on_the_cli(store: DeviceGrantStore) -> None:
     """One row names the person, the client and the scopes, and never the refresh hash."""
     store.put(_grant())
 
@@ -78,7 +77,7 @@ def test_a_written_grant_is_recorded_as_opened_by_its_user_on_the_cli(store: Dyn
     assert "refresh-hash" not in repr(event)
 
 
-def test_a_failing_sink_does_not_fail_the_grant(store: DynamoDeviceGrantStore, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_failing_sink_does_not_fail_the_grant(store: DeviceGrantStore, monkeypatch: pytest.MonkeyPatch) -> None:
     """The grant is written and readable even when recording it raises."""
 
     def refuse(*_args: object, **_kwargs: object) -> None:
