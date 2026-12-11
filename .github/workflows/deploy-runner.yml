@@ -34,6 +34,7 @@ jobs:
       (github.ref_name == 'main' || vars.STAGING_DEPLOY_ENABLED == 'true')
       && vars.RUNNER_IMAGE_BUILD_ENABLED == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     environment: ${{ github.ref_name == 'main' && 'production' || 'staging' }}
     permissions:
       contents: read
@@ -101,6 +102,7 @@ jobs:
     needs: [resolve-env, build-image]
     if: needs.build-image.result == 'success'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     environment: ${{ needs.resolve-env.outputs.name }}
     permissions:
       contents: read
@@ -166,6 +168,7 @@ jobs:
     needs: [resolve-env, build-image, move-environment-tag]
     if: needs.move-environment-tag.result == 'success'
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     permissions:
       contents: read
     steps:
