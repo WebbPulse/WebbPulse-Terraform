@@ -854,8 +854,25 @@ def test_an_explained_cause_replaces_the_bare_error_the_state_machine_wrote(crea
     assert runs_service.explain_runner_failure(run_id, "ConfigUnpackFailed", "too big")
     assert runs_service.get_run(run_id)["error"] == "The run failed with ConfigUnpackFailed: too big"
     assert not runs_service.explain_runner_failure(run_id, "ConfigUnpackFailed", "again")
-    assert not runs_service.explain_runner_failure(run_id, "AssumeRoleFailed", "role refused")
+    assert not runs_service.explain_runner_failure(run_id, "InitFailed", "init exited 1")
     assert runs_service.get_run(run_id)["error"] == "The run failed with ConfigUnpackFailed: too big"
+
+
+def test_an_assume_role_failure_writes_the_refusal_onto_the_run(runner_client, created_run, stepfunctions):
+    """`AssumeRoleFailed` carries the API's refusal, which names the role, so the run says which one."""
+    cause = (
+        "bundle fetch returned 409: assume role failed: AccessDenied: User is not authorized to perform: "
+        "sts:AssumeRole on resource: arn:aws:iam::123456789012:role/run"
+    )
+    response = runner_client.post(
+        f"{BASE}/{created_run['run_id']}/phase-result",
+        json={"phase": "plan", "exit_code": 1, "changes": {}, "error": cause, "error_name": "AssumeRoleFailed"},
+    )
+    assert response.status_code == 200, response.text
+    (failure,) = stepfunctions.failures
+    assert failure["error"] == "AssumeRoleFailed"
+    error = runs_service.get_run(created_run["run_id"])["error"]
+    assert error == f"The run failed with AssumeRoleFailed: {cause}"
 
 
 @pytest.mark.usefixtures("stepfunctions")
@@ -863,7 +880,7 @@ def test_other_named_failures_leave_the_run_error_to_the_state_machine(runner_cl
     """A name outside the explained set records nothing on the run."""
     response = runner_client.post(
         f"{BASE}/{created_run['run_id']}/phase-result",
-        json={"phase": "plan", "exit_code": 1, "changes": {}, "error": "boom", "error_name": "BundleFetchFailed"},
+        json={"phase": "plan", "exit_code": 1, "changes": {}, "error": "boom", "error_name": "ArtifactUploadFailed"},
     )
     assert response.status_code == 200, response.text
     assert not runs_service.get_run(created_run["run_id"]).get("error")

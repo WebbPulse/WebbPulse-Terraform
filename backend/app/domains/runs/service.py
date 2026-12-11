@@ -1676,11 +1676,24 @@ def fail_phase_task(  # noqa: PLR0913
     return True
 
 
-EXPLAINED_FAILURES: Final = frozenset({"ConfigUnpackFailed", "InitFailed"})
-"""Runner failures whose cause is written onto the run's error, since the name alone
-does not say what to fix and the cause carries no secret or file content. An `init`
+EXPLAINED_FAILURES: Final = frozenset(
+    {
+        "AssumeRoleFailed",
+        "BundleFetchFailed",
+        "ConfigUnpackFailed",
+        "InitFailed",
+        "RunnerStopped",
+        "TaskFailedToStart",
+        "WorkloadIdentityMisconfigured",
+    }
+)
+"""Failures whose cause is written onto the run's error, since the name alone does
+not say what to fix and the cause carries no secret or file content. An `init`
 failure's cause is the runner's own line naming the exit code and any upstream
-registry outage, never the engine's output."""
+registry outage, never the engine's output. A refused bundle's cause is the API's
+own refusal, which names the role and the STS error code. A stopped task's cause is
+the ECS stopped reason and the container exit codes, which is the only account of a
+runner killed for memory, stopped, or never started."""
 
 EXPLAINED_CAUSE_MAX_LENGTH: Final = 1024
 """How much of an explained cause the run's error keeps."""
