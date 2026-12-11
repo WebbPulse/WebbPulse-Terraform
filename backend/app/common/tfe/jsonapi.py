@@ -123,13 +123,40 @@ def paginate(items: Sequence[Any], request: Request) -> tuple[list[Any], dict[st
     return list(items[start : start + size]), {"pagination": pagination}
 
 
-def error_document(status_code: int, detail: str, *, title: str | None = None) -> JsonApiResponse:
-    """The JSON:API `errors` body go-tfe renders as `title` then `detail`."""
+def error_document(
+    status_code: int, detail: str, *, title: str | None = None, code: str | None = None
+) -> JsonApiResponse:
+    """The JSON:API `errors` body go-tfe renders as `title` then `detail`.
+
+    Args:
+        status_code: The HTTP status, repeated as the error's `status`.
+        detail: The message go-tfe shows the person.
+        title: The error's title, the status phrase when omitted.
+        code: A stable code a client matches on, JSON:API's `code` member, which
+            go-tfe ignores. Omitted from the body when `None`.
+
+    Returns:
+        The rendered error response.
+    """
     phrase = title or HTTPStatus(status_code).phrase.lower()
-    return JsonApiResponse(
-        {"errors": [{"status": str(status_code), "title": phrase, "detail": detail}]},
-        status_code=status_code,
-    )
+    error: dict[str, str] = {"status": str(status_code), "title": phrase, "detail": detail}
+    if code is not None:
+        error["code"] = code
+    return JsonApiResponse({"errors": [error]}, status_code=status_code)
+
+
+def _detail_code(detail: Any) -> str | None:
+    """The stable `error_code` out of an `HTTPException` detail in this API's envelope.
+
+    Args:
+        detail: The exception's detail, a mapping in this API's envelope or a bare message.
+
+    Returns:
+        The code, or `None` when the detail carries none.
+    """
+    if isinstance(detail, Mapping) and detail.get("error_code"):
+        return str(detail["error_code"])
+    return None
 
 
 def _detail_text(detail: Any) -> str:
@@ -157,7 +184,9 @@ class JsonApiRoute(APIRoute):
             try:
                 return await handler(request)
             except HTTPException as error:
-                response = error_document(error.status_code, _detail_text(error.detail))
+                response = error_document(
+                    error.status_code, _detail_text(error.detail), code=_detail_code(error.detail)
+                )
                 for name, value in (error.headers or {}).items():
                     response.headers[name] = value
                 return response
@@ -173,9 +202,18 @@ def not_found(what: str = "resource") -> HTTPException:
     return HTTPException(status_code=404, detail={"message": f"The {what} was not found.", "error_code": "NOT_FOUND"})
 
 
-def unprocessable(message: str) -> HTTPException:
-    """A 422 whose message go-tfe shows the person verbatim."""
-    return HTTPException(status_code=422, detail={"message": message, "error_code": "INVALID"})
+def unprocessable(message: str, *, error_code: str = "INVALID") -> HTTPException:
+    """A 422 whose message go-tfe shows the person verbatim.
+
+    Args:
+        message: What go-tfe shows the person.
+        error_code: The stable code rendered as the error's `code`, `INVALID` unless
+            the refusal has its own.
+
+    Returns:
+        The exception to raise.
+    """
+    return HTTPException(status_code=422, detail={"message": message, "error_code": error_code})
 
 
 def conflict(message: str) -> HTTPException:

@@ -113,7 +113,7 @@ locals {
     },
   ]
 
-  github_actions_gate_statements = [for statement in [
+  github_actions_gate_statements = [for statement in concat([
     {
       sid     = "ReadGateParameters"
       actions = ["ssm:GetParameter"]
@@ -130,7 +130,13 @@ locals {
         StringEquals = { "kms:ViaService" = ["ssm.${var.aws_region}.amazonaws.com"] }
       }
     },
-  ] : statement if local.access_gate_enabled]
+    ], var.environment == "staging" ? [
+    {
+      sid       = "ReadGateAuthorizerPackage"
+      actions   = ["lambda:GetFunction"]
+      resources = [one(module.access_gate[*].authorizer_function_arn)]
+    },
+  ] : []) : statement if local.access_gate_enabled]
 
   github_actions_e2e_statements = concat([
     {

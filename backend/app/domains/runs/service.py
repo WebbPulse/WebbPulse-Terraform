@@ -119,6 +119,16 @@ AUTO_APPLY_SOURCES: Final = frozenset({"api", "vcs_push"})
 """The sources whose runs may auto-apply. A pull request plan and a Quick setup
 verification are plan only by nature and never apply."""
 
+VCS_CONFIG_SOURCES: Final = frozenset({"vcs", "vcs_push", "vcs_pr"})
+"""The config version sources ingest writes from a signed GitHub delivery. `vcs` is the
+single source rows carried before ingest told a push from a pull request."""
+
+CONFIG_VERSION_PLAN_ONLY_CODE: Final = "CONFIG_VERSION_PLAN_ONLY"
+"""The code a run that could apply carries when its config version may only be planned."""
+
+APPLY_REFUSED_EVENT: Final = "runs.run.apply_refused"
+"""The log event a refused apply-capable run on a plan only config version is recorded under."""
+
 RUN_TOKEN_TTL: Final = timedelta(hours=4)
 """Just past the apply timeout of two hours plus the plan's thirty minutes, so a
 token never expires underneath a run that is still legitimately working."""
@@ -178,6 +188,13 @@ class ArtifactTooLarge(Exception):
 
 class StateKmsKeyMissing(Exception):
     """The stack set no state KMS key ARN, so the backend block would be invalid."""
+
+
+class ConfigVersionPlanOnly(Exception):
+    """The config version may only be planned, so a run on it that could apply is refused.
+
+    The message says why, in words a person can act on.
+    """
 
 
 class RunNotConfirmable(Exception):
@@ -449,6 +466,8 @@ def create_run(
         ConfigVersionNotFound: No such config version on that workspace.
         ConfigVersionNotReady: The tarball was never uploaded.
         InvalidRunOptions: A target, replacement, refresh flag or run variable is malformed.
+        ConfigVersionPlanOnly: The run is not plan only and its config version may only
+            be planned, as `apply_refusal` decides.
     """
     resolved = settings or get_settings()
     workspace_id = str(payload["workspace_id"])
@@ -473,6 +492,8 @@ def create_run(
     run_id = run_id or f"{RUN_ID_PREFIX}{new_ulid()}"
     timestamp = now_iso()
     plan_only = role_check or bool(payload.get("plan_only", False))
+    if not plan_only:
+        _refuse_unapplicable(config_version, workspace, actor=actor)
     blocking = None if plan_only else active_run(workspace_id, settings=resolved)
     save_plan = not plan_only and bool(payload.get("save_plan", False))
     item: dict[str, Any] = {
@@ -520,6 +541,88 @@ def create_run(
     if blocking is not None:
         return item
     return start_run(run_id, settings=resolved)
+
+
+def _vcs_block(config_version: Mapping[str, Any]) -> Mapping[str, Any]:
+    """The commit block a VCS config version carries, empty for an uploaded one.
+
+    Args:
+        config_version: The stored config version row.
+
+    Returns:
+        The row's `vcs` mapping, or an empty mapping when it has none.
+    """
+    vcs = config_version.get("vcs")
+    if isinstance(vcs, Mapping):
+        return vcs
+    return {}
+
+
+def apply_refusal(config_version: Mapping[str, Any], workspace: Mapping[str, Any]) -> str | None:
+    """Why a run that could apply may not use this config version, or `None` when it may.
+
+    Only code that reached the workspace's tracked branch may apply. A speculative
+    config version, one ingested from a pull request, and one ingested from a push to
+    any other branch can only be planned, whatever the caller asks for and through
+    whichever API it asks.
+
+    Args:
+        config_version: The stored config version row the run names.
+        workspace: The workspace the run is for.
+
+    Returns:
+        The message a refusal carries, or `None` when an apply-capable run may use it.
+    """
+    if bool(config_version.get("speculative", False)):
+        return "That configuration version is speculative, so a run on it can only plan."
+    vcs = _vcs_block(config_version)
+    pr_number = vcs.get("pr_number")
+    if pr_number:
+        return (
+            f"That configuration version came from pull request #{pr_number}, so a run on it can only plan. "
+            "Merge the pull request to apply it."
+        )
+    if str(config_version.get("source", "")) not in VCS_CONFIG_SOURCES and not vcs:
+        return None
+    branch = str(vcs.get("branch") or "")
+    tracked = str(workspace.get("tracked_branch") or "")
+    if branch and branch == tracked:
+        return None
+    return (
+        f"That configuration version came from branch {branch or '(unknown)'}, not the workspace's tracked "
+        f"branch {tracked or '(none)'}, so a run on it can only plan."
+    )
+
+
+def _refuse_unapplicable(
+    config_version: Mapping[str, Any],
+    workspace: Mapping[str, Any],
+    *,
+    actor: Optional[Mapping[str, Any]],
+) -> None:
+    """Raise when an apply-capable run names a config version that may only be planned.
+
+    Args:
+        config_version: The stored config version row the run names.
+        workspace: The workspace the run is for.
+        actor: Who asked for the run, recorded on the refusal's log line.
+
+    Raises:
+        ConfigVersionPlanOnly: `apply_refusal` gave a reason.
+    """
+    refusal = apply_refusal(config_version, workspace)
+    if refusal is None:
+        return
+    _log.warning(
+        "Refused an apply-capable run on a plan only config version.",
+        extra={
+            "event": APPLY_REFUSED_EVENT,
+            "workspace_id": str(workspace.get("workspace_id", "")),
+            "config_version_id": str(config_version.get("config_version_id", "")),
+            "actor_id": str((actor or {}).get("id", "")),
+        },
+    )
+    raise ConfigVersionPlanOnly(refusal)
 
 
 def _requested_auto_apply(payload: Mapping[str, Any], workspace: Mapping[str, Any]) -> bool:
@@ -2184,6 +2287,11 @@ __all__ = [
     "AUTO_APPLY_ACTOR",
     "AUTO_APPLY_EVENT",
     "AUTO_APPLY_SOURCES",
+    "APPLY_REFUSED_EVENT",
+    "CONFIG_VERSION_PLAN_ONLY_CODE",
+    "VCS_CONFIG_SOURCES",
+    "ConfigVersionPlanOnly",
+    "apply_refusal",
     "CAUSE_MAX_LENGTH",
     "COMMIT_MESSAGE_MAX_LENGTH",
     "CONFIRMABLE_STATUSES",

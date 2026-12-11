@@ -19,7 +19,7 @@ Prerequisites: Node 22, npm, and an AWS login to the WebbPulse Identity Center
 for the shared packages.
 
 ```bash
-npm install       # fetch a CodeArtifact token first, below
+npm install       # log npm in to CodeArtifact first, below
 npm run dev:local # :5173, proxies /api to localhost:8000
 ```
 
@@ -29,13 +29,12 @@ npm run dev:local # :5173, proxies /api to localhost:8000
 `eslint-config` are published to CodeArtifact rather than the public registry,
 all resolved at `>=0.13.0 <1` so a build picks up the newest release.
 `frontend/.npmrc` points the `@webbpulse` scope at that repository but
-deliberately holds no token. Before your first install, fetch a 12 hour one:
+deliberately holds no token. Before your first install, log npm in for 12 hours:
 
 ```bash
-AWS_PROFILE=WebbPulse-Artifacts/AdministratorAccess AWS_REGION=us-west-2 \
-  aws codeartifact login --tool npm \
-    --domain webbpulse --domain-owner 432410731887 \
-    --repository npm --namespace @webbpulse
+aws codeartifact login --tool npm --domain webbpulse --domain-owner 432410731887 \
+  --repository npm --namespace webbpulse --region us-west-2 \
+  --profile WebbPulse-Artifacts/AgentToolkit >/dev/null 2>&1
 ```
 
 That appends the token to `~/.npmrc`, leaving the checked-in `frontend/.npmrc`
