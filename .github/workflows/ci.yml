@@ -298,6 +298,70 @@ jobs:
       - name: Every ungated route is allowlisted
         run: python3 .github/scripts/check_ungated_routes.py
 
+  e2e-local:
+    name: E2E on a local stack
+    needs: changes
+    if: needs.changes.outputs.backend == 'true' || needs.changes.outputs.frontend == 'true'
+    permissions:
+      contents: read
+      id-token: write
+      checks: write
+    uses: WebbPulse/.github/.github/workflows/e2e-local.yml@v3
+    with:
+      working-directory: backend
+      install-command: uv sync --locked --group e2e
+      pytest-args: "--no-cov -n auto --dist loadgroup"
+      codeartifact-domain: webbpulse
+      codeartifact-repository: npm
+      frontend-directory: frontend
+      frontend-build-env-json: '{"VITE_API_BASE_URL": "http://127.0.0.1:8000/api/v1"}'
+      backend-start-command: uv run uvicorn app.common.composition.app:app --host 127.0.0.1 --port 8000
+      table-bootstrap-command: >-
+        uv run python scripts/create_local_tables.py --environment local
+        && uv run python scripts/seed_local_user.py e2e-local@e2e.invalid
+      backend-env-json: >-
+        {
+          "ENVIRONMENT": "local",
+          "CORS_ORIGINS": "http://127.0.0.1:4173",
+          "AWS_ACCESS_KEY_ID": "local",
+          "AWS_SECRET_ACCESS_KEY": "local",
+          "AWS_DEFAULT_REGION": "us-west-2",
+          "DYNAMODB_ENDPOINT_URL": "http://127.0.0.1:8001",
+          "WORKSPACES_TABLE": "webbpulse-terraform-local-workspaces",
+          "RUNS_TABLE": "webbpulse-terraform-local-runs",
+          "VARIABLES_TABLE": "webbpulse-terraform-local-variables",
+          "CONFIG_VERSIONS_TABLE": "webbpulse-terraform-local-config-versions",
+          "USERS_TABLE": "webbpulse-terraform-local-users",
+          "IDENTITY_TABLE_PREFIX": "webbpulse-terraform-local",
+          "IDENTITY_ENVIRONMENT": "local",
+          "IDENTITY_SIGNER": "local",
+          "IDENTITY_LOCAL_SIGNER_SEED": "e2e-local-stack-seed",
+          "IDENTITY_SIGNING_KEY_ARNS": "[\"arn:aws:kms:us-west-2:000000000000:key/local\"]",
+          "IDENTITY_ISSUER": "http://127.0.0.1:8000/api/auth",
+          "IDENTITY_AUDIENCE": "webbpulse-terraform-local-api",
+          "IDENTITY_REGISTRATION_ENABLED": "false",
+          "IDENTITY_EPHEMERAL_USERS_ENABLED": "false",
+          "IDENTITY_PASSKEYS_ENABLED": "true",
+          "IDENTITY_PASSKEYS_PASSWORDLESS": "true",
+          "IDENTITY_WEBAUTHN_ORIGINS": "[\"http://127.0.0.1:4173\"]",
+          "IDENTITY_RP_ID": "127.0.0.1",
+          "CONTROL_PLANE_USER_PASSWORD": "e2e-local-stack-password",
+          "E2E_USER_EMAIL": "e2e-local@e2e.invalid",
+          "E2E_USER_PASSWORD": "e2e-local-stack-password",
+          "E2E_JOURNEY_RUN_ROLE_ARN": "arn:aws:iam::000000000000:role/webbpulse-terraform-local-e2e"
+        }
+    secrets:
+      codeartifact-domain-owner: ${{ vars.CODEARTIFACT_DOMAIN_OWNER }}
+      role-to-assume: ${{ vars.CI_AWS_ROLE_ARN }}
+
+  dependency-pins:
+    name: Dependency pins
+    permissions:
+      contents: read
+    uses: WebbPulse/.github/.github/workflows/dependency-pins.yml@e754c2053e5b6411c0ab7faf47aa1f2dfb898dff # v3.54.0
+    with:
+      tooling-ref: e754c2053e5b6411c0ab7faf47aa1f2dfb898dff
+
   standards:
     name: Standards
     permissions:
@@ -309,6 +373,7 @@ jobs:
   all-checks-passed:
     name: all-checks-passed
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     needs:
       - changes
       - affected
@@ -318,17 +383,21 @@ jobs:
       - runner
       - runner-image
       - terraform-fmt
+      - e2e-local
+      - dependency-pins
       - standards
     if: always()
     steps:
-      - name: Fail unless every upstream job succeeded or was skipped
-        env:
-          RESULTS: ${{ toJSON(needs) }}
-        run: |
-          set -euo pipefail
-          echo "$RESULTS"
-          if echo "$RESULTS" | grep -Eq '"result": *"(failure|cancelled)"'; then
-            echo "::error::at least one upstream job failed or was cancelled"
-            exit 1
-          fi
-          echo "Every upstream job succeeded or was skipped."
+      - name: Fail unless every upstream job passed, and every job whose area changed ran
+        uses: WebbPulse/.github/actions/all-needs-passed@e754c2053e5b6411c0ab7faf47aa1f2dfb898dff # v3.54.0
+        with:
+          needs-json: ${{ toJSON(needs) }}
+          required-when-changed: |
+            affected: backend
+            backend: backend
+            frontend: frontend
+            api-contract: api-contract
+            runner: runner
+            runner-image: runner
+            terraform-fmt: terraform
+            e2e-local: backend, frontend
