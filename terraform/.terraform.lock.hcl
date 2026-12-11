@@ -124,3 +124,27 @@ provider "registry.terraform.io/stripe/stripe" {
     "zh:f345ed6ab2858b29ea4209cb882ce1087d6a49570a21eff8afb4ccf5a3ab8ed4",
   ]
 }
+
+provider "terraform.webbpulse.com/webbpulse/webbpulse" {
+  version     = "0.2.0-rc.13"
+  constraints = "0.2.0-rc.13"
+  hashes = [
+    "h1:NmoJPDcV7I8h1xORsPXDwC2vvS7H7TanipeuVD7NcSQ=",
+    "h1:dF3y/TdWcWrA50eHaToT1N0dmwHneJUhfYhTdTCeu84=",
+    "h1:lTBS/CWKAh7ryxMKRJb+exYtT7/9MoT5+C1oTV5OXvw=",
+    "zh:0b12e03681ae01ccfc1a4184aaacfa77eb6e1c87e9f38c7fba863e1e7b7ff5cd",
+    "zh:2349499d65caff8bef86b9c43032a2b6cf07e14a64cce9fe936e6119cf0da830",
+    "zh:288ef9b459646dd21f389cbe6267441152b35fa4b1b4d424c05f9b92f17aa94e",
+    "zh:321dbb105d9f06b0aee6cd7f0d0cc959cb072fd7be2c8c1f1d39e336ca7c16e8",
+    "zh:4e5a05a58c7f811ab548c8c3adc5509645f401d70f04932a874cbfd4cbc1903e",
+    "zh:5e0ad4a6d169aa22281b8fbc9b01c9d7a426375b1b68d1571d3a7c131b737550",
+    "zh:76fb9729dd406e0c53e6e2965a9c8afb2a75f668d06bcebdf6c7d840449887fa",
+    "zh:822ff29993afd2cb3df983f0a37c7eb48a831fa3275221d4d2eacf44e4e6ad69",
+    "zh:99b88e551983e8ca97576fb729684c718e494b7214dca5920f2cf036c4e5314a",
+    "zh:dba82d0e12256cccc23c50b57c9fe55c8c1cf1ed8132319beef8d34e83f60417",
+    "zh:dbdb21d0dfebf011e8582937e0108f8a9edca7646b0a7bd9477bc127d286eed4",
+    "zh:f809ab383cca0a5f83072981c64208cbd7fa67e986a86ee02dd2c82333221e32",
+    "zh:f8723b98b5cfaade1d702b8b4757c156dfa1215385500b7bb0020e33c166b486",
+    "zh:f941792282eb6ec5faf57462f36689a71ef5bba4e05df5a710ecd9821a6c0b8a",
+  ]
+}
