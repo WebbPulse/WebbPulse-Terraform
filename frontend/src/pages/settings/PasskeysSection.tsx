@@ -1,5 +1,6 @@
 /** The Passkeys section of the security page: list, add, rename and remove. */
 
+import { Spinner } from '@webbpulse/ui';
 import type { AuthClient, Passkey } from '@webbpulse/auth';
 import { usePasskeyPanel, type PasskeyPanel } from '@webbpulse/auth/panels';
 
@@ -8,7 +9,6 @@ import {
   EmptyState,
   INPUT_CLASS,
   RelativeTime,
-  Spinner,
 } from '../../components';
 
 /** Props for {@link PasskeysSection}. */
@@ -211,7 +211,7 @@ export function PasskeysSection({
       ) : null}
       {panel.items === null ? (
         panel.loading ? (
-          <Spinner label="Loading passkeys" className="size-4" />
+          <Spinner label="Loading passkeys" size="sm" />
         ) : null
       ) : panel.items.length === 0 ? (
         <EmptyState

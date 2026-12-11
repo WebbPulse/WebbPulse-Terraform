@@ -1,12 +1,12 @@
 /** The one "Confirm it is you" prompt every step-up gated action goes through. */
 
+import { Dialog } from '@webbpulse/ui';
 import { useEffect, useState, type ReactNode } from 'react';
 import { passkeysSupported } from '@webbpulse/auth';
 import { useStepUp, type StepUpFailure } from '@webbpulse/auth/react';
 
 import { api as defaultApi, type TerraformApi } from '../api';
 import { Button } from './Button';
-import { Dialog } from './Dialog';
 import { Field, INPUT_CLASS } from './Field';
 import { SegmentedControl, type Segment } from './SegmentedControl';
 
@@ -151,9 +151,12 @@ export function ConfirmIdentityDialog({
   return (
     <Dialog
       open
-      onClose={() => {
-        if (!busy) {
-          onCancel();
+      hideClose
+      onOpenChange={(next) => {
+        if (!next) {
+          if (!busy) {
+            onCancel();
+          }
         }
       }}
       title="Confirm it is you"
@@ -217,7 +220,7 @@ export function ConfirmIdentityDialog({
                 autoComplete={isCode ? 'one-time-code' : 'current-password'}
                 inputMode={isCode ? 'numeric' : undefined}
                 spellCheck={false}
-                data-autofocus={onPasskey === null ? true : undefined}
+                autoFocus={onPasskey === null}
                 required
                 value={value}
                 onChange={(event) => {

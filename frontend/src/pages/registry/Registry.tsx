@@ -1,5 +1,6 @@
 /** The private registry: its modules and providers, with the way to connect each. */
 
+import { Spinner, Tabs } from '@webbpulse/ui';
 import { useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { usePolledQuery } from '@webbpulse/api-client/react';
@@ -18,9 +19,7 @@ import {
   INPUT_CLASS,
   PageHeader,
   RelativeTime,
-  Spinner,
   Table,
-  Tabs,
   Td,
   Th,
   Tr,
@@ -64,34 +63,12 @@ export function Registry(): React.ReactElement {
     </Link>
   );
 
-  return (
+  const panel = (
     <div className="space-y-5">
-      <PageHeader
-        title="Registry"
-        description="Private modules published from GitHub tags and providers published from signed GitHub releases."
-        meta={
-          active.isFetching && !active.isLoading ? (
-            <Spinner label={`Refreshing ${tab}`} className="size-3.5" />
-          ) : null
-        }
-        actions={connect}
-      />
-      <Tabs
-        label="Registry"
-        value={tab}
-        onChange={(next) => {
-          setFilter('');
-          setSearch(next === 'modules' ? {} : { tab: next }, { replace: true });
-        }}
-        tabs={[
-          { id: 'modules', label: 'Modules' },
-          { id: 'providers', label: 'Providers' },
-        ]}
-      />
       <ErrorNotice error={active.error} />
       {active.isLoading ? (
         <div className="flex items-center gap-2 text-sm text-text-faint">
-          <Spinner label={`Loading ${tab}`} className="size-4" />
+          <Spinner label={`Loading ${tab}`} size="sm" />
           {`Loading ${tab}`}
         </div>
       ) : tab === 'modules' ? (
@@ -106,6 +83,33 @@ export function Registry(): React.ReactElement {
       ) : providers.data === null ? null : (
         <ProviderTable providers={providers.data.providers} connect={connect} />
       )}
+    </div>
+  );
+
+  return (
+    <div className="space-y-5">
+      <PageHeader
+        title="Registry"
+        description="Private modules published from GitHub tags and providers published from signed GitHub releases."
+        meta={
+          active.isFetching && !active.isLoading ? (
+            <Spinner label={`Refreshing ${tab}`} size="sm" />
+          ) : null
+        }
+        actions={connect}
+      />
+      <Tabs
+        label="Registry"
+        value={tab}
+        onValueChange={(next) => {
+          setFilter('');
+          setSearch(next === 'modules' ? {} : { tab: next }, { replace: true });
+        }}
+        tabs={[
+          { value: 'modules', label: 'Modules', content: panel },
+          { value: 'providers', label: 'Providers', content: panel },
+        ]}
+      />
     </div>
   );
 }

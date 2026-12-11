@@ -1,17 +1,12 @@
 /** The destruction and deletion page: a destroy plan, then deleting the workspace record. */
 
+import { Dialog } from '@webbpulse/ui';
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { invalidateQueries } from '@webbpulse/api-client/react';
 
 import { api, isWorkspaceManagesResources } from '../../../api';
-import {
-  Button,
-  Dialog,
-  ErrorNotice,
-  Field,
-  INPUT_CLASS,
-} from '../../../components';
+import { Button, ErrorNotice, Field, INPUT_CLASS } from '../../../components';
 import { useWorkspace } from '../../workspaceContext';
 import { WORKSPACES_KEY } from '../../Workspaces';
 import { DestroyPlanSection } from './DestroyPlanSection';
@@ -48,8 +43,11 @@ export function DeletionSettings(): React.ReactElement {
       </section>
       <Dialog
         open={confirming}
-        onClose={() => {
-          setConfirming(false);
+        hideClose
+        onOpenChange={(next) => {
+          if (!next) {
+            setConfirming(false);
+          }
         }}
         title="Delete from WebbPulse"
         description="This cannot be undone."

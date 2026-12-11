@@ -3,6 +3,7 @@
  * ships for, and the key its checksums were signed with.
  */
 
+import { Dialog, Spinner } from '@webbpulse/ui';
 import { useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import {
@@ -15,11 +16,9 @@ import { api, type Provider } from '../../api';
 import {
   Button,
   CodeBlock,
-  Dialog,
   ErrorNotice,
   PageHeader,
   RelativeTime,
-  Spinner,
   Table,
   Td,
   Th,
@@ -65,7 +64,7 @@ export function ProviderDetail(): React.ReactElement {
         <ErrorNotice error={query.error} />
         {query.isLoading ? (
           <div className="flex items-center gap-2 text-sm text-text-faint">
-            <Spinner label="Loading provider" className="size-4" />
+            <Spinner label="Loading provider" size="sm" />
             Loading provider
           </div>
         ) : null}
@@ -234,8 +233,11 @@ function ProviderActions({
       )}
       <Dialog
         open={confirming}
-        onClose={() => {
-          setConfirming(false);
+        hideClose
+        onOpenChange={(next) => {
+          if (!next) {
+            setConfirming(false);
+          }
         }}
         title="Delete provider"
         description="Every version and stored artifact is removed, and configurations requiring this provider stop installing. This cannot be undone."

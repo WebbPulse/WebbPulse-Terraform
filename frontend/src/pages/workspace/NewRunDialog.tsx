@@ -1,5 +1,6 @@
 /** The dialog that starts a run: its type, its configuration and a reason. */
 
+import { Dialog } from '@webbpulse/ui';
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { invalidateQueries } from '@webbpulse/api-client/react';
@@ -13,7 +14,6 @@ import {
 } from '../../api';
 import {
   Button,
-  Dialog,
   ErrorNotice,
   Field,
   INPUT_CLASS,
@@ -51,7 +51,12 @@ export function NewRunDialog({
   return (
     <Dialog
       open
-      onClose={onClose}
+      hideClose
+      onOpenChange={(next) => {
+        if (!next) {
+          onClose();
+        }
+      }}
       title="Start a new run"
       description="Choose how the run should proceed and which configuration it plans."
     >

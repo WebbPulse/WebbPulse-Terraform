@@ -1,11 +1,11 @@
 /** The error boundary around the routes, reset by navigating away. */
 
+import { Spinner } from '@webbpulse/ui';
 import type { ReactNode } from 'react';
 import { useLocation } from 'react-router-dom';
 import { ErrorBoundary, type ErrorFallbackProps } from '@webbpulse/app-shell';
 
 import { Button } from './Button';
-import { Spinner } from './Spinner';
 
 /** Props for {@link RouteErrorBoundary}. */
 export interface RouteErrorBoundaryProps {

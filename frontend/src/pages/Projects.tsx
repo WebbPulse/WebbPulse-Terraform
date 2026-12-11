@@ -3,6 +3,7 @@
  * it side by side and each one's latest run, and the form that adds a project.
  */
 
+import { Spinner } from '@webbpulse/ui';
 import { useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import {
@@ -25,7 +26,6 @@ import {
   Field,
   INPUT_CLASS,
   PageHeader,
-  Spinner,
   Table,
   Td,
   Th,
@@ -73,7 +73,7 @@ export function Projects(): React.ReactElement {
         description="Projects group the workspaces that ship together, such as one service's staging and production."
         meta={
           projects.isFetching && !projects.isLoading ? (
-            <Spinner label="Refreshing projects" className="size-3.5" />
+            <Spinner label="Refreshing projects" size="sm" />
           ) : null
         }
         actions={
@@ -100,7 +100,7 @@ export function Projects(): React.ReactElement {
       <ErrorNotice error={workspaces.error} />
       {projects.isLoading ? (
         <div className="flex items-center gap-2 text-sm text-text-faint">
-          <Spinner label="Loading projects" className="size-4" />
+          <Spinner label="Loading projects" size="sm" />
           Loading projects
         </div>
       ) : (

@@ -3,6 +3,7 @@
  * them, and for a project other than the default, its name and its removal.
  */
 
+import { Spinner } from '@webbpulse/ui';
 import { useEffect, useState } from 'react';
 import {
   Link,
@@ -31,7 +32,6 @@ import {
   INPUT_CLASS,
   PageHeader,
   RunList,
-  Spinner,
 } from '../components';
 import { NameSearch, SortSelect, WorkspaceRows } from './workspaceListing';
 import {
@@ -108,7 +108,7 @@ export function ProjectDetail(): React.ReactElement {
         <ErrorNotice error={workspaces.error} />
         {workspaces.isLoading ? (
           <div className="flex items-center gap-2 text-sm text-text-faint">
-            <Spinner label="Loading workspaces" className="size-4" />
+            <Spinner label="Loading workspaces" size="sm" />
             Loading workspaces
           </div>
         ) : items.length === 0 ? (
@@ -155,7 +155,7 @@ export function ProjectDetail(): React.ReactElement {
         <ErrorNotice error={runs.error} />
         {runs.isLoading ? (
           <div className="flex items-center gap-2 text-sm text-text-faint">
-            <Spinner label="Loading runs" className="size-4" />
+            <Spinner label="Loading runs" size="sm" />
             Loading runs
           </div>
         ) : (

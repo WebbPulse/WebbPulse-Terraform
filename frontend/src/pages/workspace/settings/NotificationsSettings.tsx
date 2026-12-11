@@ -1,5 +1,6 @@
 /** The notifications page: where a workspace sends word of its runs, and a test send for each. */
 
+import { Dialog, Spinner } from '@webbpulse/ui';
 import { Fragment, useState } from 'react';
 import {
   useMutationWithRefetch,
@@ -16,14 +17,12 @@ import {
 } from '../../../api';
 import {
   Button,
-  Dialog,
   EmptyState,
   ErrorNotice,
   Field,
   INPUT_CLASS,
   RelativeTime,
   SegmentedControl,
-  Spinner,
   Table,
   Td,
   Th,
@@ -122,7 +121,7 @@ export function NotificationsSettings(): React.ReactElement {
         )}
         {query.isLoading ? (
           <div className="flex items-center gap-2 text-sm text-text-faint">
-            <Spinner label="Loading notifications" className="size-4" />
+            <Spinner label="Loading notifications" size="sm" />
             Loading notifications
           </div>
         ) : items.length === 0 ? (
@@ -296,8 +295,11 @@ function NotificationTable({
       </Table>
       <Dialog
         open={deleting !== null}
-        onClose={() => {
-          setDeleting(null);
+        hideClose
+        onOpenChange={(next) => {
+          if (!next) {
+            setDeleting(null);
+          }
         }}
         title="Delete notification"
         description="This cannot be undone."

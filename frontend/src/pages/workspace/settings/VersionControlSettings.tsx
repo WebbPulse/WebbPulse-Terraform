@@ -1,10 +1,11 @@
 /** The version control settings page: the repository a workspace runs from and when. */
 
+import { Dialog } from '@webbpulse/ui';
 import { useEffect, useState } from 'react';
 import { useMutationWithRefetch } from '@webbpulse/api-client/react';
 
 import { api, type Workspace, type WorkspaceUpdate } from '../../../api';
-import { Button, Dialog, ErrorNotice } from '../../../components';
+import { Button, ErrorNotice } from '../../../components';
 import { useWorkspace } from '../../workspaceContext';
 import { RepositoryPicker } from '../vcs/RepositoryPicker';
 import type { InstalledRepository } from '../vcs/useInstalledRepositories';
@@ -223,8 +224,11 @@ function VersionControlForm({
       </form>
       <Dialog
         open={confirming}
-        onClose={() => {
-          setConfirming(false);
+        hideClose
+        onOpenChange={(next) => {
+          if (!next) {
+            setConfirming(false);
+          }
         }}
         title="Disconnect the repository"
         description="Pushes and pull requests stop starting runs. The workspace, its state and its runs stay as they are."

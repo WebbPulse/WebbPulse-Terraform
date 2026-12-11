@@ -1,5 +1,6 @@
 /** The workspaces list, sortable, searchable and grouped by project, with the way to create one. */
 
+import { Spinner } from '@webbpulse/ui';
 import { Link, useSearchParams } from 'react-router-dom';
 import { usePolledQuery } from '@webbpulse/api-client/react';
 import { useQueryAuth } from '@webbpulse/auth/react';
@@ -19,7 +20,6 @@ import {
   buttonClass,
   PageHeader,
   SegmentedControl,
-  Spinner,
 } from '../components';
 import { NameSearch, SortSelect, WorkspaceRows } from './workspaceListing';
 import {
@@ -72,7 +72,7 @@ export function Workspaces(): React.ReactElement {
         description="Each workspace holds one root module, its variables and its runs."
         meta={
           query.isFetching && !query.isLoading ? (
-            <Spinner label="Refreshing workspaces" className="size-3.5" />
+            <Spinner label="Refreshing workspaces" size="sm" />
           ) : null
         }
         actions={
@@ -90,7 +90,7 @@ export function Workspaces(): React.ReactElement {
       {grouping === 'project' ? <ErrorNotice error={projects.error} /> : null}
       {query.isLoading ? (
         <div className="flex items-center gap-2 text-sm text-text-faint">
-          <Spinner label="Loading workspaces" className="size-4" />
+          <Spinner label="Loading workspaces" size="sm" />
           Loading workspaces
         </div>
       ) : (
@@ -178,7 +178,7 @@ function WorkspaceListing({
       ) : grouping === 'project' ? (
         projects === null ? (
           <div className="flex items-center gap-2 text-sm text-text-faint">
-            <Spinner label="Loading projects" className="size-4" />
+            <Spinner label="Loading projects" size="sm" />
             Loading projects
           </div>
         ) : (

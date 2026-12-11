@@ -1,4 +1,5 @@
 @import 'tailwindcss';
+@import '@webbpulse/ui/styles.css' layer(components);
 
 @theme {
   --color-surface-0: #ffffff;
@@ -140,6 +141,45 @@
     --color-code-text: #d3d9e3;
     --color-code-muted: #7b8394;
   }
+}
+
+:root {
+  --wp-color-background: var(--color-panel);
+  --wp-color-foreground: var(--color-text);
+  --wp-color-muted: var(--color-raised);
+  --wp-color-muted-foreground: var(--color-text-muted);
+  --wp-color-border: var(--color-line);
+  --wp-color-input: var(--color-line-strong);
+  --wp-color-ring: var(--color-accent);
+  --wp-color-primary: var(--color-accent);
+  --wp-color-primary-foreground: var(--color-accent-contrast);
+  --wp-color-primary-hover: var(--color-accent-hover);
+  --wp-color-primary-soft: var(--color-accent-soft);
+  --wp-color-secondary: var(--color-raised);
+  --wp-color-secondary-foreground: var(--color-text-strong);
+  --wp-color-secondary-hover: var(--color-line);
+  --wp-color-accent: var(--color-raised);
+  --wp-color-accent-foreground: var(--color-text-strong);
+  --wp-color-destructive: var(--color-danger);
+  --wp-color-destructive-foreground: var(--color-panel);
+  --wp-color-destructive-hover: var(--color-destroy);
+  --wp-color-destructive-soft: var(--color-danger-soft);
+  --wp-color-success: var(--color-success);
+  --wp-color-success-soft: var(--color-success-soft);
+  --wp-color-warning: var(--color-warning);
+  --wp-color-warning-soft: var(--color-warning-soft);
+  --wp-color-info: var(--color-running);
+  --wp-color-info-soft: var(--color-running-soft);
+  --wp-color-overlay: color-mix(
+    in srgb,
+    var(--color-surface-900) 40%,
+    transparent
+  );
+  --wp-color-surface: var(--color-panel);
+  --wp-font-sans: var(--font-sans);
+  --wp-control-height-sm: 1.75rem;
+  --wp-control-height-md: 2rem;
+  --wp-dialog-width-md: 28rem;
 }
 
 @layer base {

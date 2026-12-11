@@ -6,6 +6,7 @@
  * and the side column carries the usage snippet and where the version came from.
  */
 
+import { Dialog, Spinner, Tabs } from '@webbpulse/ui';
 import { useState } from 'react';
 import {
   Link,
@@ -29,14 +30,11 @@ import {
 import {
   Button,
   CodeBlock,
-  Dialog,
   ErrorNotice,
   INPUT_CLASS,
   PageHeader,
   RelativeTime,
-  Spinner,
   Table,
-  Tabs,
   Td,
   Th,
   Tr,
@@ -114,7 +112,7 @@ export function ModuleDetail(): React.ReactElement {
         <ErrorNotice error={query.error} />
         {query.isLoading ? (
           <div className="flex items-center gap-2 text-sm text-text-faint">
-            <Spinner label="Loading module" className="size-4" />
+            <Spinner label="Loading module" size="sm" />
             Loading module
           </div>
         ) : null}
@@ -186,32 +184,52 @@ function ModulePage({
     .filter((input) => input.required)
     .map((input) => input.name);
 
+  const panel =
+    tab === 'versions' ? (
+      <VersionsTable module={module} selected={selected} onSelect={onSelect} />
+    ) : (
+      <DocsPanel
+        tab={tab}
+        module={module}
+        selected={selected}
+        docs={docs}
+        loading={published && detail.isLoading}
+        error={detail.error}
+        host={host}
+      />
+    );
   const tabs = [
-    { id: 'readme' as const, label: 'Readme' },
-    { id: 'inputs' as const, label: 'Inputs', count: docs?.inputs.length },
-    { id: 'outputs' as const, label: 'Outputs', count: docs?.outputs.length },
+    { value: 'readme' as const, label: 'Readme' },
+    { value: 'inputs' as const, label: 'Inputs', count: docs?.inputs.length },
     {
-      id: 'resources' as const,
+      value: 'outputs' as const,
+      label: 'Outputs',
+      count: docs?.outputs.length,
+    },
+    {
+      value: 'resources' as const,
       label: 'Resources',
       count: docs?.resources.length,
     },
     {
-      id: 'providers' as const,
+      value: 'providers' as const,
       label: 'Providers',
       count: docs?.providers.length,
     },
     {
-      id: 'submodules' as const,
+      value: 'submodules' as const,
       label: 'Submodules',
       count: docs?.submodules.length,
     },
     {
-      id: 'versions' as const,
+      value: 'versions' as const,
       label: 'Versions',
       count: module.versions.length,
     },
   ].map(({ count, ...rest }) =>
-    count === undefined ? rest : { ...rest, count }
+    count === undefined
+      ? { ...rest, content: panel }
+      : { ...rest, count, content: panel }
   );
 
   return (
@@ -266,26 +284,7 @@ function ModulePage({
       <ErrorNotice error={error} />
       <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_20rem]">
         <div className="min-w-0 space-y-4">
-          <Tabs tabs={tabs} value={tab} onChange={setTab} label="Module" />
-          <div role="tabpanel">
-            {tab === 'versions' ? (
-              <VersionsTable
-                module={module}
-                selected={selected}
-                onSelect={onSelect}
-              />
-            ) : (
-              <DocsPanel
-                tab={tab}
-                module={module}
-                selected={selected}
-                docs={docs}
-                loading={published && detail.isLoading}
-                error={detail.error}
-                host={host}
-              />
-            )}
-          </div>
+          <Tabs tabs={tabs} value={tab} onValueChange={setTab} label="Module" />
         </div>
         <aside className="space-y-4">
           <section className="space-y-2 rounded-lg border border-line bg-panel p-4">
@@ -366,8 +365,11 @@ function ModuleActions({ module }: { module: Module }): React.ReactElement {
       )}
       <Dialog
         open={confirming}
-        onClose={() => {
-          setConfirming(false);
+        hideClose
+        onOpenChange={(next) => {
+          if (!next) {
+            setConfirming(false);
+          }
         }}
         title="Delete module"
         description="Every version and stored tarball is removed, and configurations pinned to this module stop resolving. This cannot be undone."
@@ -510,7 +512,7 @@ function DocsPanel({
     return (
       <Notice>
         <span className="inline-flex items-center gap-2">
-          <Spinner label="Publishing" className="size-3.5" />
+          <Spinner label="Publishing" size="sm" />
           Version {selected.version} is being published.
         </span>
       </Notice>
@@ -531,7 +533,7 @@ function DocsPanel({
   if (loading) {
     return (
       <div className="flex items-center gap-2 text-sm text-text-faint">
-        <Spinner label="Loading documentation" className="size-4" />
+        <Spinner label="Loading documentation" size="sm" />
         Loading documentation
       </div>
     );
