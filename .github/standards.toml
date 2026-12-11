@@ -1,12 +1,5 @@
 [presets]
-python = "0.142.0"
-
-[[allow]]
-rule = "floor"
-path = "backend/pyproject.toml"
-contains = "per-file-ignores e2e/**"
-ticket = "PLAT-509"
-expires = 2027-03-08
+python = "0.145.2"
 
 [[allow]]
 rule = "floor"
