@@ -188,6 +188,18 @@ def test_a_plan_waiting_on_its_token_still_reads_running(auth_client, planned_wi
     assert included["workspaces"]["id"] == planned_with_changes["workspace_id"]
 
 
+def test_a_plan_changing_only_outputs_reads_as_having_changes(auth_client, created_run):
+    """The plan's `has-changes` counts output changes, as HCP's does, though no resource changes."""
+    run_id = created_run["run_id"]
+    runs_service.record_phase_result(
+        run_id,
+        {"phase": "plan", "exit_code": 0, "changes": {"add": 0, "change": 0, "destroy": 0}, "has_changes": True},
+    )
+    plan = auth_client.get(f"{API}/plans/{tfe_runs.plan_id(run_id)}").json()["data"]
+    assert plan["attributes"]["has-changes"] is True
+    assert plan["attributes"]["resource-additions"] == 0
+
+
 def test_a_confirmable_run_reads_planned(auth_client, awaiting_confirmation):
     """With its token held the run is `planned`, confirmable, and its plan finished."""
     run_id = awaiting_confirmation["run_id"]

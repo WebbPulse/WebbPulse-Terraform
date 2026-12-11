@@ -2952,8 +2952,8 @@ export interface components {
          * PhaseResult
          * @description What the runner reports when a phase ends.
          *
-         *     Extra top level fields the runner sends, such as `run_id` and `has_changes`,
-         *     are ignored: the id comes from the path and the change flag from `changes`.
+         *     Extra top level fields the runner sends, such as `run_id`, are ignored: the id
+         *     comes from the path.
          */
         PhaseResult: {
             /**
@@ -2973,6 +2973,8 @@ export interface components {
             error_name?: string | null;
             /** Exit Code */
             exit_code: number;
+            /** Has Changes */
+            has_changes?: boolean | null;
             /**
              * Phase
              * @enum {string}

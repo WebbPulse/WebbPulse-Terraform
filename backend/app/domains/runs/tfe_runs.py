@@ -185,8 +185,8 @@ def _counts(changes: object) -> dict[str, int]:
 
 
 def has_changes(run: Mapping[str, Any]) -> bool:
-    """Whether the run's plan found anything to do."""
-    return any(_counts(run.get("changes")).values())
+    """Whether the run's plan found anything to do, a change to an output included."""
+    return bool(run.get("has_changes")) or any(_counts(run.get("changes")).values())
 
 
 def _phase_attributes(changes: object, status: str, log_url: str) -> dict[str, Any]:

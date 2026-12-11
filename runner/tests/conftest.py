@@ -64,6 +64,22 @@ PLAN_JSON_WITH_CHANGES = {
 
 PLAN_JSON_NO_CHANGES: dict[str, Any] = {"format_version": "1.2", "resource_changes": []}
 
+PLAN_JSON_OUTPUTS_ONLY: dict[str, Any] = {
+    "format_version": "1.2",
+    "output_changes": {
+        "api_id": {"actions": ["create"], "before": None, "after": "abc123"},
+        "region": {"actions": ["no-op"], "before": "us-west-2", "after": "us-west-2"},
+    },
+}
+"""A plan that changes no resource and adds an output, as terraform renders it:
+with no `resource_changes` key at all."""
+
+PLAN_JSON_UNCHANGED_OUTPUTS: dict[str, Any] = {
+    "format_version": "1.2",
+    "resource_changes": [],
+    "output_changes": {"region": {"actions": ["no-op"], "before": "us-west-2", "after": "us-west-2"}},
+}
+
 
 @pytest.fixture
 def aws() -> Iterator[None]:

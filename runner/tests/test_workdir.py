@@ -15,6 +15,7 @@ from app.engine import DATA_DIRECTORY, PLAN_FILE, build_environment
 from app.main import run
 from tests.conftest import (
     PLAN_JSON_NO_CHANGES,
+    PLAN_JSON_OUTPUTS_ONLY,
     SECRET_HCL_TFVAR,
     SECRET_TFVAR,
     ApiRecorder,
@@ -85,6 +86,26 @@ def test_a_plan_without_changes_archives_nothing(
     assert run(make_env("plan"), clients, tmp_path / "run") == 0
 
     assert "workdir" not in {request["artifact"] for request in recorder.upload_requests}
+
+
+@pytest.mark.usefixtures("aws")
+def test_a_plan_changing_only_outputs_archives_and_reports_changes(
+    run_role_arn: str,
+    config_tarball: bytes,
+    fake_engine: Callable[..., Path],
+    tmp_path: Path,
+) -> None:
+    """An outputs only plan is applied, so it uploads its working directory and reports changes."""
+    fake_engine(plan_exit=0, plan_json=PLAN_JSON_OUTPUTS_ONLY)
+    recorder = ApiRecorder()
+    clients = make_clients(make_transport(bundle_payload(run_role_arn), config_tarball, recorder))
+
+    assert run(make_env("plan"), clients, tmp_path / "run") == 0
+
+    assert "workdir" in {request["artifact"] for request in recorder.upload_requests}
+    [result] = recorder.phase_results
+    assert result["has_changes"] is True
+    assert result["changes"] == {"add": 0, "change": 0, "destroy": 0}
 
 
 @pytest.mark.usefixtures("aws")

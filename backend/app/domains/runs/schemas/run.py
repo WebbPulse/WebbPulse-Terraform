@@ -513,13 +513,17 @@ class RunBundle(BaseModel):
 class PhaseResult(BaseModel):
     """What the runner reports when a phase ends.
 
-    Extra top level fields the runner sends, such as `run_id` and `has_changes`,
-    are ignored: the id comes from the path and the change flag from `changes`.
+    Extra top level fields the runner sends, such as `run_id`, are ignored: the id
+    comes from the path.
     """
 
     phase: Phase
     exit_code: int
     changes: RunChanges = RunChanges()
+    has_changes: bool | None = None
+    """Whether the plan changes anything, outputs included. A plan changing only
+    root module outputs counts no resources and still has changes. Absent from an
+    older runner, in which case the resource counts decide."""
     error: str | None = Field(default="", max_length=32768)
     """The failure text, empty when the phase succeeded. Absent, null and empty
     all mean the same thing and all normalise to the empty string, so the

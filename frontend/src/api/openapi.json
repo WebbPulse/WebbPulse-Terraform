@@ -2702,7 +2702,7 @@
         "type": "object"
       },
       "PhaseResult": {
-        "description": "What the runner reports when a phase ends.\n\nExtra top level fields the runner sends, such as `run_id` and `has_changes`,\nare ignored: the id comes from the path and the change flag from `changes`.",
+        "description": "What the runner reports when a phase ends.\n\nExtra top level fields the runner sends, such as `run_id`, are ignored: the id\ncomes from the path.",
         "properties": {
           "changes": {
             "$ref": "#/components/schemas/RunChanges",
@@ -2740,6 +2740,17 @@
           "exit_code": {
             "title": "Exit Code",
             "type": "integer"
+          },
+          "has_changes": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Has Changes"
           },
           "phase": {
             "enum": [

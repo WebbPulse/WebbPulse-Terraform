@@ -61,11 +61,31 @@ def phase_token(run: Mapping[str, Any], phase: str, *, settings: Settings) -> st
         raise PhaseTaskUnresolvedError(str(error)) from error
 
 
-def succeed(task_token: str, exit_code: int, changes: Mapping[str, Any], *, settings: Settings) -> None:
-    """Hand the state machine the phase's exit code and change counts."""
+def succeed(
+    task_token: str,
+    exit_code: int,
+    changes: Mapping[str, Any],
+    *,
+    has_changes: bool,
+    settings: Settings,
+) -> None:
+    """Hand the state machine the phase's exit code, change counts and whether it changes anything.
+
+    `has_changes` is what decides a plan's apply, because a plan changing only
+    outputs counts no resources. The counts stay for an execution started from an
+    older definition, which decides on them alone.
+
+    Args:
+        task_token: The phase task's token.
+        exit_code: The phase's exit code.
+        changes: The phase's add, change and destroy counts.
+        has_changes: Whether the plan changes a resource or an output.
+        settings: The deployment settings.
+    """
     payload = {
         "exit_code": exit_code,
         "changes": {field: int(changes.get(field, 0) or 0) for field in ("add", "change", "destroy")},
+        "has_changes": has_changes,
     }
     _stepfunctions(settings).send_task_success(taskToken=task_token, output=json.dumps(payload))
 
@@ -136,7 +156,13 @@ def report(run_id: str, result: dict[str, Any], *, settings: Settings | None = N
     if exit_code != 0 and not (phase == "plan" and exit_code == service.PLAN_CHANGES_EXIT):
         fail(run_id, token, REPORTED_FAILURE_ERROR, str(result.get("error") or ""), settings=resolved)
     else:
-        succeed(token, exit_code, dict(result.get("changes") or {}), settings=resolved)
+        succeed(
+            token,
+            exit_code,
+            dict(result.get("changes") or {}),
+            has_changes=bool(updated.get("has_changes")),
+            settings=resolved,
+        )
     return updated
 
 

@@ -734,15 +734,38 @@ def test_the_runner_reports_a_plan_result(runner_client, created_run, stepfuncti
     assert stepfunctions.failures == []
     (success,) = stepfunctions.successes
     assert success["taskToken"] == TASK_TOKEN
-    assert json.loads(success["output"]) == {"exit_code": 0, "changes": {"add": 1, "change": 0, "destroy": 0}}
+    assert json.loads(success["output"]) == {
+        "exit_code": 0,
+        "changes": {"add": 1, "change": 0, "destroy": 0},
+        "has_changes": True,
+    }
+
+
+def test_the_runner_reports_a_plan_changing_only_outputs(runner_client, created_run, stepfunctions):
+    """An outputs only plan parks for its apply and tells the state machine it has changes."""
+    response = runner_client.post(
+        f"{BASE}/{created_run['run_id']}/phase-result",
+        json={
+            "run_id": created_run["run_id"],
+            "phase": "plan",
+            "exit_code": 0,
+            "changes": {"add": 0, "change": 0, "destroy": 0},
+            "has_changes": True,
+            "error": None,
+        },
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["status"] == "awaiting_confirmation"
+    (success,) = stepfunctions.successes
+    assert json.loads(success["output"])["has_changes"] is True
 
 
 @pytest.mark.usefixtures("stepfunctions")
 def test_the_runner_reports_the_payload_it_actually_sends(runner_client, created_run):
     """The runner's literal payload is accepted, null error and extra fields and all.
 
-    The runner posts its own `PhaseResult`, which carries `run_id` and
-    `has_changes` that the route ignores and, on a clean phase, `error` as null.
+    The runner posts its own `PhaseResult`, which carries `run_id` that the route
+    ignores and, on a clean phase, `error` as null.
     A schema that rejected null ended every successful plan as a 422 and so as
     an errored run.
     """
