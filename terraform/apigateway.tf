@@ -315,12 +315,19 @@ module "api" {
 
   name = "${local.prefix}-api"
 
-  integrations = {
-    for name in keys(local.lambda_domains) : name => {
-      lambda_function_name = module.lambda_domain[name].function_name
-      lambda_invoke_arn    = module.lambda_domain[name].invoke_arn
-    }
-  }
+  integrations = merge(
+    {
+      for name in keys(local.lambda_domains) : name => {
+        lambda_function_name = module.lambda_domain[name].function_name
+        lambda_invoke_arn    = module.lambda_domain[name].invoke_arn
+      }
+    },
+    local.lambda_api_enabled ? {
+      api = merge(module.lambda_api[0].http_api_integration, {
+        lambda_permission_statement_id = "AllowAPIGatewayInvokeApi"
+      })
+    } : {},
+  )
 
   default_integration = null
 
