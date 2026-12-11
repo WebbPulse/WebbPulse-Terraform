@@ -1,5 +1,6 @@
 /** The sign-in page: a password or passkey leg, then a second factor when the account has one. */
 
+import { Button, Field } from '@webbpulse/ui';
 import { useState } from 'react';
 import {
   PASSKEY_FACTOR,
@@ -21,9 +22,7 @@ import {
 import { API_BASE_URL, identityOriginFrom } from '../api';
 import { leaveForDeviceApproval } from '../components/deviceNavigation';
 import {
-  Button,
   ErrorNotice,
-  Field,
   INPUT_CLASS,
   Mark,
   useDeviceHandOff,
@@ -174,7 +173,7 @@ export function SignIn({
               <Button
                 type="submit"
                 variant="primary"
-                busy={flow.busy}
+                loading={flow.busy}
                 busyLabel="Signing in"
                 className="w-full"
               >
@@ -191,8 +190,9 @@ export function SignIn({
                     <span className="h-px flex-1 bg-line" />
                   </div>
                   <Button
+                    variant="outline"
                     className="w-full"
-                    busy={passkey.busy}
+                    loading={passkey.busy}
                     busyLabel="Waiting for your passkey"
                     disabled={flow.busy}
                     onClick={() => {
@@ -234,7 +234,7 @@ export function SignIn({
                   <Button
                     type="submit"
                     variant="primary"
-                    busy={flow.busy}
+                    loading={flow.busy}
                     busyLabel="Verifying"
                     className="w-full"
                   >
@@ -244,9 +244,9 @@ export function SignIn({
               ) : null}
               {offersPasskey ? (
                 <Button
-                  variant={offersCode ? 'secondary' : 'primary'}
+                  variant={offersCode ? 'outline' : 'primary'}
                   className="w-full"
-                  busy={flow.busy && !offersCode}
+                  loading={flow.busy && !offersCode}
                   busyLabel="Waiting for your passkey"
                   disabled={flow.busy}
                   onClick={() => {

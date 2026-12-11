@@ -1,6 +1,6 @@
 /** The frame every workspace page shares: its header, its queries and its routes. */
 
-import { Spinner } from '@webbpulse/ui';
+import { Button, Spinner } from '@webbpulse/ui';
 import { useEffect, useRef, useState } from 'react';
 import { Outlet, useParams } from 'react-router-dom';
 import { invalidateQueries, usePolledQuery } from '@webbpulse/api-client/react';
@@ -16,7 +16,6 @@ import {
   type Workspace,
 } from '../api';
 import {
-  Button,
   CopyButton,
   ErrorNotice,
   PageHeader,

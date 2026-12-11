@@ -1,10 +1,9 @@
 /** The log viewer, tailing one phase of a run's CloudWatch stream. */
 
-import { Spinner } from '@webbpulse/ui';
+import { Button, Spinner } from '@webbpulse/ui';
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { api, type RunLogLine, type RunPhase } from '../api';
-import { Button } from './Button';
 import { CopyButton } from './CopyButton';
 import { ErrorNotice } from './ErrorNotice';
 

@@ -1,5 +1,6 @@
 /** Moves a workspace to another project, which changes nothing about its runs or state. */
 
+import { Button } from '@webbpulse/ui';
 import { useEffect, useState } from 'react';
 import {
   invalidateQueries,
@@ -7,7 +8,7 @@ import {
 } from '@webbpulse/api-client/react';
 
 import { api, DEFAULT_PROJECT_ID, type Workspace } from '../../../api';
-import { Button, ErrorNotice } from '../../../components';
+import { ErrorNotice } from '../../../components';
 import { ProjectPicker } from '../../ProjectPicker';
 import { PROJECTS_KEY } from '../../Workspaces';
 
@@ -62,7 +63,7 @@ export function ProjectSettings({
         <Button
           type="submit"
           variant="primary"
-          busy={isMutating}
+          loading={isMutating}
           busyLabel="Moving the workspace"
           disabled={projectId === current}
         >

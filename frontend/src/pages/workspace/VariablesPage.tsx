@@ -1,6 +1,6 @@
 /** The variables page: the table, and an inline form that adds or edits one. */
 
-import { Spinner } from '@webbpulse/ui';
+import { Button, Field, Spinner, Table } from '@webbpulse/ui';
 import { useState } from 'react';
 import {
   useMutationWithRefetch,
@@ -10,15 +10,10 @@ import { useQueryAuth } from '@webbpulse/auth/react';
 
 import { api, type Variable, type VariableCategory } from '../../api';
 import {
-  Button,
   EmptyState,
   ErrorNotice,
-  Field,
   INPUT_CLASS,
-  Table,
-  Td,
-  Th,
-  Tr,
+  cellClass,
 } from '../../components';
 import { useWorkspace } from '../workspaceContext';
 import { contract } from '../../api/contract';
@@ -64,6 +59,7 @@ export function VariablesPage(): React.ReactElement {
           </h3>
           {form === null ? (
             <Button
+              variant="outline"
               size="sm"
               onClick={() => {
                 setForm({ editing: null });
@@ -141,19 +137,16 @@ function VariableTable({
   return (
     <div className="space-y-2">
       <ErrorNotice error={error} />
-      <Table label="Variables">
-        <thead>
-          <tr>
-            <Th>Key</Th>
-            <Th>Value</Th>
-            <Th>Category</Th>
-            <Th className="text-right">Actions</Th>
-          </tr>
-        </thead>
-        <tbody>
-          {variables.map((variable) => (
-            <Tr key={variable.key}>
-              <Td>
+      <Table
+        label="Variables"
+        rows={variables}
+        rowKey={(variable) => variable.key}
+        columns={[
+          {
+            key: 'key',
+            header: 'Key',
+            cell: (variable) => (
+              <>
                 <span className="inline-flex items-center gap-2 font-mono text-xs text-text-strong">
                   {variable.key}
                   {variable.sensitive ? (
@@ -167,20 +160,37 @@ function VariableTable({
                     {variable.description}
                   </p>
                 )}
-              </Td>
-              <Td className="max-w-md">
-                {variable.sensitive ? (
-                  <span className="text-xs text-text-faint">
-                    Sensitive, write only
-                  </span>
-                ) : (
-                  <span className="block truncate font-mono text-xs text-text">
-                    {variable.value ?? ''}
-                  </span>
-                )}
-              </Td>
-              <Td className="text-xs text-text-muted">{variable.category}</Td>
-              <Td className="text-right whitespace-nowrap">
+              </>
+            ),
+          },
+          {
+            key: 'value',
+            header: 'Value',
+            cellClassName: cellClass('max-w-md'),
+            cell: (variable) =>
+              variable.sensitive ? (
+                <span className="text-xs text-text-faint">
+                  Sensitive, write only
+                </span>
+              ) : (
+                <span className="block truncate font-mono text-xs text-text">
+                  {variable.value ?? ''}
+                </span>
+              ),
+          },
+          {
+            key: 'category',
+            header: 'Category',
+            cellClassName: cellClass('text-xs text-text-muted'),
+            cell: (variable) => variable.category,
+          },
+          {
+            key: 'actions',
+            header: 'Actions',
+            align: 'end',
+            cellClassName: cellClass('whitespace-nowrap'),
+            cell: (variable) => (
+              <>
                 <Button
                   size="sm"
                   variant="ghost"
@@ -200,11 +210,11 @@ function VariableTable({
                 >
                   Delete
                 </Button>
-              </Td>
-            </Tr>
-          ))}
-        </tbody>
-      </Table>
+              </>
+            ),
+          },
+        ]}
+      />
     </div>
   );
 }
@@ -354,7 +364,7 @@ function VariableForm({
         <Button
           type="submit"
           variant="primary"
-          busy={isMutating}
+          loading={isMutating}
           busyLabel="Saving the variable"
         >
           {editing === null ? 'Add variable' : 'Save variable'}

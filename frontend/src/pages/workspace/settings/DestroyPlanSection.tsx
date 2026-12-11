@@ -1,18 +1,12 @@
 /** The destroy plan section of the destruction and deletion page. */
 
-import { Dialog } from '@webbpulse/ui';
+import { Button, Dialog, Field } from '@webbpulse/ui';
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { invalidateQueries } from '@webbpulse/api-client/react';
 
 import { RUN_ROLE_MISSING_MESSAGE, api, isRunRoleMissing } from '../../../api';
-import {
-  Button,
-  ErrorNotice,
-  Field,
-  INPUT_CLASS,
-  runPath,
-} from '../../../components';
+import { ErrorNotice, INPUT_CLASS, runPath } from '../../../components';
 import { useWorkspace } from '../../workspaceContext';
 import { latestUploaded } from './latestUploaded';
 
@@ -37,7 +31,7 @@ export function DestroyPlanSection(): React.ReactElement {
         </p>
       ) : null}
       <Button
-        variant="danger"
+        variant="destructive-outline"
         disabled={latest === null}
         onClick={() => {
           setConfirming(true);
@@ -159,8 +153,8 @@ function DestroyForm({
         </Button>
         <Button
           type="submit"
-          variant="danger"
-          busy={busy}
+          variant="destructive-outline"
+          loading={busy}
           busyLabel="Queueing the destroy plan"
           disabled={typed !== name}
         >

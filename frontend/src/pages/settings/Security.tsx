@@ -1,18 +1,13 @@
 /** Account security: manage passkeys, turn an authenticator app on or off and replace its recovery codes. */
 
+import { Button, Field } from '@webbpulse/ui';
 import { useMemo, useState } from 'react';
 import type { AuthClient } from '@webbpulse/auth';
 import { useTotpPanel } from '@webbpulse/auth/panels';
 import { useAuthClient } from '@webbpulse/auth/react';
 import { qrCodeSvgPath } from '@webbpulse/qrcode';
 
-import {
-  Button,
-  CopyButton,
-  Field,
-  INPUT_CLASS,
-  PageHeader,
-} from '../../components';
+import { CopyButton, INPUT_CLASS, PageHeader } from '../../components';
 import { PasskeysSection } from './PasskeysSection';
 
 /** The page's crumbs, the page itself left to the title. */
@@ -168,7 +163,7 @@ function RecoveryCodes({
       <CopyButton
         value={codes.join('\n')}
         label="Copy codes"
-        variant="secondary"
+        variant="outline"
       />
       <label className="flex items-center gap-2 text-sm text-text-muted">
         <input
@@ -237,7 +232,12 @@ function CodePrompt({
         )}
       </Field>
       <div className="flex gap-2">
-        <Button type="submit" variant="primary" busy={busy}>
+        <Button
+          busyLabel="Working"
+          type="submit"
+          variant="primary"
+          loading={busy}
+        >
           {submitLabel}
         </Button>
         <Button variant="ghost" onClick={onCancel} disabled={busy}>
@@ -339,13 +339,15 @@ export function Security(): React.ReactElement {
       ) : (
         <div className="flex flex-wrap gap-2">
           <Button
+            busyLabel="Working"
             variant="primary"
-            busy={busy}
+            loading={busy}
             onClick={() => void totp.enrol()}
           >
             Set up an authenticator app
           </Button>
           <Button
+            variant="outline"
             onClick={() => {
               totp.ask('regenerate');
             }}
@@ -354,7 +356,7 @@ export function Security(): React.ReactElement {
             New recovery codes
           </Button>
           <Button
-            variant="danger"
+            variant="destructive-outline"
             onClick={() => {
               totp.ask('disable');
             }}

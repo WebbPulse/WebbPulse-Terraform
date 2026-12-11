@@ -1,6 +1,6 @@
 /** The workspaces list, sortable, searchable and grouped by project, with the way to create one. */
 
-import { Spinner } from '@webbpulse/ui';
+import { buttonVariants, Spinner } from '@webbpulse/ui';
 import { Link, useSearchParams } from 'react-router-dom';
 import { usePolledQuery } from '@webbpulse/api-client/react';
 import { useQueryAuth } from '@webbpulse/auth/react';
@@ -15,7 +15,6 @@ import {
 import {
   EmptyState,
   ErrorNotice,
-  buttonClass,
   PageHeader,
   SegmentedControl,
 } from '../components';
@@ -82,10 +81,16 @@ export function Workspaces(): React.ReactElement {
         }
         actions={
           <>
-            <Link to="/projects" className={buttonClass('secondary')}>
+            <Link
+              to="/projects"
+              className={buttonVariants({ variant: 'outline' })}
+            >
               Projects
             </Link>
-            <Link to="/workspaces/new" className={buttonClass('primary')}>
+            <Link
+              to="/workspaces/new"
+              className={buttonVariants({ variant: 'primary' })}
+            >
               New workspace
             </Link>
           </>
@@ -148,7 +153,10 @@ function WorkspaceListing({
         title="No workspaces yet."
         hint="Connect a repository, or upload configuration from the CLI or the API."
         action={
-          <Link to="/workspaces/new" className={buttonClass('primary')}>
+          <Link
+            to="/workspaces/new"
+            className={buttonVariants({ variant: 'primary' })}
+          >
             Create the first workspace
           </Link>
         }

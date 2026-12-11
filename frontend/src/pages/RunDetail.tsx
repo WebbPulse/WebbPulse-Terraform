@@ -1,6 +1,6 @@
 /** The run page: its header, its progress, its plan and its raw logs. */
 
-import { Dialog, Spinner, Tabs } from '@webbpulse/ui';
+import { Button, Dialog, Field, Spinner, Tabs } from '@webbpulse/ui';
 import { useCallback, useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 
@@ -15,10 +15,8 @@ import {
 } from '../api';
 import { fetchRunPlan, type RunPlan } from '../api/runPlan';
 import {
-  Button,
   DestroyBadge,
   ErrorNotice,
-  Field,
   INPUT_CLASS,
   PageHeader,
   PlanSummary,
@@ -591,7 +589,7 @@ function ConfirmationPanel({
         >
           {allowConfirm ? (
             <Button
-              variant={destroy ? 'danger' : 'primary'}
+              variant={destroy ? 'destructive-outline' : 'primary'}
               disabled={busy}
               className={buttonWidth}
               onClick={() => {
@@ -603,6 +601,7 @@ function ConfirmationPanel({
           ) : null}
           {allowDiscard ? (
             <Button
+              variant="outline"
               disabled={busy}
               className={buttonWidth}
               onClick={() => {
@@ -614,9 +613,9 @@ function ConfirmationPanel({
           ) : null}
           {allowCancel ? (
             <Button
-              variant="danger"
+              variant="destructive-outline"
               disabled={busy}
-              busy={busy}
+              loading={busy}
               busyLabel="Working"
               className={buttonWidth}
               onClick={() => {
@@ -754,11 +753,11 @@ function DecisionDialog({
             variant={
               decision === 'confirm'
                 ? destroy
-                  ? 'danger'
+                  ? 'destructive-outline'
                   : 'primary'
-                : 'danger'
+                : 'destructive-outline'
             }
-            busy={busy}
+            loading={busy}
             busyLabel={words.busy}
           >
             {words.submit}

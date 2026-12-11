@@ -1,6 +1,6 @@
 /** Global settings for GitHub: create the App, point its webhook here, install it and see what it reaches. Admin only. */
 
-import { Dialog } from '@webbpulse/ui';
+import { Button, Dialog, Field, Table } from '@webbpulse/ui';
 import { useState } from 'react';
 import {
   useMutationWithRefetch,
@@ -15,18 +15,13 @@ import {
   type WebhookConfig,
 } from '../../api';
 import {
-  Button,
   CopyButton,
   EmptyState,
   ErrorNotice,
-  Field,
   INPUT_CLASS,
   PageHeader,
   RelativeTime,
-  Table,
-  Td,
-  Th,
-  Tr,
+  cellClass,
 } from '../../components';
 import { Collapsible } from './Collapsible';
 import { FinishSetup } from './FinishSetup';
@@ -205,7 +200,7 @@ function CreateApp({ app }: { app: GitHubAppStatus }): React.ReactElement {
           <Button
             type="submit"
             variant="primary"
-            busy={isMutating}
+            loading={isMutating}
             busyLabel="Preparing the App manifest"
           >
             Create GitHub App
@@ -368,7 +363,7 @@ function Webhook({ app }: { app: GitHubAppStatus }): React.ReactElement {
           ) : null}
           <Button
             variant="primary"
-            busy={sync.isMutating}
+            loading={sync.isMutating}
             busyLabel="Syncing the webhook"
             onClick={() => {
               void run();
@@ -492,7 +487,7 @@ function Installations({ app }: { app: GitHubAppStatus }): React.ReactElement {
         <Button
           variant="primary"
           disabled={!app.can_install}
-          busy={install.isMutating}
+          loading={install.isMutating}
           busyLabel="Opening GitHub"
           onClick={() => {
             void startInstall();
@@ -517,85 +512,96 @@ function Installations({ app }: { app: GitHubAppStatus }): React.ReactElement {
         />
       ) : (
         <div className="space-y-3">
-          <Table label="Installations">
-            <thead>
-              <tr>
-                <Th>Account</Th>
-                <Th>Repositories</Th>
-                <Th>Status</Th>
-                <Th>Checked</Th>
-                <Th>
-                  <span className="sr-only">Actions</span>
-                </Th>
-              </tr>
-            </thead>
-            <tbody>
-              {items.map((item) => (
-                <Tr key={item.installation_id}>
-                  <Td>
+          <Table
+            label="Installations"
+            rows={items}
+            rowKey={(item) => item.installation_id}
+            columns={[
+              {
+                key: 'account',
+                header: 'Account',
+                cell: (item) => (
+                  <>
                     <span className="font-medium text-text-strong">
                       {item.account_login}
                     </span>
                     <p className="text-xs text-text-faint">
                       {item.account_type}
                     </p>
-                  </Td>
-                  <Td className="whitespace-nowrap text-text-muted">
-                    {repositoryAccess(item)}
-                  </Td>
-                  <Td>
-                    {item.suspended ? (
-                      <span className="text-xs text-danger">Suspended</span>
-                    ) : (
-                      <span className="text-xs text-success">Active</span>
+                  </>
+                ),
+              },
+              {
+                key: 'repositories',
+                header: 'Repositories',
+                cellClassName: cellClass('whitespace-nowrap text-text-muted'),
+                cell: (item) => repositoryAccess(item),
+              },
+              {
+                key: 'status',
+                header: 'Status',
+                cell: (item) =>
+                  item.suspended ? (
+                    <span className="text-xs text-danger">Suspended</span>
+                  ) : (
+                    <span className="text-xs text-success">Active</span>
+                  ),
+              },
+              {
+                key: 'checked',
+                header: 'Checked',
+                cellClassName: cellClass(
+                  'text-xs whitespace-nowrap text-text-faint'
+                ),
+                cell: (item) => <RelativeTime iso={item.updated_at} />,
+              },
+              {
+                key: 'actions',
+                header: <span className="sr-only">Actions</span>,
+                align: 'end',
+                cellClassName: cellClass('whitespace-nowrap'),
+                cell: (item) => (
+                  <div className="flex justify-end gap-1">
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      aria-label={`Refresh ${item.account_login}`}
+                      loading={refresh.isMutating}
+                      busyLabel="Refreshing"
+                      onClick={() => {
+                        void refresh
+                          .mutate(item.installation_id)
+                          .catch(() => undefined);
+                      }}
+                    >
+                      Refresh
+                    </Button>
+                    {(item.html_url ?? '') === '' ? null : (
+                      <a
+                        href={item.html_url ?? undefined}
+                        target="_blank"
+                        rel="noreferrer"
+                        aria-label={`Configure ${item.account_login} on GitHub`}
+                        className="inline-flex h-7 items-center rounded-md px-2.5 text-xs text-text hover:bg-raised"
+                      >
+                        Configure on GitHub
+                      </a>
                     )}
-                  </Td>
-                  <Td className="text-xs whitespace-nowrap text-text-faint">
-                    <RelativeTime iso={item.updated_at} />
-                  </Td>
-                  <Td className="text-right whitespace-nowrap">
-                    <div className="flex justify-end gap-1">
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        aria-label={`Refresh ${item.account_login}`}
-                        busy={refresh.isMutating}
-                        busyLabel="Refreshing"
-                        onClick={() => {
-                          void refresh
-                            .mutate(item.installation_id)
-                            .catch(() => undefined);
-                        }}
-                      >
-                        Refresh
-                      </Button>
-                      {(item.html_url ?? '') === '' ? null : (
-                        <a
-                          href={item.html_url ?? undefined}
-                          target="_blank"
-                          rel="noreferrer"
-                          aria-label={`Configure ${item.account_login} on GitHub`}
-                          className="inline-flex h-7 items-center rounded-md px-2.5 text-xs text-text hover:bg-raised"
-                        >
-                          Configure on GitHub
-                        </a>
-                      )}
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        aria-label={`Remove ${item.account_login}`}
-                        onClick={() => {
-                          setRemoving(item);
-                        }}
-                      >
-                        Remove
-                      </Button>
-                    </div>
-                  </Td>
-                </Tr>
-              ))}
-            </tbody>
-          </Table>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      aria-label={`Remove ${item.account_login}`}
+                      onClick={() => {
+                        setRemoving(item);
+                      }}
+                    >
+                      Remove
+                    </Button>
+                  </div>
+                ),
+              },
+            ]}
+          />
           {items.map((item) => (
             <RepositoriesToggle
               key={item.installation_id}
@@ -626,8 +632,8 @@ function Installations({ app }: { app: GitHubAppStatus }): React.ReactElement {
             Cancel
           </Button>
           <Button
-            variant="danger"
-            busy={remove.isMutating}
+            variant="destructive-outline"
+            loading={remove.isMutating}
             busyLabel="Removing"
             onClick={() => {
               if (removing === null) {

@@ -1,6 +1,6 @@
 /** Account settings for API keys: list the caller's keys, mint one and revoke one. */
 
-import { Dialog } from '@webbpulse/ui';
+import { Button, Dialog, Field, Table } from '@webbpulse/ui';
 import { useState } from 'react';
 import {
   useMutationWithRefetch,
@@ -10,18 +10,13 @@ import { useAuth, useQueryAuth } from '@webbpulse/auth/react';
 
 import { api, type ApiKey, type ApiKeyCreated } from '../../api';
 import {
-  Button,
   CopyButton,
   EmptyState,
   ErrorNotice,
-  Field,
   INPUT_CLASS,
   PageHeader,
   RelativeTime,
-  Table,
-  Td,
-  Th,
-  Tr,
+  cellClass,
   formatDateTime,
 } from '../../components';
 import { RowsSkeleton } from './Skeleton';
@@ -148,7 +143,7 @@ function NewKeyNotice({
         >
           {created.key}
         </code>
-        <CopyButton value={created.key} subject="API key" variant="secondary" />
+        <CopyButton value={created.key} subject="API key" variant="outline" />
       </div>
       <div className="flex justify-end">
         <Button variant="ghost" size="sm" onClick={onDismiss}>
@@ -168,75 +163,88 @@ function KeyTable({
   onRevoke: (key: ApiKey) => void;
 }): React.ReactElement {
   return (
-    <Table label="API keys">
-      <thead>
-        <tr>
-          <Th>Name</Th>
-          <Th>Key</Th>
-          <Th>Scopes</Th>
-          <Th>Created</Th>
-          <Th>Last used</Th>
-          <Th>Expires</Th>
-          <Th>
-            <span className="sr-only">Actions</span>
-          </Th>
-        </tr>
-      </thead>
-      <tbody>
-        {keys.map((key) => {
-          const status = keyStatus(key);
-          return (
-            <Tr key={key.key_id}>
-              <Td className="font-medium text-text-strong">
+    <Table
+      label="API keys"
+      rows={keys}
+      rowKey={(key) => key.key_id}
+      columns={[
+        {
+          key: 'name',
+          header: 'Name',
+          cellClassName: cellClass('font-medium text-text-strong'),
+          cell: (key) => {
+            const status = keyStatus(key);
+            return (
+              <>
                 {key.name}
                 {status === 'active' ? null : (
                   <span className="ml-2 rounded-sm bg-raised px-1.5 py-0.5 text-xs font-normal text-text-muted">
                     {status === 'revoked' ? 'Revoked' : 'Expired'}
                   </span>
                 )}
-              </Td>
-              <Td className="font-mono text-xs text-text-muted">
-                {`${key.prefix}...`}
-              </Td>
-              <Td className="text-xs text-text-muted">
-                {key.scopes.length === 0 ? 'None' : key.scopes.join(', ')}
-              </Td>
-              <Td className="whitespace-nowrap text-text-muted">
-                <RelativeTime iso={key.created_at} />
-              </Td>
-              <Td className="whitespace-nowrap text-text-muted">
-                {key.last_used_at === null || key.last_used_at === undefined ? (
-                  'Never'
-                ) : (
-                  <RelativeTime iso={key.last_used_at} />
-                )}
-              </Td>
-              <Td className="whitespace-nowrap text-text-muted">
-                {key.expires_at === null || key.expires_at === undefined
-                  ? 'Never'
-                  : formatDateTime(
-                      new Date(key.expires_at * 1000).toISOString()
-                    )}
-              </Td>
-              <Td className="text-right">
-                {status === 'revoked' ? null : (
-                  <Button
-                    variant="danger"
-                    size="sm"
-                    aria-label={`Revoke ${key.name}`}
-                    onClick={() => {
-                      onRevoke(key);
-                    }}
-                  >
-                    Revoke
-                  </Button>
-                )}
-              </Td>
-            </Tr>
-          );
-        })}
-      </tbody>
-    </Table>
+              </>
+            );
+          },
+        },
+        {
+          key: 'prefix',
+          header: 'Key',
+          cellClassName: cellClass('font-mono text-xs text-text-muted'),
+          cell: (key) => `${key.prefix}...`,
+        },
+        {
+          key: 'scopes',
+          header: 'Scopes',
+          cellClassName: cellClass('text-xs text-text-muted'),
+          cell: (key) =>
+            key.scopes.length === 0 ? 'None' : key.scopes.join(', '),
+        },
+        {
+          key: 'created',
+          header: 'Created',
+          cellClassName: cellClass('whitespace-nowrap text-text-muted'),
+          cell: (key) => <RelativeTime iso={key.created_at} />,
+        },
+        {
+          key: 'used',
+          header: 'Last used',
+          cellClassName: cellClass('whitespace-nowrap text-text-muted'),
+          cell: (key) =>
+            key.last_used_at === null || key.last_used_at === undefined ? (
+              'Never'
+            ) : (
+              <RelativeTime iso={key.last_used_at} />
+            ),
+        },
+        {
+          key: 'expires',
+          header: 'Expires',
+          cellClassName: cellClass('whitespace-nowrap text-text-muted'),
+          cell: (key) =>
+            key.expires_at === null || key.expires_at === undefined
+              ? 'Never'
+              : formatDateTime(new Date(key.expires_at * 1000).toISOString()),
+        },
+        {
+          key: 'actions',
+          header: <span className="sr-only">Actions</span>,
+          align: 'end',
+          cell: (key) =>
+            keyStatus(key) === 'revoked' ? null : (
+              <Button
+                variant="destructive-outline"
+                size="sm"
+                aria-label={`Revoke ${key.name}`}
+                onClick={() => {
+                  onRevoke(key);
+                }}
+              >
+                Revoke
+              </Button>
+            ),
+        },
+      ]}
+    />
   );
 }
 
@@ -405,7 +413,7 @@ function CreateKeyDialog({
             type="submit"
             variant="primary"
             disabled={!canSubmit}
-            busy={create.isMutating}
+            loading={create.isMutating}
             busyLabel="Creating"
           >
             Create API key
@@ -463,8 +471,8 @@ function RevokeKeyDialog({
             Cancel
           </Button>
           <Button
-            variant="danger"
-            busy={revoke.isMutating}
+            variant="destructive-outline"
+            loading={revoke.isMutating}
             busyLabel="Revoking"
             onClick={() => {
               void run();
