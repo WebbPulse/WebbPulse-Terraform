@@ -126,7 +126,10 @@ jobs:
         backend/app
         backend/run.sh
       handler: run.sh
-      import-target: app.common.composition.app
+      import-targets: |
+        app.common.composition.api
+        app.worker.handler
+      compile-bytecode: true
       lockfile: backend/uv.lock
       aws-region: us-west-2
 
