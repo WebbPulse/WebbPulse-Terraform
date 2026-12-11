@@ -2334,6 +2334,10 @@ def record_pull_request(run_id: str, number: int, url: str, *, settings: Setting
         return
 
 
+BASE_RETIRED_ATTRIBUTE: Final = "base_retired"
+"""The run attribute naming the base a pull request moved to when it retired this plan."""
+
+
 def mark_superseded(run_id: str, by_run_id: str, by_sha: str, *, settings: Settings | None = None) -> bool:
     """Record on a pull request plan the newer run that replaced it. Returns whether it was marked.
 
@@ -2348,6 +2352,36 @@ def mark_superseded(run_id: str, by_run_id: str, by_sha: str, *, settings: Setti
             expression_values={":by": {"run_id": by_run_id, "sha": by_sha}},
             expression_names={"#superseded": "superseded_by"},
             condition=Attr("run_id").exists() & Attr("superseded_by").not_exists(),
+        )
+    except ConditionFailed:
+        return False
+    return True
+
+
+def mark_base_retired(run_id: str, base_branch: str, head_sha: str, *, settings: Settings | None = None) -> bool:
+    """Record on a pull request plan that the pull request moved to a base its workspace no longer plans.
+
+    A retired plan reports nothing more to GitHub: neither its workspace check nor the
+    commit's aggregate. The first mark stands, and the status is untouched, so the
+    stream record this write makes is dropped by the reports consumer.
+
+    Args:
+        run_id: The plan to retire.
+        base_branch: The base branch the pull request moved to.
+        head_sha: The pull request's head when it moved.
+        settings: The environment's settings.
+
+    Returns:
+        Whether this call marked the run.
+    """
+    resolved = settings or get_settings()
+    try:
+        _runs(resolved).update(
+            {"run_id": run_id},
+            update_expression="SET #retired = :retired",
+            expression_values={":retired": {"base_branch": base_branch, "head_sha": head_sha}},
+            expression_names={"#retired": BASE_RETIRED_ATTRIBUTE},
+            condition=Attr("run_id").exists() & Attr(BASE_RETIRED_ATTRIBUTE).not_exists(),
         )
     except ConditionFailed:
         return False
@@ -2379,6 +2413,7 @@ __all__ = [
     "AUTO_APPLY_ACTOR",
     "AUTO_APPLY_EVENT",
     "AUTO_APPLY_SOURCES",
+    "BASE_RETIRED_ATTRIBUTE",
     "CAUSE_MAX_LENGTH",
     "COMMIT_MESSAGE_MAX_LENGTH",
     "CONFIG_VERSION_PLAN_ONLY_CODE",
@@ -2433,6 +2468,7 @@ __all__ = [
     "list_runs",
     "log_key",
     "log_stream_name",
+    "mark_base_retired",
     "mark_superseded",
     "outputs_key",
     "plan_json_key",

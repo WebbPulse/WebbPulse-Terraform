@@ -28,6 +28,7 @@ from app.common.composition import settings as settings_module
 from app.common.db import repositories
 from app.common.github import loader
 from app.domains.runs import reporting
+from app.domains.runs import service as runs_service
 from app.domains.runs.consumers import dispatch, reports
 
 if TYPE_CHECKING:
@@ -870,6 +871,48 @@ def test_a_run_superseded_on_its_own_head_leaves_the_aggregate_to_its_successor(
     assert aggregate_on(pr_ready, HEAD_SHA) is aggregate
     assert aggregate["status"] == "in_progress"
     assert all(not path.endswith(f"/check-runs/{aggregate['id']}") for _, path in pr_ready.writes()[before:])
+
+
+def retire_base(settings: Any, run_id: str) -> None:
+    """Mark a pull request run retired by a move to a base its workspace no longer plans."""
+    assert runs_service.mark_base_retired(run_id, "staging", HEAD_SHA, settings=settings) is True
+
+
+def test_a_plan_a_base_change_retired_posts_neither_check_when_it_finishes(pr_ready, settings):
+    """An old-base plan finishing in the race window leaves the head's checks to the new base."""
+    bind(settings, "ws-2", "compute")
+    pr_ready.parents[REPLAN_MERGE_SHA] = [BASE_SHA, HEAD_SHA]
+    stale = store_run(settings, "run-1", "ws-1", "planning", source="vcs_pr")
+    retire_base(settings, "run-1")
+    current = store_replan(settings, "run-3", "ws-2", "planning")
+    reports.handle_record(stream_record(current, event="INSERT"), settings=settings)
+    before = len(pr_ready.writes())
+
+    changes = {"add": 1, "change": 0, "destroy": 0}
+    set_status(settings, "run-1", "planned_and_finished", changes=changes)
+    finished = runs_service.get_run("run-1", settings=settings)
+    assert reports.handle_record(stream_record(finished, stale), settings=settings) is True
+
+    assert pr_ready.named(f"{CHECK}/network") == []
+    assert all("/check-runs" not in path for _, path in pr_ready.writes()[before:])
+    overall = aggregate_on(pr_ready, HEAD_SHA)
+    assert "/runs/run-1)" not in overall["output"]["summary"]
+
+
+def test_the_aggregate_after_a_base_change_counts_only_the_current_base(pr_ready, settings):
+    """A finished old-base plan on a workspace the new base skips never decides the aggregate."""
+    bind(settings, "ws-2", "compute")
+    pr_ready.parents[REPLAN_MERGE_SHA] = [BASE_SHA, HEAD_SHA]
+    store_run(settings, "run-1", "ws-1", "errored", source="vcs_pr", error="The run failed.")
+    retire_base(settings, "run-1")
+    store_replan(settings, "run-3", "ws-2", "planned_and_finished", changes={"add": 0, "change": 0, "destroy": 0})
+
+    assert reporting.report_run("run-3", settings=settings) is True
+
+    overall = aggregate_on(pr_ready, HEAD_SHA)
+    assert (overall["status"], overall["conclusion"]) == ("completed", "success")
+    assert "/runs/run-3)" in overall["output"]["summary"]
+    assert "/runs/run-1)" not in overall["output"]["summary"]
 
 
 def test_the_head_commit_message_is_recorded_once(pr_ready, settings):

@@ -392,6 +392,43 @@ def _supersede_plan(run: Mapping[str, Any], run_id: str, upload: Mapping[str, An
         )
 
 
+def retire_base_plans(workspace_id: str, upload: Mapping[str, Any], *, settings: Settings) -> list[str]:
+    """Retire the pull request's plans on a workspace its new base no longer plans.
+
+    Each plan only run of the pull request on the workspace is marked retired by the
+    new base, so it never reports to GitHub again, and cancelled while queued or
+    planning. The mark comes first, so the cancellation's own report already finds it.
+
+    Args:
+        workspace_id: A bound workspace the pull request's new base does not plan.
+        upload: The pull request's ingest record, naming its new base and its head.
+        settings: The environment's settings.
+
+    Returns:
+        The ids of the runs this call retired.
+    """
+    base = str(upload.get("base_branch") or "")
+    head = str(upload.get("head_sha") or upload["sha"])
+    retired: list[str] = []
+    runs = repositories.runs(settings)
+    for run in runs.iter_query(Key("workspace_id").eq(workspace_id), index_name=RUNS_BY_WORKSPACE_INDEX):
+        if not bool(run.get("plan_only", False)) or not _same_source(run, SOURCE_PR, upload):
+            continue
+        other = str(run["run_id"])
+        if not service.mark_base_retired(other, base, head, settings=settings):
+            continue
+        retired.append(other)
+        status = str(run.get("status", ""))
+        if status in SUPERSEDE_PLAN_CANCEL_STATUSES:
+            with contextlib.suppress(service.RunNotFoundError, service.RunNotCancellableError):
+                service.cancel_run(other, settings=settings)
+        _log.info(
+            "Retired a plan against a pull request's old base.",
+            extra={"event": "runs.ingest.base_retired", "run_id": other, "base_branch": base, "status": status},
+        )
+    return retired
+
+
 def _supersede(workspace_id: str, run_id: str, source: str, upload: Mapping[str, Any], *, settings: Settings) -> bool:
     """End the older runs this upload replaces. Returns False when a newer one exists.
 
@@ -622,6 +659,7 @@ __all__ = [
     "paths_match",
     "plans_every_pull_request",
     "read_changed_paths",
+    "retire_base_plans",
     "skip_reason",
     "targets_base",
     "trigger_patterns",

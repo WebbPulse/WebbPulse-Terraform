@@ -313,6 +313,34 @@ def stack_below(
     return {"below": below, "ends_at": branch, "outcome": "too_deep"}
 
 
+def retire_old_base_plans(
+    workspaces: Iterable[Mapping[str, Any]],
+    upload: Mapping[str, Any],
+    paths: list[str] | None,
+    *,
+    settings: Settings,
+) -> list[str]:
+    """Retire the pull request's plans on every bound workspace its new base no longer plans.
+
+    A plan the old base started would otherwise finish later and post its check and an
+    aggregate built from the old base's runs onto the head, over what the new base reports.
+
+    Args:
+        workspaces: The workspaces bound to the repository.
+        upload: The pull request's ingest record, naming its new base and its head.
+        paths: The paths the pull request changes, or `None` for every path.
+        settings: The environment's settings.
+
+    Returns:
+        The ids of the runs retired.
+    """
+    retired: list[str] = []
+    for workspace in workspaces:
+        if not _runs_on(workspace, upload, paths):
+            retired.extend(ingest.retire_base_plans(str(workspace["workspace_id"]), upload, settings=settings))
+    return retired
+
+
 def retire_unplanned(
     reader: reporting.GitHubReader,
     workspaces: Iterable[Mapping[str, Any]],
@@ -590,10 +618,11 @@ def _handle(message: Mapping[str, Any], upload_id: str, resolved_settings: Setti
                     str(workspace["workspace_id"]), str(message["repository_id"]), settings=resolved_settings
                 )
         if message.get("base_changed"):
+            cancelled = retire_old_base_plans(bound, item, resolved["paths"], settings=resolved_settings)
             retired = retire_unplanned(reader, bound, item, resolved["paths"])
             _log.info(
                 "Re-planned a pull request moved to another base branch.",
-                extra={"event": "runs.webhook.base_changed", "retired": retired, **extra},
+                extra={"event": "runs.webhook.base_changed", "retired": retired, "runs": cancelled, **extra},
             )
         if message["event"] == PUSH and not _tracked(bound, str(message["branch"])):
             _log.info(
@@ -640,6 +669,7 @@ __all__ = [
     "repack",
     "report_dropped",
     "resolve",
+    "retire_old_base_plans",
     "retire_unplanned",
     "stack_below",
     "upload_id_for",
