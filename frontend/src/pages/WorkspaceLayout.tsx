@@ -12,9 +12,7 @@ import {
   accountStatusLabel,
   api,
   hasRunRole,
-  type ConfigVersionList,
   type RunRoleCheck,
-  type RunList,
   type Workspace,
 } from '../api';
 import {
@@ -29,6 +27,7 @@ import { useRunRoleCheck, useSwitchToVerifiedRole } from './useRunRoleCheck';
 import { NewRunDialog } from './workspace/NewRunDialog';
 import { isSetupComplete, setupSteps } from './workspace/setup';
 import { workspaceKeys, type WorkspaceContext } from './workspaceContext';
+import { contract } from '../api/contract';
 
 /** The workspace frame: header above, the routed section below. */
 export function WorkspaceLayout(): React.ReactElement {
@@ -38,17 +37,35 @@ export function WorkspaceLayout(): React.ReactElement {
   const [newRun, setNewRun] = useState(false);
   const enabled = workspaceId !== '';
   const keys = workspaceKeys(workspaceId);
-  const query = usePolledQuery<Workspace>(
+  const query = usePolledQuery(
     ({ signal }) => api.getWorkspace(workspaceId, { signal }),
-    { intervalMs: 60_000, queryKey: keys.workspace, auth, enabled }
+    {
+      parse: contract('Workspace'),
+      intervalMs: 60_000,
+      queryKey: keys.workspace,
+      auth,
+      enabled,
+    }
   );
-  const versions = usePolledQuery<ConfigVersionList>(
+  const versions = usePolledQuery(
     ({ signal }) => api.listConfigVersions(workspaceId, { signal }),
-    { intervalMs: 30_000, queryKey: keys.versions, auth, enabled }
+    {
+      parse: contract('ConfigVersionList'),
+      intervalMs: 30_000,
+      queryKey: keys.versions,
+      auth,
+      enabled,
+    }
   );
-  const runs = usePolledQuery<RunList>(
+  const runs = usePolledQuery(
     ({ signal }) => api.listRuns({ workspace_id: workspaceId }, { signal }),
-    { intervalMs: 10_000, queryKey: keys.runs, auth, enabled }
+    {
+      parse: contract('RunList'),
+      intervalMs: 10_000,
+      queryKey: keys.runs,
+      auth,
+      enabled,
+    }
   );
   const runRoleCheck = useRunRoleCheck(query.data);
   useSwitchToVerifiedRole(query.data, runRoleCheck);

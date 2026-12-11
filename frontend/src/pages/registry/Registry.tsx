@@ -6,13 +6,7 @@ import { Link, useSearchParams } from 'react-router-dom';
 import { usePolledQuery } from '@webbpulse/api-client/react';
 import { useQueryAuth } from '@webbpulse/auth/react';
 
-import {
-  api,
-  type Module,
-  type ModuleList,
-  type Provider,
-  type ProviderList,
-} from '../../api';
+import { api, type Module, type Provider } from '../../api';
 import {
   EmptyState,
   ErrorNotice,
@@ -33,6 +27,7 @@ import {
   providerPagePath,
 } from './providerText';
 import { VersionStatusBadge } from './VersionStatusBadge';
+import { contract } from '../../api/contract';
 
 type RegistryTab = 'modules' | 'providers';
 
@@ -44,13 +39,20 @@ export function Registry(): React.ReactElement {
   const tab: RegistryTab =
     search.get('tab') === 'providers' ? 'providers' : 'modules';
   const [filter, setFilter] = useState('');
-  const query = usePolledQuery<ModuleList>(
-    ({ signal }) => api.listModules({ signal }),
-    { intervalMs: 30_000, queryKey: MODULES_KEY, auth }
-  );
-  const providers = usePolledQuery<ProviderList>(
+  const query = usePolledQuery(({ signal }) => api.listModules({ signal }), {
+    parse: contract('ModuleList'),
+    intervalMs: 30_000,
+    queryKey: MODULES_KEY,
+    auth,
+  });
+  const providers = usePolledQuery(
     ({ signal }) => api.listProviders({ signal }),
-    { intervalMs: 30_000, queryKey: PROVIDERS_KEY, auth }
+    {
+      parse: contract('ProviderList'),
+      intervalMs: 30_000,
+      queryKey: PROVIDERS_KEY,
+      auth,
+    }
   );
   const active = tab === 'modules' ? query : providers;
   const connect = !isAdmin ? null : tab === 'modules' ? (

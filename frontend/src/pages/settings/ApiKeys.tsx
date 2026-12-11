@@ -8,12 +8,7 @@ import {
 } from '@webbpulse/api-client/react';
 import { useAuth, useQueryAuth } from '@webbpulse/auth/react';
 
-import {
-  api,
-  type ApiKey,
-  type ApiKeyCreated,
-  type ApiKeyList,
-} from '../../api';
+import { api, type ApiKey, type ApiKeyCreated } from '../../api';
 import {
   Button,
   CopyButton,
@@ -30,82 +25,32 @@ import {
   formatDateTime,
 } from '../../components';
 import { RowsSkeleton } from './Skeleton';
-
-/** The refetch key for the key list. */
-export const API_KEYS_KEY = 'api-keys';
+import { contract } from '../../api/contract';
+import {
+  API_KEYS_KEY,
+  DEFAULT_EXPIRY_DAYS,
+  EXPIRY_CHOICES,
+  NO_EXPIRY,
+  expiryBody,
+  keyStatus,
+  scopesFromToken,
+} from './apiKeyModel';
 
 /** The page's crumbs, the page itself left to the title. */
 const CRUMBS = [{ label: 'Account' }] as const;
 
-/** The expiry a new key starts with, in days. The API's own default. */
-export const DEFAULT_EXPIRY_DAYS = 90;
-
-/** The expiries offered, in days. The API refuses anything past 365. */
-export const EXPIRY_CHOICES: readonly number[] = [7, 30, 60, 90, 180, 365];
-
-/** The select value for a key that never expires. */
-export const NO_EXPIRY = 'never';
-
-/** The expiry part of a create request for a choice from the select. */
-export function expiryBody(
-  choice: number | typeof NO_EXPIRY,
-  now: number = Date.now()
-): { expires_at: string } | { no_expiry: true } {
-  return choice === NO_EXPIRY
-    ? { no_expiry: true }
-    : { expires_at: expiryFrom(choice, now) };
-}
-
 /** The longest name the API accepts. */
 const NAME_MAX = 120;
-
-/** The `scope` claim of a JWT, split, or an empty list when it cannot be read. */
-export function scopesFromToken(token: string | null): string[] {
-  const payload = token?.split('.')[1];
-  if (payload === undefined || payload === '') {
-    return [];
-  }
-  try {
-    const padded = payload.replace(/-/g, '+').replace(/_/g, '/');
-    const claims = JSON.parse(atob(padded)) as { scope?: unknown };
-    return typeof claims.scope === 'string'
-      ? claims.scope.split(' ').filter((scope) => scope !== '')
-      : [];
-  } catch {
-    return [];
-  }
-}
-
-/** Where a key stands now, from its revocation and expiry. */
-export function keyStatus(
-  key: ApiKey,
-  now: number = Date.now()
-): 'active' | 'revoked' | 'expired' {
-  if (key.revoked_at !== null && key.revoked_at !== undefined) {
-    return 'revoked';
-  }
-  if (
-    key.expires_at !== null &&
-    key.expires_at !== undefined &&
-    key.expires_at * 1000 <= now
-  ) {
-    return 'expired';
-  }
-  return 'active';
-}
-
-/** The ISO expiry `days` from `now`. */
-export function expiryFrom(days: number, now: number = Date.now()): string {
-  return new Date(now + days * 86_400_000).toISOString();
-}
 
 /** The API keys page. */
 export function ApiKeys(): React.ReactElement {
   const auth = useQueryAuth();
-  const keys = usePolledQuery<ApiKeyList>(
-    ({ signal }) => api.listApiKeys({ signal }),
-    { intervalMs: 60_000, queryKey: API_KEYS_KEY, auth }
-  );
+  const keys = usePolledQuery(({ signal }) => api.listApiKeys({ signal }), {
+    parse: contract('ApiKeyList'),
+    intervalMs: 60_000,
+    queryKey: API_KEYS_KEY,
+    auth,
+  });
   const [creating, setCreating] = useState(false);
   const [created, setCreated] = useState<ApiKeyCreated | null>(null);
   const [revoking, setRevoking] = useState<ApiKey | null>(null);

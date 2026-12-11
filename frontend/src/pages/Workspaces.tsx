@@ -9,8 +9,6 @@ import {
   api,
   DEFAULT_PROJECT_ID,
   type Project,
-  type ProjectList,
-  type WorkspaceList,
   type WorkspaceListItem,
   type WorkspaceSort,
 } from '../api';
@@ -29,6 +27,7 @@ import {
   readSort,
   withParam,
 } from './workspaceListingRules';
+import { contract } from '../api/contract';
 
 /** The refetch key the list reads and the create form invalidates. */
 export const WORKSPACES_KEY = 'workspaces';
@@ -46,13 +45,19 @@ export function Workspaces(): React.ReactElement {
   const search = params.get('q') ?? '';
   const grouping: Grouping =
     params.get('group') === 'project' ? 'project' : 'none';
-  const query = usePolledQuery<WorkspaceList>(
+  const query = usePolledQuery(
     ({ signal }) => api.listWorkspaces({ signal }, { sort }),
-    { intervalMs: 30_000, queryKey: [WORKSPACES_KEY, sort], auth }
+    {
+      parse: contract('WorkspaceList'),
+      intervalMs: 30_000,
+      queryKey: [WORKSPACES_KEY, sort],
+      auth,
+    }
   );
-  const projects = usePolledQuery<ProjectList>(
+  const projects = usePolledQuery(
     ({ signal }) => api.listProjects({ signal }),
     {
+      parse: contract('ProjectList'),
       intervalMs: 60_000,
       queryKey: PROJECTS_KEY,
       auth,

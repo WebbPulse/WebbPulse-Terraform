@@ -8,12 +8,7 @@ import {
 } from '@webbpulse/api-client/react';
 import { useQueryAuth } from '@webbpulse/auth/react';
 
-import {
-  api,
-  type Variable,
-  type VariableCategory,
-  type VariableList,
-} from '../../api';
+import { api, type Variable, type VariableCategory } from '../../api';
 import {
   Button,
   EmptyState,
@@ -26,6 +21,7 @@ import {
   Tr,
 } from '../../components';
 import { useWorkspace } from '../workspaceContext';
+import { contract } from '../../api/contract';
 
 /** The categories a variable can be in. */
 const CATEGORIES: readonly VariableCategory[] = ['terraform', 'env'];
@@ -36,9 +32,9 @@ export function VariablesPage(): React.ReactElement {
   const workspaceId = workspace.workspace_id;
   const auth = useQueryAuth();
   const queryKey = `variables:${workspaceId}`;
-  const query = usePolledQuery<VariableList>(
+  const query = usePolledQuery(
     ({ signal }) => api.listVariables(workspaceId, { signal }),
-    { intervalMs: 60_000, queryKey, auth }
+    { parse: contract('VariableList'), intervalMs: 60_000, queryKey, auth }
   );
   const [form, setForm] = useState<{ editing: Variable | null } | null>(null);
   const variables = query.data?.items ?? [];

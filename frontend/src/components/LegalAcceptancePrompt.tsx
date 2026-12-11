@@ -12,7 +12,6 @@ import {
 import { useQueryAuth } from '@webbpulse/auth/react';
 
 import { api } from '../api';
-import type { LegalAcceptanceStatus } from '../api/types';
 import {
   LEGAL_PATHS,
   LEGAL_TITLES,
@@ -21,6 +20,7 @@ import {
 } from '../pages/legal/legalDocuments';
 import { Button } from './Button';
 import { ErrorNotice } from './ErrorNotice';
+import { contract } from '../api/contract';
 
 /** The query key the acceptance status is cached under. */
 export const LEGAL_ACCEPTANCE_KEY = 'legal-acceptance';
@@ -54,9 +54,14 @@ function documentLinks(documents: readonly LegalDocument[]): React.ReactNode {
  */
 export function LegalAcceptancePrompt(): React.ReactElement | null {
   const auth = useQueryAuth();
-  const status = usePolledQuery<LegalAcceptanceStatus>(
+  const status = usePolledQuery(
     ({ signal }) => api.getLegalAcceptance({ signal }),
-    { intervalMs: 15 * 60_000, queryKey: LEGAL_ACCEPTANCE_KEY, auth }
+    {
+      parse: contract('LegalAcceptanceStatus'),
+      intervalMs: 15 * 60_000,
+      queryKey: LEGAL_ACCEPTANCE_KEY,
+      auth,
+    }
   );
   const accept = useMutationWithRefetch(
     () => api.acceptLegalDocuments({ versions: { ...LEGAL_VERSIONS } }),

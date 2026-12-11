@@ -11,7 +11,6 @@ import { useQueryAuth } from '@webbpulse/auth/react';
 import {
   api,
   type NotificationConfiguration,
-  type NotificationConfigurationList,
   type NotificationDelivery,
   type NotificationTrigger,
 } from '../../../api';
@@ -43,6 +42,7 @@ import {
   updateBody,
   type NotificationDraft,
 } from './notifications';
+import { contract } from '../../../api/contract';
 
 /** The refetch key for one workspace's notification configurations. */
 function notificationsKey(workspaceId: string): string {
@@ -55,9 +55,14 @@ export function NotificationsSettings(): React.ReactElement {
   const workspaceId = workspace.workspace_id;
   const auth = useQueryAuth();
   const queryKey = notificationsKey(workspaceId);
-  const query = usePolledQuery<NotificationConfigurationList>(
+  const query = usePolledQuery(
     ({ signal }) => api.listNotificationConfigurations(workspaceId, { signal }),
-    { intervalMs: 60_000, queryKey, auth }
+    {
+      parse: contract('NotificationConfigurationList'),
+      intervalMs: 60_000,
+      queryKey,
+      auth,
+    }
   );
   const [form, setForm] = useState<{
     editing: NotificationConfiguration | null;

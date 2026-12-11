@@ -1,11 +1,16 @@
-/** The sign-in page: a password or passkey leg, then a TOTP leg when one is asked for. */
+/** The sign-in page: a password or passkey leg, then a second factor when the account has one. */
 
 import { useState } from 'react';
-import type { PasskeySignInOutcome } from '@webbpulse/auth';
 import {
-  useAuth,
+  PASSKEY_FACTOR,
+  TOTP_FACTOR,
+  passkeysSupported,
+  type PasskeySignInOutcome,
+} from '@webbpulse/auth';
+import {
   useAuthClient,
   usePasskeySignInButton,
+  useSignInFlow,
 } from '@webbpulse/auth/react';
 import {
   PASSKEY_AVAILABILITY_PATH,
@@ -25,7 +30,11 @@ import {
 } from '../components';
 import { LegalFooter } from '../components/LegalFooter';
 
-/** Asks the identity service whether a passkey is a way in on this deployment. */
+/**
+ * Asks the identity service whether a passkey is a way in on this deployment.
+ *
+ * @returns Whether passkey sign-in is available, or unknown.
+ */
 function probePasskeyLogin(): Promise<'available' | 'unavailable' | 'unknown'> {
   return passkeyLoginAvailability(
     identityUrl(identityOriginFrom(API_BASE_URL), PASSKEY_AVAILABILITY_PATH)
@@ -38,17 +47,24 @@ export interface SignInProps {
   conditionalPasskey?: boolean;
 }
 
-/** The sign-in form, with the MFA step the first leg can ask for. */
+/**
+ * The sign-in form, with the second factor the first leg can ask for.
+ *
+ * The shared `useSignInFlow` holds the stages, the MFA ticket and the factor
+ * list, so an account with a passkey can finish with it as well as with an
+ * authenticator or recovery code.
+ *
+ * @param props - Whether to arm passkey autofill.
+ * @returns The page.
+ */
 export function SignIn({
   conditionalPasskey = true,
 }: SignInProps = {}): React.ReactElement {
-  const { login, completeTotp, isBusy } = useAuth();
   const client = useAuthClient();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [code, setCode] = useState('');
-  const [ticket, setTicket] = useState<string | null>(null);
-  const [error, setError] = useState<unknown>(null);
+  const [passkeyError, setPasskeyError] = useState<unknown>(null);
   const handOff = useDeviceHandOff();
 
   const signedIn = (): void => {
@@ -57,28 +73,20 @@ export function SignIn({
     }
   };
 
-  const submitPassword = async (): Promise<void> => {
-    setError(null);
-    try {
-      const outcome = await login({ email, password });
-      if (outcome.mfaRequired) {
-        setTicket(outcome.ticket ?? '');
-      } else {
-        signedIn();
-      }
-    } catch (thrown) {
-      setError(thrown);
-    }
-  };
+  const flow = useSignInFlow({ onDone: signedIn });
+  const { stage } = flow;
+  const secondFactor = stage.kind === 'second-factor' ? stage : null;
+  const error =
+    passkeyError ?? (flow.message === null ? null : new Error(flow.message));
 
   const handlePasskey = (result: PasskeySignInOutcome): void => {
     if (!result.ok) {
-      setError(new Error(result.message));
+      setPasskeyError(new Error(result.message));
       return;
     }
-    setError(null);
+    setPasskeyError(null);
     if (result.kind === 'mfa-required') {
-      setTicket(result.ticket);
+      flow.beginSecondFactor({ ticket: result.ticket });
     } else {
       signedIn();
     }
@@ -90,21 +98,13 @@ export function SignIn({
     email,
     conditional: conditionalPasskey,
     onResult: handlePasskey,
-    onError: setError,
+    onError: setPasskeyError,
   });
 
-  const submitCode = async (): Promise<void> => {
-    if (ticket === null) {
-      return;
-    }
-    setError(null);
-    try {
-      await completeTotp({ ticket, code });
-      signedIn();
-    } catch (thrown) {
-      setError(thrown);
-    }
-  };
+  const offersCode = secondFactor?.factors.includes(TOTP_FACTOR) ?? false;
+  const offersPasskey =
+    (secondFactor?.factors.includes(PASSKEY_FACTOR) ?? false) &&
+    passkeysSupported();
 
   return (
     <div className="flex min-h-screen items-center justify-center px-4 py-10">
@@ -118,21 +118,24 @@ export function SignIn({
         <div className="space-y-4 rounded-lg border border-line bg-panel p-6 shadow-sm">
           <div>
             <h2 className="text-sm font-medium text-text-strong">
-              {ticket === null ? 'Sign in' : 'Second factor'}
+              {secondFactor === null ? 'Sign in' : 'Second factor'}
             </h2>
             <p className="mt-0.5 text-xs text-text-faint">
-              {ticket === null
+              {secondFactor === null
                 ? 'Use the account your administrator gave you, or a passkey you added to it.'
-                : 'Enter the code from your authenticator app, or a recovery code.'}
+                : offersCode
+                  ? 'Enter the code from your authenticator app, or a recovery code.'
+                  : 'Confirm with the passkey you added to this account.'}
             </p>
           </div>
           <ErrorNotice error={error} />
-          {ticket === null ? (
+          {secondFactor === null ? (
             <form
               className="space-y-3"
               onSubmit={(event) => {
                 event.preventDefault();
-                void submitPassword();
+                setPasskeyError(null);
+                void flow.submitPassword(email, password);
               }}
             >
               <Field label="Email">
@@ -171,7 +174,7 @@ export function SignIn({
               <Button
                 type="submit"
                 variant="primary"
-                busy={isBusy}
+                busy={flow.busy}
                 busyLabel="Signing in"
                 className="w-full"
               >
@@ -191,9 +194,9 @@ export function SignIn({
                     className="w-full"
                     busy={passkey.busy}
                     busyLabel="Waiting for your passkey"
-                    disabled={isBusy}
+                    disabled={flow.busy}
                     onClick={() => {
-                      setError(null);
+                      setPasskeyError(null);
                       void passkey.signIn();
                     }}
                   >
@@ -203,50 +206,68 @@ export function SignIn({
               ) : null}
             </form>
           ) : (
-            <form
-              className="space-y-3"
-              onSubmit={(event) => {
-                event.preventDefault();
-                void submitCode();
-              }}
-            >
-              <Field label="Authentication or recovery code">
-                {(control) => (
-                  <input
-                    {...control}
-                    inputMode="numeric"
-                    required
-                    autoFocus
-                    autoComplete="one-time-code"
-                    value={code}
-                    onChange={(event) => {
-                      setCode(event.target.value);
-                    }}
-                    className={`${INPUT_CLASS} font-mono tracking-widest`}
-                  />
-                )}
-              </Field>
-              <Button
-                type="submit"
-                variant="primary"
-                busy={isBusy}
-                busyLabel="Verifying"
-                className="w-full"
-              >
-                Verify
-              </Button>
+            <div className="space-y-3">
+              {offersCode ? (
+                <form
+                  className="space-y-3"
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    void flow.submitCode(code);
+                  }}
+                >
+                  <Field label="Authentication or recovery code">
+                    {(control) => (
+                      <input
+                        {...control}
+                        inputMode="numeric"
+                        required
+                        autoFocus
+                        autoComplete="one-time-code"
+                        value={code}
+                        onChange={(event) => {
+                          setCode(event.target.value);
+                        }}
+                        className={`${INPUT_CLASS} font-mono tracking-widest`}
+                      />
+                    )}
+                  </Field>
+                  <Button
+                    type="submit"
+                    variant="primary"
+                    busy={flow.busy}
+                    busyLabel="Verifying"
+                    className="w-full"
+                  >
+                    Verify
+                  </Button>
+                </form>
+              ) : null}
+              {offersPasskey ? (
+                <Button
+                  variant={offersCode ? 'secondary' : 'primary'}
+                  className="w-full"
+                  busy={flow.busy && !offersCode}
+                  busyLabel="Waiting for your passkey"
+                  disabled={flow.busy}
+                  onClick={() => {
+                    void flow.submitPasskey();
+                  }}
+                >
+                  Use a passkey
+                </Button>
+              ) : null}
               <Button
                 variant="ghost"
                 className="w-full"
                 onClick={() => {
-                  setTicket(null);
+                  flow.restart();
                   setCode('');
-                  setError(null);
+                  setPasskeyError(null);
                 }}
               >
                 Back
               </Button>
-            </form>
+            </div>
           )}
         </div>
         <LegalFooter className="mt-6" />

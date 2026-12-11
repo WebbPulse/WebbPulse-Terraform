@@ -1,61 +1,60 @@
-/** The route guard every authenticated route sits behind. */
+/** The route guards every authenticated and every guest route sits behind. */
 
 import { Spinner } from '@webbpulse/ui';
-import { Navigate, useLocation } from 'react-router-dom';
-import { useAuth } from '@webbpulse/auth/react';
-import { useEffect, useMemo, type ReactNode } from 'react';
+import {
+  RequireAuth as RequireSession,
+  RequireGuest as RequireNoSession,
+} from '@webbpulse/auth/react-router';
+import type { ReactNode } from 'react';
 
 import { API_BASE_URL, identityOriginFrom } from '../api';
+import { DEVICE_APPROVAL_PATH } from './deviceHandOff';
 import { leaveForDeviceApproval } from './deviceNavigation';
-import {
-  deviceHandOff,
-  returnPath,
-  type DeviceHandOff,
-  type ReturnState,
-} from './returnPath';
 
-/** Props for {@link RequireAuth}. */
+/** The sign-in route, which no return path may point back at. */
+const SIGN_IN_PATH = '/sign-in';
+
+/** Where a signed in visitor lands when nothing names a return path. */
+const HOME_PATH = '/workspaces';
+
+/** Props for {@link RequireAuth} and {@link RequireGuest}. */
 export interface RequireAuthProps {
   children: ReactNode;
+}
+
+/**
+ * The full screen spinner a guard shows while the session settles.
+ *
+ * @param props - The spinner's accessible label.
+ * @returns The spinner, centred.
+ */
+function SessionSpinner({ label }: { label: string }): React.ReactElement {
+  return (
+    <div className="flex min-h-screen items-center justify-center">
+      <Spinner label={label} />
+    </div>
+  );
 }
 
 /**
  * Holds a route back until the session has settled, then redirects an
  * anonymous visitor to the sign-in page, remembering where they were headed.
  *
- * The spinner is gated on `isLoading`, which is true only until the session
- * settles once, and the redirect on `!isAuthenticated`. Gating either on
- * `isBusy` would unmount the tree on every later token call.
+ * The shared guard gates its spinner on `isLoading` and its redirect on
+ * `!isAuthenticated`, never `isBusy`, so a later token call does not unmount
+ * the tree.
+ *
+ * @param props - The guarded content.
+ * @returns The content, the spinner or a redirect.
  */
 export function RequireAuth({ children }: RequireAuthProps): ReactNode {
-  const { isLoading, isAuthenticated } = useAuth();
-  const location = useLocation();
-
-  if (isLoading) {
-    return (
-      <div className="flex min-h-screen items-center justify-center">
-        <Spinner label="Restoring your session" />
-      </div>
-    );
-  }
-  if (!isAuthenticated) {
-    const state: ReturnState = {
-      from: { pathname: location.pathname, search: location.search },
-    };
-    return <Navigate to="/sign-in" replace state={state} />;
-  }
-  return children;
-}
-
-/**
- * The `wp-tf login` approval hand-off in the current URL, or null. Memoised on
- * the query string, so effects keyed on it run once per hand-off.
- */
-export function useDeviceHandOff(): DeviceHandOff | null {
-  const { search } = useLocation();
-  return useMemo(
-    () => deviceHandOff(search, identityOriginFrom(API_BASE_URL)),
-    [search]
+  return (
+    <RequireSession
+      signInPath={SIGN_IN_PATH}
+      fallback={<SessionSpinner label="Restoring your session" />}
+    >
+      {children}
+    </RequireSession>
   );
 }
 
@@ -63,42 +62,27 @@ export function useDeviceHandOff(): DeviceHandOff | null {
  * Holds a guest route back until the session settles once, then sends a signed
  * in visitor on to the page they were headed for, or the workspaces list.
  *
- * A device approval hand-off goes back to the identity service's approval page
- * instead, in a full navigation since it is not an app route. With
- * `prompt=login` the form stays up even for a signed in visitor, because the
- * approval needs a fresh sign-in, and the sign-in page sends them on.
+ * A `wp-tf login` approval hand-off goes back to the identity service's
+ * approval page instead, in a full navigation since it is not an app route.
+ * With `prompt=login` the form stays up even for a signed in visitor, because
+ * the approval needs a fresh sign-in, and the sign-in page sends them on. The
+ * redirect waits on `!isBusy`, so a second sign-in leg in flight keeps the
+ * form, and the MFA ticket it holds, mounted.
  *
- * The spinner is gated on `isLoading` alone, so a sign-in form stays mounted
- * while its own login call is in flight and keeps the MFA ticket that call
- * returns. The redirect also waits on `!isBusy`, so a second leg in flight is
- * not cut short by a navigation.
+ * @param props - The guarded content.
+ * @returns The content, the spinner or a redirect.
  */
 export function RequireGuest({ children }: RequireAuthProps): ReactNode {
-  const { isLoading, isBusy, isAuthenticated } = useAuth();
-  const location = useLocation();
-  const handOff = useDeviceHandOff();
-  const leaveForDevice =
-    handOff !== null &&
-    !handOff.reauthenticate &&
-    !isLoading &&
-    isAuthenticated &&
-    !isBusy;
-
-  useEffect(() => {
-    if (leaveForDevice) {
-      leaveForDeviceApproval(handOff.returnTo);
-    }
-  }, [leaveForDevice, handOff]);
-
-  if (isLoading || leaveForDevice) {
-    return (
-      <div className="flex min-h-screen items-center justify-center">
-        <Spinner label="Checking your session" />
-      </div>
-    );
-  }
-  if (isAuthenticated && !isBusy && handOff === null) {
-    return <Navigate to={returnPath(location.state)} replace />;
-  }
-  return children;
+  return (
+    <RequireNoSession
+      home={HOME_PATH}
+      signInPath={SIGN_IN_PATH}
+      handOffPaths={[DEVICE_APPROVAL_PATH]}
+      identityOrigin={identityOriginFrom(API_BASE_URL)}
+      onHandOff={leaveForDeviceApproval}
+      fallback={<SessionSpinner label="Checking your session" />}
+    >
+      {children}
+    </RequireNoSession>
+  );
 }

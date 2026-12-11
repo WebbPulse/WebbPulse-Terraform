@@ -16,8 +16,6 @@ import {
   api,
   type Project,
   type ProjectCreate,
-  type ProjectList,
-  type WorkspaceList,
   type WorkspaceListItem,
 } from '../api';
 import {
@@ -39,6 +37,7 @@ import {
   withParam,
 } from './workspaceListingRules';
 import { PROJECTS_KEY, WORKSPACES_KEY } from './Workspaces';
+import { contract } from '../api/contract';
 
 /** The longest project name the API accepts. */
 const PROJECT_NAME_MAX = 40;
@@ -49,13 +48,23 @@ export function Projects(): React.ReactElement {
   const [params, setParams] = useSearchParams();
   const search = params.get('q') ?? '';
   const [creating, setCreating] = useState(false);
-  const projects = usePolledQuery<ProjectList>(
+  const projects = usePolledQuery(
     ({ signal }) => api.listProjects({ signal }),
-    { intervalMs: 30_000, queryKey: PROJECTS_KEY, auth }
+    {
+      parse: contract('ProjectList'),
+      intervalMs: 30_000,
+      queryKey: PROJECTS_KEY,
+      auth,
+    }
   );
-  const workspaces = usePolledQuery<WorkspaceList>(
+  const workspaces = usePolledQuery(
     ({ signal }) => api.listWorkspaces({ signal }, { sort: 'name' }),
-    { intervalMs: 30_000, queryKey: [WORKSPACES_KEY, 'name'], auth }
+    {
+      parse: contract('WorkspaceList'),
+      intervalMs: 30_000,
+      queryKey: [WORKSPACES_KEY, 'name'],
+      auth,
+    }
   );
   const listed = browsableProjects(projects.data?.items ?? []);
   const shown = matchingName(listed, search);
