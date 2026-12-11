@@ -402,7 +402,8 @@ def test_a_log_token_reads_only_its_own_phase(auth_client, client, created_run):
     url = auth_client.get(f"{API}/plans/{tfe_runs.plan_id(run_id)}").json()["data"]["attributes"]["log-read-url"]
     token = url.rsplit("/", 1)[1]
     assert client.get(f"{API}/applies/{tfe_runs.apply_id(run_id)}/logs/{token}").status_code == 404
-    assert client.get(f"{API}/plans/{tfe_runs.plan_id(run_id)}/logs/{token[:-2]}AA").status_code == 404
+    tampered = token[:-1] + ("B" if token.endswith("A") else "A")
+    assert client.get(f"{API}/plans/{tfe_runs.plan_id(run_id)}/logs/{tampered}").status_code == 404
 
 
 def test_an_expired_log_token_is_refused(settings):

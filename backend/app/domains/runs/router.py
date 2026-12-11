@@ -256,6 +256,11 @@ def confirm_run(
         raise _conflict(service.WORKSPACE_BUSY_MESSAGE, error_code=WORKSPACE_BUSY_CODE) from error
     except service.RunNotConfirmable as error:
         raise _conflict("That run is not awaiting a confirmation.") from error
+    except service.ConfigVersionPlanOnly as error:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail={"message": str(error), "error_code": service.CONFIG_VERSION_PLAN_ONLY_CODE},
+        ) from error
     audit.record_run_decision(audit.RUN_CONFIRMED, request=request, claims=current, run=confirmed)
     return service.render_run(confirmed)
 

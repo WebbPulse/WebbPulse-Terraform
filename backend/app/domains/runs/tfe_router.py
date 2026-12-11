@@ -296,6 +296,8 @@ def apply_run(
         raise conflict(service.WORKSPACE_BUSY_MESSAGE) from error
     except service.RunNotConfirmable as error:
         raise conflict("This run is not awaiting a confirmation.") from error
+    except service.ConfigVersionPlanOnly as error:
+        raise unprocessable(str(error), error_code=service.CONFIG_VERSION_PLAN_ONLY_CODE) from error
     audit.record_run_decision(audit.RUN_CONFIRMED, request=request, claims=current, run=confirmed)
     return Response(status_code=202)
 

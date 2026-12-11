@@ -119,9 +119,8 @@ AUTO_APPLY_SOURCES: Final = frozenset({"api", "vcs_push"})
 """The sources whose runs may auto-apply. A pull request plan and a Quick setup
 verification are plan only by nature and never apply."""
 
-VCS_CONFIG_SOURCES: Final = frozenset({"vcs", "vcs_push", "vcs_pr"})
-"""The config version sources ingest writes from a signed GitHub delivery. `vcs` is the
-single source rows carried before ingest told a push from a pull request."""
+VCS_CONFIG_SOURCES: Final = workspace_reads.VCS_CONFIG_SOURCES
+"""The config version sources ingest writes from a signed GitHub delivery."""
 
 CONFIG_VERSION_PLAN_ONLY_CODE: Final = "CONFIG_VERSION_PLAN_ONLY"
 """The code a run that could apply carries when its config version may only be planned."""
@@ -562,8 +561,9 @@ def apply_refusal(config_version: Mapping[str, Any], workspace: Mapping[str, Any
     """Why a run that could apply may not use this config version, or `None` when it may.
 
     Only code that reached the workspace's tracked branch may apply. A speculative
-    config version, one ingested from a pull request, and one ingested from a push to
-    any other branch can only be planned, whatever the caller asks for and through
+    config version, one ingested from a pull request, one ingested from a push to
+    any other branch, and one uploaded through the API to a workspace bound to a
+    repository can only be planned, whatever the caller asks for and through
     whichever API it asks.
 
     Args:
@@ -583,6 +583,11 @@ def apply_refusal(config_version: Mapping[str, Any], workspace: Mapping[str, Any
             "Merge the pull request to apply it."
         )
     if str(config_version.get("source", "")) not in VCS_CONFIG_SOURCES and not vcs:
+        if workspace.get("vcs_repo"):
+            return (
+                "That configuration version was uploaded, and this workspace applies only what its "
+                "repository's tracked branch holds, so a run on it can only plan."
+            )
         return None
     branch = str(vcs.get("branch") or "")
     tracked = str(workspace.get("tracked_branch") or "")
@@ -623,6 +628,37 @@ def _refuse_unapplicable(
         },
     )
     raise ConfigVersionPlanOnly(refusal)
+
+
+def _refuse_unconfirmable(
+    run: Mapping[str, Any],
+    *,
+    actor: Optional[Mapping[str, Any]],
+    settings: Settings,
+) -> None:
+    """Raise when confirming this run would apply a config version that may only be planned.
+
+    A config version or workspace that can no longer be read is refused too, since
+    nothing then shows the code is the tracked branch's.
+
+    Args:
+        run: The stored run row about to be confirmed.
+        actor: Who asked for the confirmation, recorded on the refusal's log line.
+        settings: The settings the reads use.
+
+    Raises:
+        ConfigVersionPlanOnly: The config version may only be planned, or is gone.
+    """
+    workspace_id = str(run.get("workspace_id", ""))
+    config_version_id = str(run.get("config_version_id", ""))
+    try:
+        workspace = workspace_reads.get_workspace(workspace_id, settings=settings)
+        config_version = workspace_reads.get_config_version(workspace_id, config_version_id, settings=settings)
+    except (workspace_reads.WorkspaceNotFound, workspace_reads.ConfigVersionNotFound) as error:
+        raise ConfigVersionPlanOnly(
+            "That run's configuration version can no longer be read, so it cannot be applied."
+        ) from error
+    _refuse_unapplicable(config_version, workspace, actor=actor)
 
 
 def _requested_auto_apply(payload: Mapping[str, Any], workspace: Mapping[str, Any]) -> bool:
@@ -881,9 +917,14 @@ def confirm_run(
     A saved plan is checked first: one whose state moved on is discarded, and one
     whose workspace has another run executing waits for it.
 
+    The config version is checked again with `apply_refusal`, so a run created before
+    that check existed, or whose workspace has since been bound to a repository or
+    moved its tracked branch, never applies code that may only be planned.
+
     Raises:
         RunNotFound: No such run.
         RunNotConfirmable: The run is not awaiting a confirmation.
+        ConfigVersionPlanOnly: The run's config version may only be planned.
         SavedPlanStale: The saved plan's state changed, so it was discarded.
         WorkspaceBusy: Another run is executing on the saved plan's workspace.
     """
@@ -894,6 +935,7 @@ def confirm_run(
     token = str(run.get("confirm_task_token", ""))
     if not token:
         raise RunNotConfirmable(run_id)
+    _refuse_unconfirmable(run, actor=actor, settings=resolved)
     if is_parked_saved_plan(run):
         if discard_if_stale(run, settings=resolved) is not None:
             raise SavedPlanStale(run_id)
@@ -970,6 +1012,14 @@ def auto_confirm_run(run_id: str, *, settings: Settings | None = None) -> dict[s
     try:
         confirmed = confirm_run(run_id, actor=AUTO_APPLY_ACTOR, settings=resolved)
     except RunNotConfirmable:
+        return None
+    except ConfigVersionPlanOnly:
+        _update_run(
+            run_id,
+            {"auto_apply": False},
+            settings=resolved,
+            expected_statuses=frozenset(CONFIRMABLE_STATUSES),
+        )
         return None
     except Exception:
         _log.exception(

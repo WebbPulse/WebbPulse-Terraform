@@ -1,7 +1,8 @@
 """Only code that reached a workspace's tracked branch may apply, over both APIs (TF-275).
 
-A configuration version that is speculative, came from a pull request, or came from a
-push to any other branch can only be planned. A run that could apply on one is a 422
+A configuration version that is speculative, came from a pull request, came from a
+push to any other branch, or was uploaded to a workspace bound to a repository can
+only be planned. A run that could apply on one is a 422
 carrying `CONFIG_VERSION_PLAN_ONLY` from `service.create_run`, which v1 and v2 share, and
 nothing is written. These are the regression cases for the run that would have
 auto-applied pull request #121's configuration version to a production workspace.
@@ -12,17 +13,23 @@ from __future__ import annotations
 import json
 from typing import Any
 
+import boto3
 import pytest
 
 from app.common.composition.settings import get_settings
 from app.common.db import repositories
+from app.common.db.tables import CONFIG_VERSIONS, local_table_name
 from app.domains.runs import service as runs_service
-from tests.conftest import WORKSPACE_PAYLOAD
+from app.domains.runs.consumers import confirmations
+from app.domains.workspaces import service as workspaces_service
+from scripts.backfill_config_version_source import backfill
+from tests.conftest import ENVIRONMENT, REGION, WORKSPACE_PAYLOAD
 
 V1_RUNS = "/api/v1/runs"
 V2 = "/api/v2"
 JSON_API = "application/vnd.api+json"
 REPO = "WebbPulse/WebbPulse-Platform"
+TASK_TOKEN = "plan-only-confirm-task-token"
 
 
 @pytest.fixture
@@ -233,8 +240,266 @@ def test_a_role_check_on_a_pull_request_config_version_is_plan_only_and_allowed(
         ({"source": "vcs", "vcs": {"branch": "dev"}}, {"tracked_branch": "main"}, True),
         ({"source": "vcs", "vcs": {"branch": "main"}}, {}, True),
         ({"source": "vcs"}, {"tracked_branch": "main"}, True),
+        ({"source": "api"}, {"vcs_repo": REPO, "tracked_branch": "main"}, True),
+        ({}, {"vcs_repo": REPO, "tracked_branch": "main"}, True),
+        ({"source": "aws_connect"}, {"vcs_repo": REPO, "tracked_branch": "main"}, True),
+        ({"source": "vcs_push", "vcs": {"branch": "main"}}, {"vcs_repo": REPO, "tracked_branch": "main"}, False),
     ],
 )
 def test_apply_refusal(config_version: dict[str, Any], workspace: dict[str, Any], refused: bool) -> None:
     """Which config versions an apply-capable run may name."""
     assert (runs_service.apply_refusal(config_version, workspace) is not None) is refused
+
+
+def _refused_upload_v1(response) -> None:
+    """Assert a v1 refusal of an applyable upload to a workspace bound to a repository."""
+    assert response.status_code == 422, response.text
+    assert response.json()["error_code"] == workspaces_service.CONFIG_VERSION_VCS_WORKSPACE_CODE
+
+
+def _v2_upload(client, workspace_id: str, *, speculative: bool):
+    """Create a v2 configuration version the way `terraform plan` or `apply` does."""
+    body = {"data": {"type": "configuration-versions", "attributes": {"speculative": speculative}}}
+    return client.post(
+        f"{V2}/workspaces/{workspace_id}/configuration-versions",
+        content=json.dumps(body),
+        headers={"Content-Type": JSON_API},
+    )
+
+
+def test_v1_refuses_an_upload_to_a_workspace_bound_to_a_repository(auth_client, vcs_workspace):
+    """A v1 upload is never speculative, so a VCS workspace refuses it and stores nothing."""
+    workspace_id = vcs_workspace["workspace_id"]
+
+    _refused_upload_v1(auth_client.post(f"/api/v1/workspaces/{workspace_id}/config-versions", json={"size_bytes": 10}))
+    assert workspaces_service.list_config_versions(workspace_id) == []
+
+
+def test_v2_refuses_an_applyable_upload_to_a_workspace_bound_to_a_repository(auth_client, vcs_workspace):
+    """`terraform apply` through the cloud block cannot upload code a VCS workspace would apply."""
+    workspace_id = vcs_workspace["workspace_id"]
+
+    response = _v2_upload(auth_client, workspace_id, speculative=False)
+
+    assert response.status_code == 422, response.text
+    [error] = response.json()["errors"]
+    assert error["code"] == workspaces_service.CONFIG_VERSION_VCS_WORKSPACE_CODE
+    assert workspaces_service.list_config_versions(workspace_id) == []
+
+
+def test_v2_still_takes_a_speculative_upload_to_a_workspace_bound_to_a_repository(auth_client, vcs_workspace):
+    """`terraform plan` through the cloud block still plans a VCS workspace."""
+    response = _v2_upload(auth_client, vcs_workspace["workspace_id"], speculative=True)
+
+    assert response.status_code == 201, response.text
+    assert response.json()["data"]["attributes"]["speculative"] is True
+
+
+def test_both_apis_still_take_uploads_on_a_workspace_with_no_repository(auth_client, workspace):
+    """A workspace not bound to a repository applies what is uploaded, as before."""
+    workspace_id = workspace["workspace_id"]
+
+    v1 = auth_client.post(f"/api/v1/workspaces/{workspace_id}/config-versions", json={"size_bytes": 10})
+    v2 = _v2_upload(auth_client, workspace_id, speculative=False)
+
+    assert v1.status_code == 201, v1.text
+    assert v2.status_code == 201, v2.text
+
+
+def test_both_apis_refuse_to_apply_an_upload_already_on_a_workspace_bound_to_a_repository(
+    auth_client, vcs_workspace, state_machine
+):
+    """A version uploaded before the refusal, or before the repository was bound, still only plans."""
+    workspace_id = vcs_workspace["workspace_id"]
+    config_version_id = _config_version(workspace_id, "U1", source="api", speculative=False)
+
+    v1 = _refused_v1(_v1(auth_client, workspace_id, config_version_id, plan_only=False))
+    v2 = _refused_v2(_v2(auth_client, workspace_id, config_version_id, **{"auto-apply": True}))
+    planned = _v1(auth_client, workspace_id, config_version_id, plan_only=True)
+
+    assert "uploaded" in v1
+    assert "uploaded" in v2
+    assert planned.status_code == 201, planned.text
+    assert planned.json()["plan_only"] is True
+
+
+def test_v2_reads_back_an_ingested_version_as_github(auth_client, vcs_workspace):
+    """A push's or a pull request's version reads as `github` over v2, the legacy `vcs` too."""
+    workspace_id = vcs_workspace["workspace_id"]
+    ids = [
+        _config_version(workspace_id, "P1", source="vcs_push", branch="main", speculative=False),
+        _config_version(workspace_id, "P2", source="vcs_pr", pr_number=3, speculative=True),
+        _config_version(workspace_id, "P3", source="vcs", branch="main"),
+    ]
+
+    for config_version_id in ids:
+        response = auth_client.get(f"{V2}/configuration-versions/{config_version_id}")
+        assert response.status_code == 200, response.text
+        assert response.json()["data"]["attributes"]["source"] == "github"
+
+
+def test_backfill_splits_legacy_vcs_rows_and_is_idempotent(vcs_workspace):
+    """Legacy `vcs` rows become `vcs_pr` and speculative or `vcs_push`; other rows are left alone."""
+    workspace_id = vcs_workspace["workspace_id"]
+    pull_request = _config_version(workspace_id, "L1", pr_number=121)
+    push = _config_version(workspace_id, "L2", branch="main")
+    uploaded = _config_version(workspace_id, "L3", source="api", speculative=False)
+    table = boto3.resource("dynamodb", region_name=REGION).Table(local_table_name(CONFIG_VERSIONS, ENVIRONMENT))
+    rows = repositories.config_versions(get_settings())
+
+    dry = backfill(table)
+    assert (dry["eligible"], dry["pull_requests"], dry["pushes"], dry["updated"]) == (2, 1, 1, 0)
+    assert (rows.get({"config_version_id": pull_request}) or {})["source"] == "vcs"
+
+    after = None
+    updated = 0
+    for _ in range(10):
+        result = backfill(table, write=True, page_size=1, max_pages=1, after=after)
+        updated += result["updated"]
+        after = result["next_after"]
+        if after is None:
+            break
+
+    assert after is None
+    assert updated == 2
+    pr_row = rows.get({"config_version_id": pull_request}) or {}
+    push_row = rows.get({"config_version_id": push}) or {}
+    upload_row = rows.get({"config_version_id": uploaded}) or {}
+    assert (pr_row["source"], pr_row["speculative"]) == ("vcs_pr", True)
+    assert (push_row["source"], push_row["speculative"]) == ("vcs_push", False)
+    assert (upload_row["source"], upload_row["speculative"]) == ("api", False)
+    assert backfill(table, write=True)["updated"] == 0
+
+
+class _RecordedConfirmations:
+    """Stands in for the Step Functions client, recording confirmations and passing every other call through."""
+
+    def __init__(self, factory: Any) -> None:
+        """Start with no confirmations.
+
+        Args:
+            factory: The real client factory, which every other call goes through.
+        """
+        self.factory = factory
+        self.client: Any = None
+        self.tokens: list[str] = []
+
+    def bind(self, settings: Any) -> _RecordedConfirmations:
+        """Stand in for the client factory, keeping the real client for every other call.
+
+        Args:
+            settings: The settings the real factory takes.
+
+        Returns:
+            This recorder.
+        """
+        self.client = self.factory(settings)
+        return self
+
+    def __getattr__(self, name: str) -> Any:
+        """Send every call but the confirmation to the moto backed client.
+
+        Args:
+            name: The client method asked for.
+
+        Returns:
+            The real client's attribute.
+        """
+        return getattr(self.client, name)
+
+    def send_task_success(self, **kwargs: Any) -> None:
+        """Record the confirmed task token.
+
+        Args:
+            **kwargs: The `SendTaskSuccess` request.
+        """
+        self.tokens.append(str(kwargs["taskToken"]))
+
+
+@pytest.fixture
+def sent(monkeypatch) -> _RecordedConfirmations:
+    """The confirmations sent to Step Functions, recorded instead of sent."""
+    recorder = _RecordedConfirmations(runs_service._stepfunctions)  # pyright: ignore[reportPrivateUsage]
+    monkeypatch.setattr(runs_service, "_stepfunctions", recorder.bind)
+    return recorder
+
+
+def _awaiting_run_on_a_pull_request(auth_client, workspace_id: str) -> str:
+    """A run planned and awaiting confirmation whose config version turned out to be a pull request's.
+
+    The run is created on a tracked branch version, which passes the create check,
+    and the row is then rewritten as the pull request version a run created before
+    the check could have named.
+    """
+    config_version_id = _config_version(workspace_id, "C1", branch="main", speculative=False)
+    created = _v1(auth_client, workspace_id, config_version_id, plan_only=False)
+    assert created.status_code == 201, created.text
+    run_id = str(created.json()["run_id"])
+    _config_version(workspace_id, "C1", pr_number=121)
+    runs_service.record_phase_result(
+        run_id,
+        {"phase": "plan", "exit_code": 0, "changes": {"add": 1, "change": 0, "destroy": 0}, "error": ""},
+    )
+    return run_id
+
+
+def _deliver_token(run_id: str) -> None:
+    """Hand the run's confirmation task token to the consumer, as the state machine does."""
+    body = {"kind": confirmations.CONFIRMATION_KIND, "run_id": run_id, "task_token": TASK_TOKEN}
+    confirmations.handle_record({"messageId": f"msg-{run_id}", "body": json.dumps(body)})
+
+
+def test_auto_apply_holds_a_run_whose_config_version_may_only_be_planned(
+    auth_client, vcs_workspace, state_machine, sent
+):
+    """A run created before the create check, on a pull request's version, never auto-applies."""
+    run_id = _awaiting_run_on_a_pull_request(auth_client, vcs_workspace["workspace_id"])
+
+    _deliver_token(run_id)
+
+    stored = runs_service.get_run(run_id)
+    assert stored["status"] == "awaiting_confirmation"
+    assert stored["auto_apply"] is False
+    assert not stored.get("decision")
+    assert sent.tokens == []
+
+
+def test_both_apis_refuse_to_confirm_a_run_whose_config_version_may_only_be_planned(
+    auth_client, vcs_workspace, state_machine, sent
+):
+    """A person confirming the held run gets the same 422 the create check gives, over v1 and v2."""
+    workspace_id = vcs_workspace["workspace_id"]
+    patched = auth_client.patch(f"/api/v1/workspaces/{workspace_id}", json={"auto_apply": False})
+    assert patched.status_code == 200, patched.text
+    run_id = _awaiting_run_on_a_pull_request(auth_client, workspace_id)
+    _deliver_token(run_id)
+
+    v1 = _refused_v1(auth_client.post(f"{V1_RUNS}/{run_id}/confirm"))
+    v2 = _refused_v2(auth_client.post(f"{V2}/runs/{run_id}/actions/apply"))
+
+    assert "pull request #121" in v1
+    assert "pull request #121" in v2
+    stored = runs_service.get_run(run_id)
+    assert stored["status"] == "awaiting_confirmation"
+    assert stored["confirm_task_token"] == TASK_TOKEN
+    assert sent.tokens == []
+
+
+def test_confirming_a_run_on_the_tracked_branch_still_applies(auth_client, vcs_workspace, state_machine, sent):
+    """The re-check passes merged code through, so a person's confirmation still applies it."""
+    workspace_id = vcs_workspace["workspace_id"]
+    patched = auth_client.patch(f"/api/v1/workspaces/{workspace_id}", json={"auto_apply": False})
+    assert patched.status_code == 200, patched.text
+    config_version_id = _config_version(workspace_id, "C2", branch="main", speculative=False)
+    run_id = str(_v1(auth_client, workspace_id, config_version_id, plan_only=False).json()["run_id"])
+    runs_service.record_phase_result(
+        run_id,
+        {"phase": "plan", "exit_code": 0, "changes": {"add": 1, "change": 0, "destroy": 0}, "error": ""},
+    )
+    _deliver_token(run_id)
+
+    response = auth_client.post(f"{V1_RUNS}/{run_id}/confirm")
+
+    assert response.status_code == 200, response.text
+    assert runs_service.get_run(run_id)["status"] == "applying"
+    assert sent.tokens == [TASK_TOKEN]

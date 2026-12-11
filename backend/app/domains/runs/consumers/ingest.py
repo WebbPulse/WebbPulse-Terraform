@@ -297,9 +297,12 @@ def _ensure_config_version(
     The row is written after the copy, so an `uploaded` row always has its object,
     and an existing row means both are already done. The row also carries the
     commit it came from and the README for the workspace's working directory, so
-    the overview shows it without reopening the tarball or calling GitHub.
+    the overview shows it without reopening the tarball or calling GitHub. A pull
+    request's version is `vcs_pr` and speculative, a push's `vcs_push`, so no run can
+    later apply a pull request's code through the API.
     """
     workspace_id = str(workspace["workspace_id"])
+    is_pr = upload["event"] == PULL_REQUEST_EVENT
     table = repositories.config_versions(settings)
     if table.get({"config_version_id": config_version_id}, consistent=True):
         return
@@ -317,7 +320,8 @@ def _ensure_config_version(
         "key": key,
         "status": "uploaded",
         "size_bytes": int(upload["size_bytes"]),
-        "source": "vcs",
+        "source": SOURCE_PR if is_pr else SOURCE_PUSH,
+        "speculative": is_pr,
         "upload_id": str(upload["upload_id"]),
         "created_at": str(upload["created_at"]),
         "vcs": {
@@ -500,7 +504,9 @@ def handle_record(record: Mapping[str, Any], *, settings: Settings | None = None
     record and a size the record does not declare are logged and dropped. A
     matched workspace whose configuration keeps it from running is skipped rather
     than failing its siblings, and the skip is reported as a failure. An upload that
-    starts no run and was not superseded is reported from here.
+    starts no run and was not superseded is reported from here. A push whose run the
+    control plane refuses to let apply, as when the workspace's tracked branch moved
+    after the match, is skipped with the refusal as its reason rather than retried.
 
     Raises:
         MalformedIngest: The body is not a usable object created event.
@@ -570,6 +576,17 @@ def handle_record(record: Mapping[str, Any], *, settings: Settings | None = None
             run_id = _run_for_workspace(workspace, upload, skipped=skipped, settings=resolved)
         except workspace_reads.RunRoleMissing:
             skipped.append(_skip(workspace, NO_RUN_ROLE_REASON))
+            continue
+        except service.ConfigVersionPlanOnly as error:
+            skipped.append(_skip(workspace, str(error)))
+            _log.warning(
+                "Skipped a workspace whose run on this upload could only plan.",
+                extra={
+                    "event": "runs.ingest.plan_only",
+                    "workspace_id": str(workspace["workspace_id"]),
+                    "upload_id": upload_id,
+                },
+            )
             continue
         if run_id is None:
             superseded = True
