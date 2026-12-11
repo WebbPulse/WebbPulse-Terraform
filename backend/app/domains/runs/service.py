@@ -2439,6 +2439,68 @@ def mark_base_retired(run_id: str, base_branch: str, head_sha: str, *, settings:
     return True
 
 
+REPORTED_STATUS_ATTRIBUTE: Final = "reported_status"
+"""The run attribute holding the terminal status GitHub was last settled with."""
+
+RECONCILE_ATTEMPTS_ATTRIBUTE: Final = "reconcile_attempts"
+"""The run attribute counting the reconcile sweeps that failed to report it."""
+
+
+def mark_reported(run_id: str, status: str, *, settings: Settings | None = None) -> bool:
+    """Record on a finished run that its terminal status is settled with GitHub.
+
+    The write holds only while the run still has `status` and does not already carry
+    it as reported, so a late stamp never covers a newer status and a repeat report
+    writes nothing. The status is untouched, so the stream record this write makes is
+    dropped by the reports consumer.
+
+    Args:
+        run_id: The run that was reported.
+        status: The terminal status that reached GitHub, or that GitHub refused for good.
+        settings: The environment's settings.
+
+    Returns:
+        Whether this call stamped the run.
+    """
+    resolved = settings or get_settings()
+    try:
+        _runs(resolved).update(
+            {"run_id": run_id},
+            update_expression="SET #reported = :status",
+            expression_values={":status": status},
+            expression_names={"#reported": REPORTED_STATUS_ATTRIBUTE},
+            condition=Attr("status").eq(status)
+            & (Attr(REPORTED_STATUS_ATTRIBUTE).not_exists() | Attr(REPORTED_STATUS_ATTRIBUTE).ne(status)),
+        )
+    except ConditionFailed:
+        return False
+    return True
+
+
+def record_reconcile_attempt(run_id: str, *, settings: Settings | None = None) -> bool:
+    """Count one reconcile sweep that could not report a run.
+
+    Args:
+        run_id: The run the sweep failed to report.
+        settings: The environment's settings.
+
+    Returns:
+        Whether the run still existed to count against.
+    """
+    resolved = settings or get_settings()
+    try:
+        _runs(resolved).update(
+            {"run_id": run_id},
+            update_expression="ADD #attempts :one",
+            expression_values={":one": 1},
+            expression_names={"#attempts": RECONCILE_ATTEMPTS_ATTRIBUTE},
+            condition=Attr("run_id").exists(),
+        )
+    except ConditionFailed:
+        return False
+    return True
+
+
 def render_run(item: dict[str, Any]) -> dict[str, Any]:
     """Strip the stored-only fields a run row carries.
 
@@ -2453,6 +2515,8 @@ def render_run(item: dict[str, Any]) -> dict[str, Any]:
         api_credentials.HASH_ATTRIBUTE,
         run_options.SEALED_ATTRIBUTE,
         "collection",
+        REPORTED_STATUS_ATTRIBUTE,
+        RECONCILE_ATTEMPTS_ATTRIBUTE,
     }
     return {field: value for field, value in item.items() if field not in hidden}
 
@@ -2479,6 +2543,8 @@ __all__ = [
     "FAILURE_LOG_EVENTS",
     "MAX_RUN_PAGE_SIZE",
     "NON_TERMINAL_STATUSES",
+    "RECONCILE_ATTEMPTS_ATTRIBUTE",
+    "REPORTED_STATUS_ATTRIBUTE",
     "RUN_ID_PREFIX",
     "RUN_TOKEN_TTL",
     "SAVED_PLAN_STALE_MESSAGE",
@@ -2523,6 +2589,7 @@ __all__ = [
     "log_key",
     "log_stream_name",
     "mark_base_retired",
+    "mark_reported",
     "mark_superseded",
     "outputs_key",
     "plan_json_key",
@@ -2531,6 +2598,7 @@ __all__ = [
     "record_commit_message",
     "record_phase_result",
     "record_pull_request",
+    "record_reconcile_attempt",
     "release_semaphore",
     "render_run",
     "run_bundle",

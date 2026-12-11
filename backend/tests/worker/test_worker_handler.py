@@ -32,6 +32,17 @@ CONSUMERS = {
     "run-notifications": "runs",
     "vcs-run-reports": "runs",
     "registry-ingest": "registry",
+    "vcs-run-reconcile": "reconcile",
+}
+
+SCHEDULED_EVENT = {
+    "version": "0",
+    "id": "e-1",
+    "detail-type": "Scheduled Event",
+    "source": "aws.events",
+    "time": "2026-12-10T02:00:00Z",
+    "resources": ["arn:aws:events:us-west-2:123456789012:rule/webbpulse-terraform-staging-vcs-run-reconcile"],
+    "detail": {},
 }
 
 
@@ -82,7 +93,38 @@ def test_every_alias_names_its_consumer() -> None:
     """The alias table is the contract the Terraform side builds its aliases from."""
     assert {alias: route.consume.__name__.lstrip("_") for alias, route in worker.ROUTES.items()} == CONSUMERS
     assert worker.ROUTES["vcs-run-reports"].source == "aws:dynamodb"
-    assert {route.source for alias, route in worker.ROUTES.items() if alias != "vcs-run-reports"} == {"aws:sqs"}
+    assert worker.ROUTES["vcs-run-reconcile"].source == "aws.events"
+    batch_aliases = {alias for alias in worker.ROUTES if alias not in ("vcs-run-reports", "vcs-run-reconcile")}
+    assert {worker.ROUTES[alias].source for alias in batch_aliases} == {"aws:sqs"}
+
+
+def test_a_scheduled_event_runs_the_reconcile_sweep(monkeypatch: pytest.MonkeyPatch, settings: Settings) -> None:
+    """The reconcile alias hands a scheduled event to the sweep and answers its counts."""
+    swept: list[Settings] = []
+
+    def fake_sweep(*, settings: Settings) -> dict[str, int]:
+        """Record the sweep and answer fixed counts."""
+        swept.append(settings)
+        return {"found": 1, "reported": 1, "failed": 0}
+
+    monkeypatch.setattr(worker.reconcile, "sweep", fake_sweep)
+
+    result = worker.dispatch(SCHEDULED_EVENT, f"{FUNCTION_ARN}:vcs-run-reconcile", settings=settings)
+
+    assert result == {"found": 1, "reported": 1, "failed": 0}
+    assert swept == [settings]
+
+
+def test_the_schedule_and_the_batches_never_cross(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A batch on the reconcile alias, or a scheduled event on a batch alias, raises before any sweep."""
+    monkeypatch.setattr(worker.reconcile, "sweep", lambda **_kwargs: pytest.fail("swept"))
+
+    with pytest.raises(worker.UnexpectedEventSourceError):
+        worker.handler({"Records": [_cleanup("m-1")]}, _context("vcs-run-reconcile"))
+    with pytest.raises(worker.UnexpectedEventSourceError):
+        worker.handler({"source": "aws.s3"}, _context("vcs-run-reconcile"))
+    with pytest.raises(worker.UnexpectedEventSourceError):
+        worker.handler(SCHEDULED_EVENT, _context("vcs-run-reports"))
 
 
 @pytest.mark.usefixtures("settings")
