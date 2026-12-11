@@ -75,5 +75,11 @@ module "provider_mirror" {
       noncurrent_version_expiration_days     = 1
       abort_incomplete_multipart_upload_days = 1
     }
+    expire-engines = {
+      prefix                                 = "engines/"
+      expiration_days                        = var.provider_mirror_retention_days
+      noncurrent_version_expiration_days     = 1
+      abort_incomplete_multipart_upload_days = 1
+    }
   }
 }

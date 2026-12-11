@@ -22,7 +22,7 @@ from typing import TYPE_CHECKING, Callable, cast
 import boto3
 import httpx
 
-from app import engine, identity, install, isolation, provider_mirror, provider_release, workspace
+from app import engine, engine_mirror, identity, install, isolation, provider_mirror, provider_release, workspace
 from app.api import ApiError, RunnerApi, build_client
 from app.credential_files import CredentialFiles
 from app.heartbeat import Heartbeat
@@ -216,6 +216,22 @@ def _mirror(
             mirror.capture(engine_directory, Path(cache), directory)
 
     return restored, capture
+
+
+def _engine_store(env: RunnerEnv, clients: Clients, sink: CloudWatchLogSink) -> install.ReleaseStore | None:
+    """The engine release mirror, which shares the provider mirror's bucket, or None without one.
+
+    Args:
+        env: The runner environment naming the bucket.
+        clients: The clients, whose S3 client reaches the bucket.
+        sink: Where the mirror reports.
+
+    Returns:
+        The mirror, or None when there is no bucket or S3 client.
+    """
+    if not env.provider_mirror_bucket or clients.s3 is None:
+        return None
+    return engine_mirror.EngineMirror(clients.s3, env.provider_mirror_bucket, sink.write)
 
 
 def _run_plan(
@@ -487,7 +503,14 @@ def _run_engine(
     `init_environment` is the registry credential and CLI config, for `init` alone.
     """
     try:
-        binary = install.ensure_engine(bundle.engine, bundle.engine_version, directory / "engines", clients.http, sink)
+        binary = install.ensure_engine(
+            bundle.engine,
+            bundle.engine_version,
+            directory / "engines",
+            clients.http,
+            sink,
+            _engine_store(env, clients, sink),
+        )
     except install.InstallError as error:
         raise PhaseFailure("EngineInstallFailed", str(error)) from error
     runner = engine.EngineRunner(bundle.engine, engine_directory, environment, sink, binary, interrupt, user)
