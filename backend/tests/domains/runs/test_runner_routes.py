@@ -1139,3 +1139,16 @@ def test_the_run_role_session_name_keeps_the_workspace_prefix_within_the_sts_lim
     assert session_name.startswith(f"{run_id}-apply@e2e-123456789-")
     assert fnmatch.fnmatchcase(session_name, "run-*@e2e-*")
     assert not fnmatch.fnmatchcase(vending.run_role_session_name(run_id, "plan", "prod-network"), "run-*@e2e-*")
+
+
+def test_an_init_failure_writes_its_cause_onto_the_run(runner_client, created_run, stepfunctions):
+    """`InitFailed` keeps its name and carries the runner's line naming the registry outage."""
+    cause = "init exited 1 after 3 attempts: registry.terraform.io failed (502)."
+    response = runner_client.post(
+        f"{BASE}/{created_run['run_id']}/phase-result",
+        json={"phase": "plan", "exit_code": 1, "changes": {}, "error": cause, "error_name": "InitFailed"},
+    )
+    assert response.status_code == 200, response.text
+    (failure,) = stepfunctions.failures
+    assert failure["error"] == "InitFailed"
+    assert runs_service.get_run(created_run["run_id"])["error"] == f"The run failed with InitFailed: {cause}"

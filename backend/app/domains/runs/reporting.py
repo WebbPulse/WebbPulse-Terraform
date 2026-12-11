@@ -49,7 +49,7 @@ import time
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import Any, Final, Literal, TypedDict
+from typing import TYPE_CHECKING, Any, Final, Literal, TypedDict
 
 import httpx
 from boto3.dynamodb.conditions import Attr, Key
@@ -71,8 +71,11 @@ from app.common.github.loader import github_app_settings
 from app.common.workspaces import reads as workspace_reads
 from app.common.workspaces import vcs as workspace_vcs
 
-from . import service
+from . import check_text, service
 from .vcs import PULL_REQUEST_EVENT
+
+if TYPE_CHECKING:
+    from .schemas.run import Phase
 
 MERGE_COMMIT_PARENTS: Final = 2
 """The parents a merge commit has at least."""
@@ -103,6 +106,9 @@ COMMENT_POLL_SECONDS: Final = 1.0
 COMMENT_ROUNDS: Final = 3
 """How many times one report reads the runs and writes the comment before leaving it to the next."""
 SUPERSEDED_TITLE: Final = "Superseded by a newer commit"
+
+FAILURE_PHASES: Final[tuple[Phase, ...]] = ("apply", "plan")
+"""The phases an errored run's log is searched in, the later first, since an apply only runs once its plan succeeded."""
 
 ACTIVE: Final = frozenset({"planning", "planned", "applying"})
 TITLES: Final = {
@@ -187,7 +193,9 @@ def counts_line(run: Mapping[str, Any]) -> str:
         return f"Apply: {applied[0]} added, {applied[1]} changed, {applied[2]} destroyed."
     planned = _counts(run.get("changes"))
     if planned is None:
-        return "Plan not finished yet."
+        return (
+            "Plan did not finish." if str(run.get("status")) in service.TERMINAL_STATUSES else "Plan not finished yet."
+        )
     if planned == (0, 0, 0):
         return "Terraform plan: no changes."
     return f"Terraform plan: {planned[0]} to add, {planned[1]} to change, {planned[2]} to destroy."
@@ -755,6 +763,48 @@ def record_pull_request(reader: GitHubReader, run: Mapping[str, Any], sha: str, 
     service.record_pull_request(str(run["run_id"]), number, url, settings=settings)
 
 
+def planned_changes(run: Mapping[str, Any], *, settings: Settings) -> list[dict[str, Any]]:
+    """The resource changes a run's finished plan stored, or none before it finished or without its plan JSON.
+
+    Args:
+        run: The run.
+        settings: The settings.
+
+    Returns:
+        The summarised plan's `resource_changes`, addresses and actions with values redacted.
+    """
+    if run.get("changes") is None:
+        return []
+    try:
+        plan = service.run_plan(str(run["run_id"]), settings=settings)
+    except (service.PlanNotFoundError, ValueError):
+        return []
+    return list(plan.get("resource_changes") or [])
+
+
+def check_summary(run: Mapping[str, Any], *, settings: Settings) -> str:
+    """A workspace check's summary: the counts, the run's error, and an errored phase's first error line.
+
+    Args:
+        run: The run.
+        settings: The settings.
+
+    Returns:
+        The summary Markdown.
+    """
+    parts = [counts_line(run)]
+    if run.get("error"):
+        parts.append(str(run["error"]))
+    if str(run.get("status")) == "errored":
+        run_id = str(run["run_id"])
+        for phase in FAILURE_PHASES:
+            line = service.failure_line(run_id, phase, settings=settings)
+            if line:
+                parts.append(f"First error in the {phase} log: {check_text.code(line)}")
+                break
+    return "\n\n".join(parts)
+
+
 def publish(reader: GitHubReader, run: Mapping[str, Any], *, settings: Settings) -> str:
     """Report one run: its own check, the commit's aggregate and the pull request comment.
 
@@ -768,15 +818,13 @@ def publish(reader: GitHubReader, run: Mapping[str, Any], *, settings: Settings)
     name = f"{CHECK_NAME}/{workspace_name}"
     state = check_state(run)
     url = run_url(settings, run)
-    summary = counts_line(run)
-    if run.get("error"):
-        summary = f"{summary}\n\n{run['error']}"
+    text = check_text.render(str(run.get("message") or ""), planned_changes(run, settings=settings))
     upsert_check_run(
         reader,
         sha,
         name,
         state,
-        CheckRunOutput(title=state.title, summary=summary, text=str(run.get("message") or "") or None),
+        CheckRunOutput(title=state.title, summary=check_summary(run, settings=settings), text=text),
         details_url=url,
         external_id=str(run["run_id"]),
     )
@@ -1148,6 +1196,7 @@ def report_run(run_id: str, *, image: Mapping[str, Any] | None = None, settings:
 __all__ = [
     "CHECK_NAME",
     "COMMENT_MARKER",
+    "FAILURE_PHASES",
     "STACKED_TITLE",
     "STACKED_UNKNOWN_TITLE",
     "CheckState",
@@ -1159,12 +1208,14 @@ __all__ = [
     "aggregate_state",
     "app_reader",
     "check_state",
+    "check_summary",
     "comment_body",
     "commit_of",
     "commit_runs",
     "counts_line",
     "head_commit",
     "http_client",
+    "planned_changes",
     "publish",
     "publish_comment",
     "publish_upload",
