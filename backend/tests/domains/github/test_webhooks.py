@@ -431,3 +431,102 @@ def test_the_dedupe_record_outlives_the_window():
     """A replay inside the window must find its record, so the record lasts longer than the window."""
 
     assert RECORD_TTL > MAX_DELIVERY_AGE
+
+
+def rerequested(
+    event: str = "check_run",
+    *,
+    name: str = "webbpulse-terraform/infra",
+    head_repository: int = REPOSITORY_ID,
+    head: str = SHA,
+    action: str = "rerequested",
+) -> dict[str, Any]:
+    """A `check_run` or `check_suite` re-run of the App's check on pull request 7's head."""
+    now = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    pulls = [
+        {
+            "number": 7,
+            "head": {"sha": head, "ref": "feature", "repo": {"id": head_repository}},
+            "base": {"sha": BEFORE, "ref": "main", "repo": {"id": REPOSITORY_ID}},
+        }
+    ]
+    check: dict[str, Any] = {"head_sha": SHA, "pull_requests": pulls}
+    if event == "check_run":
+        check |= {"name": name, "status": "completed", "conclusion": "failure", "completed_at": now}
+    else:
+        check |= {"updated_at": now}
+    return {
+        "action": action,
+        event: check,
+        "repository": {"id": REPOSITORY_ID, "full_name": REPO, "default_branch": "staging"},
+        "installation": {"id": INSTALLATION_ID},
+        "sender": {"login": "octocat"},
+    }
+
+
+def test_a_rerun_of_a_workspace_check_is_queued_as_its_pull_request(client, queue):
+    """Re-running `webbpulse-terraform/<workspace>` plans the pull request's head again, scoped to that workspace."""
+    assert send(client, "check_run", rerequested(), delivery="d-rerun").status_code == 202
+    [message] = queued(queue)
+    assert message["event"] == "pull_request"
+    assert message["ref"] == "refs/pull/7/merge"
+    assert message["pr_number"] == 7
+    assert message["head_sha"] == SHA
+    assert message["base_branch"] == "main"
+    assert message["default_branch"] == "staging"
+    assert message["base_changed"] is False
+    assert message["rerun_check"] == "webbpulse-terraform/infra"
+    assert message["rerun_workspace"] == "infra"
+    assert parse_message({"body": json.dumps(message)})["delivery"] == "d-rerun"
+
+
+@pytest.mark.parametrize(
+    ("event", "name"), [("check_suite", "ignored"), ("check_run", "webbpulse-terraform")], ids=["suite", "aggregate"]
+)
+def test_a_rerun_of_the_suite_or_aggregate_replans_every_workspace(client, queue, event, name):
+    """ "Re-run all checks", or the aggregate check, is queued unscoped under the aggregate's name."""
+    assert send(client, event, rerequested(event, name=name)).status_code == 202
+    [message] = queued(queue)
+    assert message["rerun_check"] == "webbpulse-terraform"
+    assert message["rerun_workspace"] is None
+    assert message["pr_number"] == 7
+
+
+@pytest.mark.parametrize(
+    ("event", "payload"),
+    [
+        ("check_run", rerequested(head_repository=999)),
+        ("check_run", rerequested(name="ci/build")),
+        ("check_run", rerequested(name="webbpulse-terraform/")),
+        ("check_run", rerequested(action="created")),
+        ("check_suite", rerequested("check_suite", action="requested")),
+        ("check_run", {**rerequested(), "check_run": {**rerequested()["check_run"], "pull_requests": []}}),
+    ],
+    ids=["fork", "other-check", "empty-workspace", "created", "suite-requested", "no-pull-request"],
+)
+def test_reruns_the_bridge_ignores_are_acknowledged(client, queue, event, payload):
+    """A fork's check, another check, an action other than a re-run and a check with no pull request queue nothing."""
+    assert send(client, event, payload).status_code == 202
+    assert queued(queue) == []
+
+
+def test_a_rerun_prefers_the_pull_request_still_headed_by_the_commit():
+    """Of several pull requests listed, the one whose head is still the check's commit is planned."""
+    payload = rerequested()
+    moved = {
+        **payload["check_run"]["pull_requests"][0],
+        "number": 3,
+        "head": {"sha": BEFORE, "repo": {"id": REPOSITORY_ID}},
+    }
+    payload["check_run"]["pull_requests"].insert(0, moved)
+    message = delivery_message("check_run", "d-1", payload)
+    assert message is not None
+    assert message["pr_number"] == 7
+
+
+def test_a_rerun_of_a_check_older_than_the_window_is_dropped(client, queue):
+    """A re-run is placed by its check's `completed_at`, so a replayed old body is refused."""
+    payload = rerequested()
+    payload["check_run"]["completed_at"] = "2020-01-01T00:00:00Z"
+    assert send(client, "check_run", payload).status_code == 202
+    assert queued(queue) == []
