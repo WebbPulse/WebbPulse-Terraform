@@ -1,12 +1,12 @@
 /** The signed in shell: a left rail of navigation and the routed page beside it. */
 
+import { Button } from '@webbpulse/ui';
 import { useState } from 'react';
 import { Outlet, useMatch, useNavigate } from 'react-router-dom';
 import { useAuth } from '@webbpulse/auth/react';
 
 import { ThemeToggle } from '../theme';
 import { BrandMark, Wordmark } from './Brand';
-import { Button } from './Button';
 import { LegalFooter } from './LegalFooter';
 import { RailGroupLabel, RailLink } from './RailLink';
 import { RouteErrorBoundary } from './RouteErrorBoundary';

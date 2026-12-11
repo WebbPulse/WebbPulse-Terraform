@@ -6,7 +6,7 @@
  * and the side column carries the usage snippet and where the version came from.
  */
 
-import { Dialog, Spinner, Tabs } from '@webbpulse/ui';
+import { Button, Dialog, Spinner, Table, Tabs } from '@webbpulse/ui';
 import { useState } from 'react';
 import {
   Link,
@@ -27,16 +27,12 @@ import {
   type ModuleVersion,
 } from '../../api';
 import {
-  Button,
   CodeBlock,
   ErrorNotice,
   INPUT_CLASS,
   PageHeader,
   RelativeTime,
-  Table,
-  Td,
-  Th,
-  Tr,
+  cellClass,
   formatBytes,
   useIsAdmin,
   Markdown,
@@ -343,7 +339,8 @@ function ModuleActions({ module }: { module: Module }): React.ReactElement {
     <>
       {module.vcs_repo === null || module.vcs_repo === undefined ? null : (
         <Button
-          busy={resync.isMutating}
+          variant="outline"
+          loading={resync.isMutating}
           busyLabel="Queueing resync"
           title="Import every version tag in the repository that is not published yet"
           onClick={() => {
@@ -359,7 +356,7 @@ function ModuleActions({ module }: { module: Module }): React.ReactElement {
         </Button>
       )}
       <Button
-        variant="danger"
+        variant="destructive-outline"
         onClick={() => {
           setConfirming(true);
         }}
@@ -401,8 +398,8 @@ function ModuleActions({ module }: { module: Module }): React.ReactElement {
               Cancel
             </Button>
             <Button
-              variant="danger"
-              busy={remove.isMutating}
+              variant="destructive-outline"
+              loading={remove.isMutating}
               busyLabel="Deleting module"
               onClick={() => {
                 void remove
@@ -648,53 +645,58 @@ function VersionsTable({
     return <Notice>No versions yet.</Notice>;
   }
   return (
-    <Table label="Versions">
-      <thead>
-        <tr>
-          <Th>Version</Th>
-          <Th>Status</Th>
-          <Th>Commit</Th>
-          <Th>Created</Th>
-        </tr>
-      </thead>
-      <tbody>
-        {module.versions.map((version) => (
-          <Tr key={version.version}>
-            <Td>
-              <Link
-                to={modulePagePath(module, version.version)}
-                onClick={(event) => {
-                  event.preventDefault();
-                  onSelect(version.version);
-                }}
-                aria-current={
-                  version.version === selected?.version ? 'true' : undefined
-                }
-                className="font-mono text-xs text-text-strong hover:text-accent hover:underline"
-              >
-                {version.version}
-              </Link>
-            </Td>
-            <Td>
-              <span className="flex flex-col items-start gap-1">
-                <VersionStatusBadge status={version.status} />
-                {version.status === 'failed' && version.error ? (
-                  <span className="max-w-md font-mono text-[11px] text-danger">
-                    {version.error}
-                  </span>
-                ) : null}
-              </span>
-            </Td>
-            <Td className="font-mono text-xs text-text-muted">
-              {version.sha.slice(0, 7)}
-            </Td>
-            <Td className="text-xs whitespace-nowrap text-text-faint">
-              <RelativeTime iso={version.created_at} />
-            </Td>
-          </Tr>
-        ))}
-      </tbody>
-    </Table>
+    <Table
+      label="Versions"
+      rows={module.versions}
+      rowKey={(version) => version.version}
+      columns={[
+        {
+          key: 'version',
+          header: 'Version',
+          cell: (version) => (
+            <Link
+              to={modulePagePath(module, version.version)}
+              onClick={(event) => {
+                event.preventDefault();
+                onSelect(version.version);
+              }}
+              aria-current={
+                version.version === selected?.version ? 'true' : undefined
+              }
+              className="font-mono text-xs text-text-strong hover:text-accent hover:underline"
+            >
+              {version.version}
+            </Link>
+          ),
+        },
+        {
+          key: 'status',
+          header: 'Status',
+          cell: (version) => (
+            <span className="flex flex-col items-start gap-1">
+              <VersionStatusBadge status={version.status} />
+              {version.status === 'failed' && version.error ? (
+                <span className="max-w-md font-mono text-[11px] text-danger">
+                  {version.error}
+                </span>
+              ) : null}
+            </span>
+          ),
+        },
+        {
+          key: 'commit',
+          header: 'Commit',
+          cellClassName: cellClass('font-mono text-xs text-text-muted'),
+          cell: (version) => version.sha.slice(0, 7),
+        },
+        {
+          key: 'created',
+          header: 'Created',
+          cellClassName: cellClass('text-xs whitespace-nowrap text-text-faint'),
+          cell: (version) => <RelativeTime iso={version.created_at} />,
+        },
+      ]}
+    />
   );
 }
 

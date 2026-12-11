@@ -1,11 +1,9 @@
 /** The error boundary around the routes, reset by navigating away. */
 
-import { Spinner } from '@webbpulse/ui';
+import { Button, Spinner } from '@webbpulse/ui';
 import type { ReactNode } from 'react';
 import { useLocation } from 'react-router-dom';
 import { ErrorBoundary, type ErrorFallbackProps } from '@webbpulse/app-shell';
-
-import { Button } from './Button';
 
 /** Props for {@link RouteErrorBoundary}. */
 export interface RouteErrorBoundaryProps {
@@ -64,7 +62,7 @@ export function RouteErrorFallback({
           ? 'Reload to pick up the latest version of the page.'
           : 'This page failed to load. Try again, or go to another page.'}
       </p>
-      <Button className="mt-6" onClick={retry}>
+      <Button variant="outline" className="mt-6" onClick={retry}>
         {isChunkError ? 'Reload' : 'Try again'}
       </Button>
     </div>

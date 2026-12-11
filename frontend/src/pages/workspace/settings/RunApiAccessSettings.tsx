@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useState } from 'react';
 import { useMutationWithRefetch } from '@webbpulse/api-client/react';
+import { Button } from '@webbpulse/ui';
 
 import {
   api as defaultApi,
@@ -9,7 +10,7 @@ import {
   type TerraformApi,
   type Workspace,
 } from '../../../api';
-import { Button, ErrorNotice, useIsAdmin } from '../../../components';
+import { ErrorNotice, useIsAdmin } from '../../../components';
 
 /** Every scope a run's API key may hold, in the order the backend stores them. */
 const RUN_API_TOKEN_SCOPES: readonly RunApiTokenScope[] = [
@@ -192,7 +193,7 @@ export function RunApiAccessSettings({
             <Button
               type="submit"
               variant="primary"
-              busy={isMutating}
+              loading={isMutating}
               busyLabel="Saving run API access"
               disabled={!changed}
             >

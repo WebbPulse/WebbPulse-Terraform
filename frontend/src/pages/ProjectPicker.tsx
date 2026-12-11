@@ -1,10 +1,11 @@
 /** The project select a workspace's create form and settings share. */
 
+import { Field } from '@webbpulse/ui';
 import { usePolledQuery } from '@webbpulse/api-client/react';
 import { useQueryAuth } from '@webbpulse/auth/react';
 
 import { api } from '../api';
-import { Field, INPUT_CLASS } from '../components';
+import { INPUT_CLASS } from '../components';
 import { PROJECTS_KEY } from './Workspaces';
 import { contract } from '../api/contract';
 

@@ -164,6 +164,10 @@
   --wp-color-destructive-foreground: var(--color-panel);
   --wp-color-destructive-hover: var(--color-destroy);
   --wp-color-destructive-soft: var(--color-danger-soft);
+  --wp-color-destructive-border: var(--color-danger-line);
+  --wp-color-inverse-foreground: var(--color-code-text);
+  --wp-color-inverse-muted-foreground: var(--color-code-muted);
+  --wp-color-inverse-hover: rgb(255 255 255 / 0.1);
   --wp-color-success: var(--color-success);
   --wp-color-success-soft: var(--color-success-soft);
   --wp-color-warning: var(--color-warning);
@@ -180,6 +184,7 @@
   --wp-control-height-sm: 1.75rem;
   --wp-control-height-md: 2rem;
   --wp-dialog-width-md: 28rem;
+  --wp-spinner-indicator: var(--color-accent);
 }
 
 @layer base {
@@ -218,6 +223,30 @@
 }
 
 @layer components {
+  .wp-button {
+    --wp-spinner-indicator: currentColor;
+  }
+
+  .wp-field {
+    gap: 0;
+    font-size: var(--text-sm);
+  }
+
+  .wp-field > .wp-label {
+    color: var(--color-text-muted);
+    font-weight: 400;
+  }
+
+  .wp-field > .wp-field-hint {
+    margin-top: 0.25rem;
+    color: var(--color-text-faint);
+  }
+
+  .wp-field > .wp-field-error {
+    margin-top: 0.25rem;
+    color: var(--color-danger);
+  }
+
   .log-line {
     counter-increment: log;
   }

@@ -1,5 +1,6 @@
 /** Decides which other workspaces' runs may read this workspace's non-sensitive outputs. */
 
+import { Button } from '@webbpulse/ui';
 import { useEffect, useMemo, useState } from 'react';
 import {
   usePolledQuery,
@@ -8,7 +9,7 @@ import {
 import { useQueryAuth } from '@webbpulse/auth/react';
 
 import { api, type Workspace } from '../../../api';
-import { Button, ErrorNotice, INPUT_CLASS } from '../../../components';
+import { ErrorNotice, INPUT_CLASS } from '../../../components';
 import { WORKSPACES_KEY } from '../../Workspaces';
 import { contract } from '../../../api/contract';
 
@@ -223,7 +224,7 @@ export function RemoteStateSettings({
         <Button
           type="submit"
           variant="primary"
-          busy={isMutating}
+          loading={isMutating}
           busyLabel="Saving remote state sharing"
           disabled={!changed}
         >

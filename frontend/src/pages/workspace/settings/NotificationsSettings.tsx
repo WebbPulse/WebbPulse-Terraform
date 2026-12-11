@@ -1,6 +1,6 @@
 /** The notifications page: where a workspace sends word of its runs, and a test send for each. */
 
-import { Dialog, Spinner } from '@webbpulse/ui';
+import { Button, Dialog, Field, Spinner } from '@webbpulse/ui';
 import { Fragment, useState } from 'react';
 import {
   useMutationWithRefetch,
@@ -15,10 +15,8 @@ import {
   type NotificationTrigger,
 } from '../../../api';
 import {
-  Button,
   EmptyState,
   ErrorNotice,
-  Field,
   INPUT_CLASS,
   RelativeTime,
   SegmentedControl,
@@ -100,6 +98,7 @@ export function NotificationsSettings(): React.ReactElement {
           </h3>
           {form === null && items.length > 0 ? (
             <Button
+              variant="outline"
               size="sm"
               disabled={full}
               title={
@@ -252,7 +251,7 @@ function NotificationTable({
                   <Button
                     size="sm"
                     variant="ghost"
-                    busy={testing === item.id}
+                    loading={testing === item.id}
                     busyLabel="Sending a test"
                     disabled={testing !== null && testing !== item.id}
                     onClick={() => {
@@ -496,8 +495,8 @@ function DeleteConfirm({
           Cancel
         </Button>
         <Button
-          variant="danger"
-          busy={isMutating}
+          variant="destructive-outline"
+          loading={isMutating}
           busyLabel="Deleting the notification"
           onClick={() => {
             void mutate()
@@ -740,7 +739,7 @@ function NotificationForm({
         <Button
           type="submit"
           variant="primary"
-          busy={isMutating}
+          loading={isMutating}
           busyLabel="Saving the notification"
         >
           {editing === null ? 'Create notification' : 'Save notification'}

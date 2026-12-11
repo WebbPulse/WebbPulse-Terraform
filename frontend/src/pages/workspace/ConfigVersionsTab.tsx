@@ -1,6 +1,6 @@
 /** The configuration versions list: upload a tarball, then start a run from it. */
 
-import { Spinner } from '@webbpulse/ui';
+import { Button, Spinner, Table } from '@webbpulse/ui';
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { invalidateQueries } from '@webbpulse/api-client/react';
@@ -14,14 +14,10 @@ import {
   type Workspace,
 } from '../../api';
 import {
-  Button,
   EmptyState,
   ErrorNotice,
   RelativeTime,
-  Table,
-  Td,
-  Th,
-  Tr,
+  cellClass,
   formatBytes,
   runPath,
 } from '../../components';
@@ -104,47 +100,52 @@ function ConfigVersionTable({
     );
   }
   return (
-    <Table label="Configuration versions">
-      <thead>
-        <tr>
-          <Th>Version</Th>
-          <Th>Status</Th>
-          <Th>Size</Th>
-          <Th>Uploaded</Th>
-          <Th className="text-right">Start a run</Th>
-        </tr>
-      </thead>
-      <tbody>
-        {versions.map((version) => (
-          <Tr key={version.config_version_id}>
-            <Td className="font-mono text-xs text-text-strong">
-              {version.config_version_id}
-            </Td>
-            <Td>
-              <VersionStatus status={version.status} />
-            </Td>
-            <Td className="font-mono text-xs text-text-muted">
-              {formatBytes(version.size_bytes)}
-            </Td>
-            <Td className="text-xs whitespace-nowrap text-text-faint">
-              <RelativeTime iso={version.created_at} />
-            </Td>
-            <Td className="text-right">
-              {version.status === 'uploaded' ? (
-                <StartRunButtons
-                  workspaceId={workspaceId}
-                  configVersionId={version.config_version_id}
-                  connected={connected}
-                  runsKey={runsKey}
-                />
-              ) : (
-                <span className="text-xs text-text-faint">Not uploaded</span>
-              )}
-            </Td>
-          </Tr>
-        ))}
-      </tbody>
-    </Table>
+    <Table
+      label="Configuration versions"
+      rows={versions}
+      rowKey={(version) => version.config_version_id}
+      columns={[
+        {
+          key: 'version',
+          header: 'Version',
+          cellClassName: cellClass('font-mono text-xs text-text-strong'),
+          cell: (version) => version.config_version_id,
+        },
+        {
+          key: 'status',
+          header: 'Status',
+          cell: (version) => <VersionStatus status={version.status} />,
+        },
+        {
+          key: 'size',
+          header: 'Size',
+          cellClassName: cellClass('font-mono text-xs text-text-muted'),
+          cell: (version) => formatBytes(version.size_bytes),
+        },
+        {
+          key: 'uploaded',
+          header: 'Uploaded',
+          cellClassName: cellClass('text-xs whitespace-nowrap text-text-faint'),
+          cell: (version) => <RelativeTime iso={version.created_at} />,
+        },
+        {
+          key: 'run',
+          header: 'Start a run',
+          align: 'end',
+          cell: (version) =>
+            version.status === 'uploaded' ? (
+              <StartRunButtons
+                workspaceId={workspaceId}
+                configVersionId={version.config_version_id}
+                connected={connected}
+                runsKey={runsKey}
+              />
+            ) : (
+              <span className="text-xs text-text-faint">Not uploaded</span>
+            ),
+        },
+      ]}
+    />
   );
 }
 
@@ -215,6 +216,7 @@ function StartRunButtons({
       <ErrorNotice error={error} />
       {busy ? <Spinner label="Starting the run" size="sm" /> : null}
       <Button
+        variant="outline"
         size="sm"
         disabled={busy || !connected}
         title={reason}

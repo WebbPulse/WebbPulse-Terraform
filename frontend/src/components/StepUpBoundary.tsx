@@ -1,6 +1,6 @@
 /** The one "Confirm it is you" prompt every step-up gated action goes through. */
 
-import { Dialog } from '@webbpulse/ui';
+import { Button, Dialog, Field } from '@webbpulse/ui';
 import { useEffect, useState, type ReactNode } from 'react';
 import { passkeysSupported } from '@webbpulse/auth';
 import {
@@ -11,8 +11,7 @@ import {
 } from '@webbpulse/auth/react';
 
 import { api as defaultApi, type TerraformApi } from '../api';
-import { Button } from './Button';
-import { Field, INPUT_CLASS } from './Field';
+import { INPUT_CLASS } from './inputClass';
 import { SegmentedControl, type Segment } from './SegmentedControl';
 import { STEP_UP_FACTOR_KEY, confirmationWindow } from './stepUp';
 
@@ -188,8 +187,8 @@ export function ConfirmIdentityDialog({
             </Button>
             <Button
               type="submit"
-              variant={passkey ? 'secondary' : 'primary'}
-              busy={busy}
+              variant={passkey ? 'outline' : 'primary'}
+              loading={busy}
               busyLabel={
                 isCode ? 'Checking your code' : 'Confirming your password'
               }

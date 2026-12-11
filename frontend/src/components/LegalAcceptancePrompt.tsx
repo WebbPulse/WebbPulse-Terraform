@@ -4,6 +4,7 @@
  * dialog, so it never stands between a person and the page they opened.
  */
 
+import { Button } from '@webbpulse/ui';
 import { Link } from 'react-router-dom';
 import {
   useMutationWithRefetch,
@@ -18,7 +19,6 @@ import {
   LEGAL_VERSIONS,
   type LegalDocument,
 } from '../pages/legal/legalDocuments';
-import { Button } from './Button';
 import { ErrorNotice } from './ErrorNotice';
 import { contract } from '../api/contract';
 

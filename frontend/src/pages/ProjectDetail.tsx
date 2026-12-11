@@ -3,7 +3,7 @@
  * them, and for a project other than the default, its name and its removal.
  */
 
-import { Spinner } from '@webbpulse/ui';
+import { Button, buttonVariants, Field, Spinner } from '@webbpulse/ui';
 import { useEffect, useState } from 'react';
 import {
   Link,
@@ -19,15 +19,7 @@ import {
 import { useQueryAuth } from '@webbpulse/auth/react';
 
 import { api, type Project } from '../api';
-import {
-  Button,
-  buttonClass,
-  ErrorNotice,
-  Field,
-  INPUT_CLASS,
-  PageHeader,
-  RunList,
-} from '../components';
+import { ErrorNotice, INPUT_CLASS, PageHeader, RunList } from '../components';
 import { NameSearch, SortSelect, WorkspaceRows } from './workspaceListing';
 import {
   DEFAULT_WORKSPACE_SORT,
@@ -103,7 +95,7 @@ export function ProjectDetail(): React.ReactElement {
         actions={
           <Link
             to={`/workspaces/new?project=${encodeURIComponent(projectId)}`}
-            className={buttonClass('primary')}
+            className={buttonVariants({ variant: 'primary' })}
           >
             New workspace
           </Link>
@@ -272,7 +264,7 @@ function ProjectSettings({
         <Button
           type="submit"
           variant="primary"
-          busy={save.isMutating}
+          loading={save.isMutating}
           busyLabel="Saving the project"
           disabled={unchanged || name.trim() === ''}
         >
@@ -289,8 +281,8 @@ function ProjectSettings({
         {confirming ? (
           <div className="flex items-center gap-2">
             <Button
-              variant="danger"
-              busy={remove.isMutating}
+              variant="destructive-outline"
+              loading={remove.isMutating}
               busyLabel="Deleting the project"
               onClick={() => {
                 void destroy();
@@ -309,7 +301,7 @@ function ProjectSettings({
           </div>
         ) : (
           <Button
-            variant="danger"
+            variant="destructive-outline"
             disabled={holdsWorkspaces}
             onClick={() => {
               setConfirming(true);

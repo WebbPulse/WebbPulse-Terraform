@@ -1,5 +1,6 @@
 /** A run's plan: its counts, the resources it touches and the outputs it changes. */
 
+import { Button } from '@webbpulse/ui';
 import { useState } from 'react';
 
 import {
@@ -9,7 +10,6 @@ import {
   type PlanResourceChange,
   type RunPlan,
 } from '../../api/runPlan';
-import { Button } from '../Button';
 import { EmptyState } from '../EmptyState';
 import { SegmentedControl, type Segment } from '../SegmentedControl';
 import { OutputChangeList } from './OutputChangeList';
@@ -192,6 +192,7 @@ function ResourceSection({
           hint={`All ${String(total)} ${resources(total)} already match the configuration.`}
           action={
             <Button
+              variant="outline"
               size="sm"
               onClick={() => {
                 setFilter('all');

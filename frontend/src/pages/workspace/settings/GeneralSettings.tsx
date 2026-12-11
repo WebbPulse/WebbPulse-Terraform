@@ -1,14 +1,13 @@
 /** The general settings page: the editable fields of the workspace. */
 
+import { Button, Field } from '@webbpulse/ui';
 import { useEffect, useState } from 'react';
 import { useMutationWithRefetch } from '@webbpulse/api-client/react';
 
 import { api, type Engine, type Workspace } from '../../../api';
 import {
-  Button,
   CopyButton,
   ErrorNotice,
-  Field,
   INPUT_CLASS,
   useIsAdmin,
 } from '../../../components';
@@ -186,7 +185,7 @@ function SettingsForm({
         <Button
           type="submit"
           variant="primary"
-          busy={isMutating}
+          loading={isMutating}
           busyLabel="Saving the workspace"
           disabled={engineVersionProblem(engine.version) !== null}
         >

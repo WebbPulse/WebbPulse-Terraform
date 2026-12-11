@@ -1,6 +1,6 @@
 /** The dialog that starts a run: its type, its configuration and a reason. */
 
-import { Dialog } from '@webbpulse/ui';
+import { Button, Dialog, Field } from '@webbpulse/ui';
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { invalidateQueries } from '@webbpulse/api-client/react';
@@ -13,9 +13,7 @@ import {
   type Workspace,
 } from '../../api';
 import {
-  Button,
   ErrorNotice,
-  Field,
   INPUT_CLASS,
   formatRelative,
   runPath,
@@ -202,7 +200,7 @@ function NewRunForm({
         <Button
           type="submit"
           variant="primary"
-          busy={busy}
+          loading={busy}
           busyLabel="Starting the run"
           disabled={configVersionId === ''}
         >

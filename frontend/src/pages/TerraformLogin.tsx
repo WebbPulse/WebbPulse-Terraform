@@ -8,11 +8,12 @@
  * the code for the key and stores it in `credentials.tfrc.json`.
  */
 
+import { Button, buttonVariants } from '@webbpulse/ui';
 import { useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 
 import { api } from '../api';
-import { Button, ErrorNotice, Mark, buttonClass } from '../components';
+import { ErrorNotice, Mark } from '../components';
 import { isLoopback, loginRequest } from './terraformLoginRequest';
 import { LegalFooter } from '../components/LegalFooter';
 
@@ -107,12 +108,15 @@ export function TerraformLogin(): React.ReactElement {
               </ul>
               <ErrorNotice error={error} />
               <div className="flex justify-end gap-2">
-                <Link to="/workspaces" className={buttonClass('ghost')}>
+                <Link
+                  to="/workspaces"
+                  className={buttonVariants({ variant: 'ghost' })}
+                >
                   Cancel
                 </Link>
                 <Button
                   variant="primary"
-                  busy={busy}
+                  loading={busy}
                   busyLabel="Approving"
                   onClick={() => {
                     void approve();

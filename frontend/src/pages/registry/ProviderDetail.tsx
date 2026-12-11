@@ -3,7 +3,7 @@
  * ships for, and the key its checksums were signed with.
  */
 
-import { Dialog, Spinner } from '@webbpulse/ui';
+import { Button, Dialog, Spinner, Table } from '@webbpulse/ui';
 import { useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import {
@@ -14,15 +14,11 @@ import { useQueryAuth } from '@webbpulse/auth/react';
 
 import { api, type Provider } from '../../api';
 import {
-  Button,
   CodeBlock,
   ErrorNotice,
   PageHeader,
   RelativeTime,
-  Table,
-  Td,
-  Th,
-  Tr,
+  cellClass,
   useIsAdmin,
 } from '../../components';
 import { registryHost } from './moduleText';
@@ -98,47 +94,62 @@ export function ProviderDetail(): React.ReactElement {
               {`No versions yet. Publish a GitHub release with a vX.Y.Z tag on ${provider.vcs_repo}, or resync to import existing releases.`}
             </p>
           ) : (
-            <Table label="Versions">
-              <thead>
-                <tr>
-                  <Th>Version</Th>
-                  <Th>Status</Th>
-                  <Th>Platforms</Th>
-                  <Th>Signing key</Th>
-                  <Th>Created</Th>
-                </tr>
-              </thead>
-              <tbody>
-                {provider.versions.map((version) => (
-                  <Tr key={version.version}>
-                    <Td className="font-mono text-xs text-text-strong">
-                      {version.version}
-                    </Td>
-                    <Td>
-                      <span className="flex flex-col items-start gap-1">
-                        <VersionStatusBadge status={version.status} />
-                        {version.status === 'failed' && version.error ? (
-                          <span className="max-w-md font-mono text-[11px] text-danger">
-                            {version.error}
-                          </span>
-                        ) : null}
-                      </span>
-                    </Td>
-                    <Td className="font-mono text-[11px] text-text-muted">
-                      {version.platforms
-                        .map((platform) => `${platform.os}_${platform.arch}`)
-                        .join(', ')}
-                    </Td>
-                    <Td className="font-mono text-[11px] text-text-muted">
-                      {version.key_id ?? ''}
-                    </Td>
-                    <Td className="text-xs whitespace-nowrap text-text-faint">
-                      <RelativeTime iso={version.created_at} />
-                    </Td>
-                  </Tr>
-                ))}
-              </tbody>
-            </Table>
+            <Table
+              label="Versions"
+              rows={provider.versions}
+              rowKey={(version) => version.version}
+              columns={[
+                {
+                  key: 'version',
+                  header: 'Version',
+                  cellClassName: cellClass(
+                    'font-mono text-xs text-text-strong'
+                  ),
+                  cell: (version) => version.version,
+                },
+                {
+                  key: 'status',
+                  header: 'Status',
+                  cell: (version) => (
+                    <span className="flex flex-col items-start gap-1">
+                      <VersionStatusBadge status={version.status} />
+                      {version.status === 'failed' && version.error ? (
+                        <span className="max-w-md font-mono text-[11px] text-danger">
+                          {version.error}
+                        </span>
+                      ) : null}
+                    </span>
+                  ),
+                },
+                {
+                  key: 'platforms',
+                  header: 'Platforms',
+                  cellClassName: cellClass(
+                    'font-mono text-[11px] text-text-muted'
+                  ),
+                  cell: (version) =>
+                    version.platforms
+                      .map((platform) => `${platform.os}_${platform.arch}`)
+                      .join(', '),
+                },
+                {
+                  key: 'key',
+                  header: 'Signing key',
+                  cellClassName: cellClass(
+                    'font-mono text-[11px] text-text-muted'
+                  ),
+                  cell: (version) => version.key_id ?? '',
+                },
+                {
+                  key: 'created',
+                  header: 'Created',
+                  cellClassName: cellClass(
+                    'text-xs whitespace-nowrap text-text-faint'
+                  ),
+                  cell: (version) => <RelativeTime iso={version.created_at} />,
+                },
+              ]}
+            />
           )}
         </div>
         <aside className="space-y-4">
@@ -208,7 +219,8 @@ function ProviderActions({
   return (
     <span className="flex flex-wrap items-center gap-2">
       <Button
-        busy={resync.isMutating}
+        variant="outline"
+        loading={resync.isMutating}
         busyLabel="Queueing resync"
         title="Import every release in the repository that is not published yet"
         onClick={() => {
@@ -223,7 +235,7 @@ function ProviderActions({
         {queued ? 'Resync queued' : 'Resync'}
       </Button>
       <Button
-        variant="danger"
+        variant="destructive-outline"
         onClick={() => {
           setConfirming(true);
         }}
@@ -265,8 +277,8 @@ function ProviderActions({
               Cancel
             </Button>
             <Button
-              variant="danger"
-              busy={remove.isMutating}
+              variant="destructive-outline"
+              loading={remove.isMutating}
               busyLabel="Deleting provider"
               onClick={() => {
                 void remove
