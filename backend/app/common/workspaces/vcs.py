@@ -17,14 +17,16 @@ from typing import Any
 from boto3.dynamodb.conditions import Attr, Key
 from webbpulse.dynamodb import ConditionFailed
 
-from ..composition.settings import Settings, get_settings
-from ..db import repositories
-from ..db.tables import WORKSPACES_BY_VCS_REPO_INDEX, WORKSPACES_BY_VCS_REPOSITORY_ID_INDEX
+from app.common.composition.settings import Settings, get_settings
+from app.common.db import repositories
+from app.common.db.tables import WORKSPACES_BY_VCS_REPO_INDEX, WORKSPACES_BY_VCS_REPOSITORY_ID_INDEX
 
 
 def repo_key(repository: str) -> str:
-    """The lowercased `owner/name` the binding index is keyed on. GitHub names are
-    case insensitive."""
+    """The lowercased `owner/name` the binding index is keyed on.
+
+    GitHub names are case insensitive.
+    """
     return repository.strip().lower()
 
 

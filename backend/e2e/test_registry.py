@@ -24,13 +24,15 @@ import json
 import os
 import subprocess
 import tarfile
-from collections.abc import Callable, Iterator
-from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import httpx
 import pytest
 from terraform_cli import find_or_fetch_terraform
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Iterator
+    from pathlib import Path
 
 REGISTRY_HOST = "staging.terraform.webbpulse.com"
 API_HOST = "api.staging.terraform.webbpulse.com"
@@ -209,7 +211,7 @@ def test_terraform_init_resolves_the_module(
     env = {name: value for name, value in os.environ.items() if not name.startswith("TF_")}
     env.update({"TF_CLI_CONFIG_FILE": str(config), "TF_IN_AUTOMATION": "1", TOKEN_VARIABLE: key})
 
-    result = subprocess.run(
+    result = subprocess.run(  # noqa: S603
         [terraform_binary, "init", "-input=false", "-no-color"],
         cwd=workdir,
         env=env,

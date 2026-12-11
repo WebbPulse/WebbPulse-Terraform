@@ -13,9 +13,8 @@ import json
 import logging
 import re
 import time
-from collections.abc import Iterator
 from dataclasses import dataclass, field
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import httpx
 import pytest
@@ -29,6 +28,9 @@ from app.common.db import repositories
 from app.common.github import loader
 from app.domains.runs import reporting
 from app.domains.runs.consumers import dispatch, reports
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
 APP_ID = 5150
 INSTALLATION_ID = 777
@@ -63,7 +65,7 @@ class FakeGitHub:
             if request.method != "GET" and request.url.path.startswith("/repos/")
         ]
 
-    def handle(self, request: httpx.Request) -> httpx.Response:
+    def handle(self, request: httpx.Request) -> httpx.Response:  # noqa: PLR0912, PLR0911, C901
         """Answer one request as GitHub would."""
         self.requests.append(request)
         if self.failure is not None:
@@ -468,7 +470,8 @@ def test_the_stream_reports_a_status_change(push_ready, settings):
     assert push_ready.named("webbpulse-terraform/network")
 
 
-def test_the_stream_reports_an_insert(push_ready, settings):
+@pytest.mark.usefixtures("push_ready")
+def test_the_stream_reports_an_insert(settings):
     """A new run is reported as soon as it is written."""
     run = store_run(settings, "run-1", "ws-1", "pending")
     assert reports.handle_record(stream_record(run, event="INSERT"), settings=settings) is True
@@ -646,8 +649,9 @@ def test_two_quick_pushes_keep_one_current_comment(pr_ready, settings):
     assert "<summary>Earlier commits (1)</summary>" in earlier
     assert f"#### {HEAD_SHA[:7]}" in earlier
     assert earlier.count("Planned and finished") == 2
-    assert "Run queued" not in earlier and "Planning" not in earlier
-    assert [method for method, path in pr_ready.writes() if "/issues/" in path][0] == "POST"
+    assert "Run queued" not in earlier
+    assert "Planning" not in earlier
+    assert next(method for method, path in pr_ready.writes() if "/issues/" in path) == "POST"
     assert [method for method, path in pr_ready.writes() if "/issues/" in path].count("POST") == 1
 
 
@@ -689,7 +693,7 @@ def test_a_report_that_loses_the_claim_edits_the_winners_comment(pr_ready, setti
     """Only the claim holder posts; the other waits for its comment and brings it up to date."""
     claim(settings, int(time.time()))
 
-    def winner_posts(seconds: float) -> None:
+    def winner_posts(_seconds: float) -> None:
         """The claim holder's comment appears while this report waits."""
         if not pr_ready.comments.get(7):
             body = f"{reporting.COMMENT_MARKER}\nold"
@@ -748,7 +752,8 @@ def test_a_superseded_plan_is_marked_in_its_check_and_the_comment(pr_ready, sett
     assert earlier.count(f"(superseded by {OTHER_SHA[:7]})") == 2
 
 
-def test_the_stream_reports_a_run_newly_marked_superseded(pr_ready, settings):
+@pytest.mark.usefixtures("pr_ready")
+def test_the_stream_reports_a_run_newly_marked_superseded(settings):
     """The mark leaves the status alone, but the comment has to show it."""
     run = store_run(settings, "run-1", "ws-1", "planned_and_finished", source="vcs_pr")
     marked = {**run, "superseded_by": {"run_id": "run-3", "sha": OTHER_SHA}}
@@ -836,7 +841,8 @@ def test_an_older_plan_of_the_same_head_never_concludes_its_aggregate(pr_ready, 
 
     overall = aggregate_on(pr_ready, HEAD_SHA)
     assert (overall["status"], overall["conclusion"]) == ("in_progress", None)
-    assert "[Planning]" in overall["output"]["summary"] and "/runs/run-3)" in overall["output"]["summary"]
+    assert "[Planning]" in overall["output"]["summary"]
+    assert "/runs/run-3)" in overall["output"]["summary"]
 
 
 def test_a_run_superseded_on_its_own_head_leaves_the_aggregate_to_its_successor(pr_ready, settings):
@@ -888,7 +894,8 @@ def test_a_push_commit_message_is_recorded(push_ready, settings):
     assert stored["vcs"]["commit_message"] == "Tighten the policy"
 
 
-def test_an_unreadable_commit_still_reports(push_ready, settings):
+@pytest.mark.usefixtures("push_ready")
+def test_an_unreadable_commit_still_reports(settings):
     """A commit GitHub will not answer for leaves no message but the check still lands."""
     store_run(settings, "run-1", "ws-1", "planning")
     assert reporting.report_run("run-1", settings=settings) is True

@@ -10,6 +10,7 @@ import pytest
 from app.common.composition import settings as settings_module
 from app.domains.runs import vending
 from app.domains.workspaces.router import ORGANIZATION_ID_UNSET_CODE
+from tests.conftest import WORKSPACE_PAYLOAD
 
 READER = "arn:aws:iam::488386929690:role/WebbPulse-Terraform-Route53-Reader"
 OTHER_READER = "arn:aws:iam::123456789012:role/path/Other-Reader"
@@ -28,7 +29,6 @@ def test_a_new_workspace_names_no_reader_roles(workspace):
 
 def test_create_stores_trimmed_exact_arns(auth_client):
     """Create keeps the ARNs as given, trimmed."""
-    from tests.conftest import WORKSPACE_PAYLOAD
 
     response = auth_client.post(
         "/api/v1/workspaces", json=WORKSPACE_PAYLOAD | {"plan_assume_role_arns": [f" {READER} ", OTHER_READER]}
@@ -89,7 +89,7 @@ def sts_requests(monkeypatch) -> list[dict[str, Any]]:
                 }
             }
 
-    monkeypatch.setattr(vending, "_sts", lambda settings, credentials=None: RecordingSTS())
+    monkeypatch.setattr(vending, "_sts", lambda *_args, **_kwargs: RecordingSTS())
     return requests
 
 
@@ -138,9 +138,8 @@ def organization_id(monkeypatch) -> str:
     return ORGANIZATION_ID
 
 
-def test_an_organization_reader_is_accepted_when_the_organization_is_configured(
-    auth_client, workspace, organization_id
-):
+@pytest.mark.usefixtures("organization_id")
+def test_an_organization_reader_is_accepted_when_the_organization_is_configured(auth_client, workspace):
     """An account wildcard with an exact role name is stored as given."""
     response = patch(auth_client, workspace, [ORGANIZATION_READER, READER])
     assert response.status_code == 200, response.text
@@ -149,7 +148,6 @@ def test_an_organization_reader_is_accepted_when_the_organization_is_configured(
 
 def test_an_organization_reader_is_refused_without_an_organization_id(auth_client, workspace):
     """With no organization id the entry is a 422 naming the missing setting, on edit and on create."""
-    from tests.conftest import WORKSPACE_PAYLOAD
 
     response = patch(auth_client, workspace, [ORGANIZATION_READER])
     assert response.status_code == 422, response.text
@@ -161,13 +159,15 @@ def test_an_organization_reader_is_refused_without_an_organization_id(auth_clien
     assert response.json()["error_code"] == ORGANIZATION_ID_UNSET_CODE
 
 
-def test_a_role_name_wildcard_is_refused_even_with_the_organization_configured(auth_client, workspace, organization_id):
+@pytest.mark.usefixtures("organization_id")
+def test_a_role_name_wildcard_is_refused_even_with_the_organization_configured(auth_client, workspace):
     """The organization id lifts the account wildcard only."""
     assert patch(auth_client, workspace, ["arn:aws:iam::*:role/OrganizationAccount*"]).status_code == 422
 
 
+@pytest.mark.usefixtures("organization_id")
 def test_a_plan_session_bounds_the_organization_reader_to_the_organization(
-    auth_client, runner_client, workspace, created_run, sts_requests, organization_id
+    auth_client, runner_client, workspace, created_run, sts_requests
 ):
     """The plan's run role request carries the wildcard in its own statement under `aws:ResourceOrgID`."""
     assert patch(auth_client, workspace, [READER, ORGANIZATION_READER]).status_code == 200

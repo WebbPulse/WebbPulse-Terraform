@@ -20,13 +20,15 @@ import re
 import secrets
 import subprocess
 import sys
-from collections.abc import Callable, Iterator, Mapping
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import parse_qs, urlsplit
 
 import httpx
 import pytest
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Iterator, Mapping
 
 REGISTRY_HOST = "staging.terraform.webbpulse.com"
 API_HOST = "api.staging.terraform.webbpulse.com"
@@ -138,7 +140,7 @@ def test_login_issues_a_key_that_reads_the_registry(approve: Callable[[str], str
     assert response.status_code == 200, f"the exchange answered {response.status_code}: {response.text[:200]}"
     assert response.headers.get("cache-control") == "no-store"
     body = response.json()
-    assert body["token_type"] == "Bearer"
+    assert body["token_type"] == "Bearer"  # noqa: S105
     token = body["access_token"]
     assert token.startswith("wpk_"), "the login token is not a wpk_ key"
 
@@ -206,7 +208,7 @@ def test_wp_tf_plans_with_the_login_key(
     env = {key: value for key, value in os.environ.items() if not key.startswith(("WP_TF_", "TF_TOKEN_"))}
     env["HOME"] = str(tmp_path)
     workspace_id = str(workspace["workspace_id"])
-    completed = subprocess.run(
+    completed = subprocess.run(  # noqa: S603
         [*_wp_tf(), "--host", REGISTRY_HOST, "plan", str(EXAMPLE), "-w", workspace_id, "-m", "e2e wp-tf"],
         env=env,
         capture_output=True,
@@ -229,7 +231,7 @@ def test_wp_tf_plans_with_the_login_key(
     assert run.json()["status"] == "planned_and_finished", run.text[:400]
     assert run.json()["workspace_id"] == workspace_id
 
-    status = subprocess.run(
+    status = subprocess.run(  # noqa: S603
         [*_wp_tf(), "--host", REGISTRY_HOST, "status", run_id],
         env=env,
         capture_output=True,

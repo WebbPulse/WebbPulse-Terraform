@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -70,10 +71,8 @@ def hcl_literal_fragments(expression: str) -> list[str]:
     for match in _QUOTED_LITERAL.finditer(expression):
         raw = match.group(1)
         fragments.append(raw)
-        try:
+        with contextlib.suppress(ValueError):
             fragments.append(json.loads(f'"{raw}"'))
-        except ValueError:
-            pass
     for match in _HEREDOC_BODY.finditer(expression):
         body = match.group(2)
         fragments.append(body.rstrip("\r\n"))
@@ -96,9 +95,11 @@ def _interval(raw: str) -> float:
     try:
         value = float(raw)
     except ValueError as error:
-        raise RunnerEnvError(f"HEARTBEAT_INTERVAL_SECONDS must be a number, not {raw}") from error
+        msg = f"HEARTBEAT_INTERVAL_SECONDS must be a number, not {raw}"
+        raise RunnerEnvError(msg) from error
     if value <= 0:
-        raise RunnerEnvError("HEARTBEAT_INTERVAL_SECONDS must be positive")
+        msg = "HEARTBEAT_INTERVAL_SECONDS must be positive"
+        raise RunnerEnvError(msg)
     return value
 
 
@@ -125,7 +126,8 @@ class RunnerEnv(BaseModel):
         def required(name: str) -> str:
             value = source.get(name, "").strip()
             if not value:
-                raise RunnerEnvError(f"{name} is required but was not set")
+                msg = f"{name} is required but was not set"
+                raise RunnerEnvError(msg)
             return value
 
         raw_phase = required("PHASE")
@@ -135,7 +137,8 @@ class RunnerEnv(BaseModel):
         elif raw_phase == "apply":
             phase = "apply"
         else:
-            raise RunnerEnvError(f"PHASE must be plan or apply, not {raw_phase}")
+            msg = f"PHASE must be plan or apply, not {raw_phase}"
+            raise RunnerEnvError(msg)
         return cls(
             run_id=required("RUN_ID"),
             phase=phase,
@@ -238,7 +241,7 @@ class RegistryCredentials(BaseModel):
 
     model_config = ConfigDict(frozen=True)
 
-    hosts: list[str] = Field(default_factory=lambda: list[str]())
+    hosts: list[str] = Field(default_factory=list[str])
     token: str
     expires_at: str = ""
 
@@ -356,10 +359,10 @@ class Bundle(BaseModel):
     """Plan the destruction of every managed resource with `plan -destroy`. Only the
     plan phase reads it: the apply applies the saved plan, which already carries the
     destroy mode. A bundle from a control plane that predates destroy runs has none."""
-    target_addrs: list[str] = Field(default_factory=lambda: list[str]())
+    target_addrs: list[str] = Field(default_factory=list[str])
     """Resource addresses the plan is limited to, each passed as `-target`. Only the plan
     phase reads them, since the saved plan already carries the targeting."""
-    replace_addrs: list[str] = Field(default_factory=lambda: list[str]())
+    replace_addrs: list[str] = Field(default_factory=list[str])
     """Resource addresses the plan must replace, each passed as `-replace`."""
     refresh: bool = True
     """False plans with `-refresh=false`, skipping the read of remote objects."""
@@ -410,7 +413,7 @@ class Bundle(BaseModel):
         """
         return keys is None or name in keys or looks_like_credential(name)
 
-    def sensitive_values(self) -> list[str]:
+    def sensitive_values(self) -> list[str]:  # noqa: C901
         """Every value that must never reach a log line.
 
         Workspace variables contribute only when `_masks` says so. Run variables carry

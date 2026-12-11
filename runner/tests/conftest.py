@@ -11,8 +11,7 @@ import subprocess
 import tarfile
 import zipfile
 from dataclasses import dataclass
-from pathlib import Path
-from typing import Any, Callable, Iterator
+from typing import TYPE_CHECKING, Any
 
 os.environ.update(
     {
@@ -25,25 +24,29 @@ os.environ.update(
     }
 )
 
-import boto3  # noqa: E402
-import httpx  # noqa: E402
-import pytest  # noqa: E402
-from moto import mock_aws  # noqa: E402
+import boto3
+import httpx
+import pytest
+from moto import mock_aws
 
-from app import install  # noqa: E402
-from app.main import Clients  # noqa: E402
-from app.models import RunnerEnv  # noqa: E402
+from app import install
+from app.main import Clients
+from app.models import RunnerEnv
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Iterator
+    from pathlib import Path
 
 LOG_GROUP = "/webbpulse-terraform/staging/runner"
 RUN_ID = "run-01JBTESTRUNIDAAAAAAAAAAAA"
 WORKSPACE_ID = "ws-01JBTESTWORKSPACEAAAAAAAA"
 API_BASE_URL = "https://staging.terraform.webbpulse.com"
-RUN_TOKEN = "run-token-do-not-log-abcdefghij"
-TASK_TOKEN = "task-token-do-not-log-klmnopqrst"
-SECRET_TFVAR = "super-secret-database-password-1234"
-SECRET_ENVVAR = "secret-provider-credential-567890abc"
-SECRET_HCL_TFVAR = '["secret-list-member-abcdefghij", "secret-list-member-klmnopqrst"]'
-REGISTRY_TOKEN = "wpk_registry-token-do-not-log-abcdefghij"
+RUN_TOKEN = "run-token-do-not-log-abcdefghij"  # noqa: S105
+TASK_TOKEN = "task-token-do-not-log-klmnopqrst"  # noqa: S105
+SECRET_TFVAR = "super-secret-database-password-1234"  # noqa: S105
+SECRET_ENVVAR = "secret-provider-credential-567890abc"  # noqa: S105
+SECRET_HCL_TFVAR = '["secret-list-member-abcdefghij", "secret-list-member-klmnopqrst"]'  # noqa: S105
+REGISTRY_TOKEN = "wpk_registry-token-do-not-log-abcdefghij"  # noqa: S105
 REGISTRY_HOST = "staging.terraform-e2e.webbpulse.com"
 """A sensitive variable whose value is an HCL expression. The expression is the
 secret, so it is the expression the redactor has to mask."""
@@ -63,25 +66,25 @@ PLAN_JSON_NO_CHANGES: dict[str, Any] = {"format_version": "1.2", "resource_chang
 
 
 @pytest.fixture
-def aws(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+def aws() -> Iterator[None]:
     """A moto backed AWS environment with the runner log group in place."""
     with mock_aws():
-        boto3.client("logs", region_name="us-west-2").create_log_group(logGroupName=LOG_GROUP)
+        boto3.client("logs", region_name="us-west-2").create_log_group(logGroupName=LOG_GROUP)  # pyright: ignore[reportUnknownMemberType]
         yield None
 
 
 @pytest.fixture
-def run_role_arn(aws: None) -> str:
+def run_role_arn(aws: None) -> str:  # noqa: ARG001
     """The workspace run role the vended provider keys are a session of."""
     return "arn:aws:iam::870550636948:role/webbpulse-terraform-staging-workspace-e2e"
 
 
 PROVIDER_ACCESS_KEY_ID = "ASIAPROVIDERKEY00001"
-PROVIDER_SECRET_ACCESS_KEY = "provider-secret-access-key-abcdef0123456789"
-PROVIDER_SESSION_TOKEN = "provider-session-token-abcdef0123456789"
+PROVIDER_SECRET_ACCESS_KEY = "provider-secret-access-key-abcdef0123456789"  # noqa: S105
+PROVIDER_SESSION_TOKEN = "provider-session-token-abcdef0123456789"  # noqa: S105
 STATE_ACCESS_KEY_ID = "ASIASTATEKEY00000001"
-STATE_SECRET_ACCESS_KEY = "state-secret-access-key-abcdef0123456789"
-STATE_SESSION_TOKEN = "state-session-token-abcdef0123456789"
+STATE_SECRET_ACCESS_KEY = "state-secret-access-key-abcdef0123456789"  # noqa: S105
+STATE_SESSION_TOKEN = "state-session-token-abcdef0123456789"  # noqa: S105
 """The vended keys a bundle carries, which must reach the engine and never a log."""
 
 
@@ -113,7 +116,7 @@ def nested_config_tarball() -> bytes:
 BAKED_VERSION = "1.16.4"
 """The version the fake engine on PATH reports, standing in for the image's baked release."""
 
-SECRET_OUTPUT = "sensitive-output-value-uvwxyz0123"
+SECRET_OUTPUT = "sensitive-output-value-uvwxyz0123"  # noqa: S105
 
 
 def bundle_payload(
@@ -185,14 +188,14 @@ class ApiRecorder:
 
 
 REFRESHED_ACCESS_KEY_ID = "ASIAREFRESHEDKEY0001"
-REFRESHED_SECRET_ACCESS_KEY = "refreshed-secret-access-key-abcdef0123456789"
-REFRESHED_SESSION_TOKEN = "refreshed-session-token-abcdef0123456789"
-REFRESHED_STATE_SECRET_ACCESS_KEY = "refreshed-state-secret-access-key-abcdef01234"
-REFRESHED_STATE_SESSION_TOKEN = "refreshed-state-session-token-abcdef01234567"
+REFRESHED_SECRET_ACCESS_KEY = "refreshed-secret-access-key-abcdef0123456789"  # noqa: S105
+REFRESHED_SESSION_TOKEN = "refreshed-session-token-abcdef0123456789"  # noqa: S105
+REFRESHED_STATE_SECRET_ACCESS_KEY = "refreshed-state-secret-access-key-abcdef01234"  # noqa: S105
+REFRESHED_STATE_SESSION_TOKEN = "refreshed-state-session-token-abcdef01234567"  # noqa: S105
 
 
-GCP_IDENTITY_TOKEN = "eyJhbGciOiJSUzI1NiJ9.gcp-identity-claims.gcp-signature"
-AZURE_IDENTITY_TOKEN = "eyJhbGciOiJSUzI1NiJ9.azure-identity-claims.azure-signature"
+GCP_IDENTITY_TOKEN = "eyJhbGciOiJSUzI1NiJ9.gcp-identity-claims.gcp-signature"  # noqa: S105
+AZURE_IDENTITY_TOKEN = "eyJhbGciOiJSUzI1NiJ9.azure-identity-claims.azure-signature"  # noqa: S105
 GCP_AUDIENCE = "//iam.googleapis.com/projects/1/locations/global/workloadIdentityPools/p/providers/p"
 GCP_SERVICE_ACCOUNT = "runs@example.iam.gserviceaccount.com"
 AZURE_CLIENT_ID = "00000000-0000-0000-0000-000000000001"
@@ -233,7 +236,7 @@ def refreshed_payload(expiration: str = "2099-01-01T00:00:00+00:00") -> dict[str
     }
 
 
-def make_transport(
+def make_transport(  # noqa: C901, PLR0913
     bundle: dict[str, Any] | None,
     config_tarball: bytes,
     recorder: ApiRecorder,
@@ -261,7 +264,7 @@ def make_transport(
     the planned working directory an apply restores.
     """
 
-    def handler(request: httpx.Request) -> httpx.Response:
+    def handler(request: httpx.Request) -> httpx.Response:  # noqa: PLR0911, PLR0912, C901
         path = request.url.path
         if request.url.host in ("releases.hashicorp.com", "github.com"):
             served = (releases or {}).get(str(request.url))
@@ -334,7 +337,7 @@ def fake_engine(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[...
     bin_directory = tmp_path / "fake-bin"
     bin_directory.mkdir()
 
-    def install(
+    def install(  # noqa: PLR0913
         *,
         plan_exit: int = 2,
         plan_json: dict[str, Any] | None = None,
@@ -478,7 +481,7 @@ class ReleaseSigner:
     def sign(self, payload: bytes) -> bytes:
         """A binary detached signature over `payload`, the form the publishers serve."""
         completed = subprocess.run(  # noqa: S603
-            ["gpg", "--homedir", str(self.home), "--batch", "--yes", "--local-user", self.fingerprint, "--detach-sign"],
+            ["gpg", "--homedir", str(self.home), "--batch", "--yes", "--local-user", self.fingerprint, "--detach-sign"],  # noqa: S607
             input=payload,
             capture_output=True,
             check=True,
@@ -488,7 +491,7 @@ class ReleaseSigner:
     def export(self, target: Path) -> None:
         """Write the public key as a binary keyring, as the image bakes it."""
         completed = subprocess.run(  # noqa: S603
-            ["gpg", "--homedir", str(self.home), "--batch", "--export", self.fingerprint],
+            ["gpg", "--homedir", str(self.home), "--batch", "--export", self.fingerprint],  # noqa: S607
             capture_output=True,
             check=True,
         )
@@ -499,7 +502,7 @@ def make_signer(home: Path) -> ReleaseSigner:
     """Generate an unprotected Ed25519 signing key in a fresh GnuPG home."""
     home.mkdir(mode=0o700, parents=True)
     subprocess.run(  # noqa: S603
-        [
+        [  # noqa: S607
             "gpg",
             "--homedir",
             str(home),
@@ -518,7 +521,7 @@ def make_signer(home: Path) -> ReleaseSigner:
         check=True,
     )
     listing = subprocess.run(  # noqa: S603
-        ["gpg", "--homedir", str(home), "--batch", "--with-colons", "--list-keys"],
+        ["gpg", "--homedir", str(home), "--batch", "--with-colons", "--list-keys"],  # noqa: S607
         capture_output=True,
         text=True,
         check=True,
@@ -551,7 +554,7 @@ def pinned_release_key(monkeypatch: pytest.MonkeyPatch, release_signer: ReleaseS
     )
 
 
-def engine_release(
+def engine_release(  # noqa: PLR0913
     engine: str,
     version: str,
     binary: bytes,
@@ -594,7 +597,7 @@ def make_env(phase: str = "plan", heartbeat_interval: float | None = None) -> Ru
 def make_clients(transport: httpx.MockTransport) -> Clients:
     """Moto backed AWS clients plus an httpx client wired to the mock transport."""
     return Clients(
-        logs=boto3.client("logs", region_name="us-west-2"),
+        logs=boto3.client("logs", region_name="us-west-2"),  # pyright: ignore[reportUnknownMemberType]
         http=httpx.Client(transport=transport),
         identity=lambda run_id: {"x-webbpulse-run-id": run_id},
     )

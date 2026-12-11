@@ -31,21 +31,30 @@ import json
 import logging
 import re
 import tempfile
+from collections.abc import Callable, Collection, Mapping
 from pathlib import Path
-from typing import Any, Callable, Collection, Final, Mapping
+from typing import TYPE_CHECKING, Any, Final
 
+import boto3
 from boto3.dynamodb.conditions import Attr
 from webbpulse.dynamodb import ConditionFailed, now_iso
 from webbpulse.integrations.github import GitHubAppClient, GitHubNotConfigured
 
-from ....common.composition.settings import Settings, get_settings
-from ....common.db import repositories
-from ....common.github.loader import github_app_settings
-from ....common.github.releases import ReleaseNotFound, download_asset, get_release, list_releases
-from ....common.github.webhooks import RELEASE_KIND, MalformedDelivery, parse_release_message, semver_version
-from .. import providers, service
-from ..openpgp import SignatureInvalid, verify_detached
+from app.common.composition.settings import Settings, get_settings
+from app.common.db import repositories
+from app.common.github.loader import github_app_settings
+from app.common.github.releases import ReleaseNotFoundError, download_asset, get_release, list_releases
+from app.common.github.webhooks import RELEASE_KIND, MalformedDeliveryError, parse_release_message, semver_version
+from app.domains.registry import providers, service
+from app.domains.registry.openpgp import SignatureInvalidError, verify_detached
+
 from . import tags
+
+if TYPE_CHECKING:
+    from mypy_boto3_s3.client import S3Client
+    from mypy_boto3_s3.type_defs import ObjectIdentifierTypeDef
+    from mypy_boto3_ssm.client import SSMClient
+    from webbpulse.integrations.github import GitHubAppSettings
 
 _log = logging.getLogger(__name__)
 
@@ -66,14 +75,12 @@ _SUMS_LINE = re.compile(r"^(?P<hash>[0-9a-f]{64}) [ *](?P<name>\S+)$")
 _PLATFORM = re.compile(r"^(?P<os>[a-z0-9]+)_(?P<arch>[a-z0-9]+)\.zip$")
 
 
-class InvalidRelease(Exception):
+class InvalidReleaseError(Exception):
     """The release does not carry a verifiable provider build, so retrying cannot help."""
 
 
-def _ssm(settings: Settings) -> Any:
+def _ssm(settings: Settings) -> SSMClient:
     """An SSM client. Imported late so nothing connects at import."""
-    import boto3
-
     return boto3.client("ssm", region_name=settings.AWS_REGION_NAME or None)
 
 
@@ -81,22 +88,23 @@ def signing_key(settings: Settings) -> tuple[str, str]:
     """The armored public key releases must be signed with, and its id, from this environment's SSM parameters.
 
     Raises:
-        InvalidRelease: No signing key parameter is configured here.
+        InvalidReleaseError: No signing key parameter is configured here.
     """
     if not settings.PROVIDER_SIGNING_KEY_PARAMETER:
-        raise InvalidRelease("no provider signing key is configured in this environment")
+        msg = "no provider signing key is configured in this environment"
+        raise InvalidReleaseError(msg)
     client = _ssm(settings)
-    armored = str(client.get_parameter(Name=settings.PROVIDER_SIGNING_KEY_PARAMETER)["Parameter"]["Value"])
+    armored = str(client.get_parameter(Name=settings.PROVIDER_SIGNING_KEY_PARAMETER)["Parameter"].get("Value", ""))
     key_id = ""
     if settings.PROVIDER_SIGNING_KEY_ID_PARAMETER:
-        key_id = str(client.get_parameter(Name=settings.PROVIDER_SIGNING_KEY_ID_PARAMETER)["Parameter"]["Value"])
+        key_id = str(
+            client.get_parameter(Name=settings.PROVIDER_SIGNING_KEY_ID_PARAMETER)["Parameter"].get("Value", "")
+        )
     return armored, key_id.strip().upper()
 
 
-def _s3(settings: Settings) -> Any:
+def _s3(settings: Settings) -> S3Client:
     """An S3 client. Imported late so nothing connects at import."""
-    import boto3
-
     return boto3.client("s3", region_name=settings.AWS_REGION_NAME or None, endpoint_url=settings.s3_endpoint_url)
 
 
@@ -104,7 +112,7 @@ def parse_sums(text: str) -> dict[str, str]:
     """Each file a `SHA256SUMS` list names, against its hex digest.
 
     Raises:
-        InvalidRelease: A line is not `<sha256>  <filename>`.
+        InvalidReleaseError: A line is not `<sha256>  <filename>`.
     """
     found: dict[str, str] = {}
     for line in text.splitlines():
@@ -112,7 +120,8 @@ def parse_sums(text: str) -> dict[str, str]:
             continue
         match = _SUMS_LINE.match(line.strip())
         if match is None:
-            raise InvalidRelease("the SHA256SUMS file is malformed")
+            msg = "the SHA256SUMS file is malformed"
+            raise InvalidReleaseError(msg)
         found[match.group("name")] = match.group("hash")
     return found
 
@@ -174,10 +183,11 @@ def _fetch_small(fetch: Fetch, names: Collection[str], name: str, target: Path) 
     """One small release file's bytes.
 
     Raises:
-        InvalidRelease: The release does not carry it.
+        InvalidReleaseError: The release does not carry it.
     """
     if name not in names:
-        raise InvalidRelease(f"the release has no {name}")
+        msg = f"the release has no {name}"
+        raise InvalidReleaseError(msg)
     fetch(name, target, MAX_SMALL_ASSET_BYTES)
     return target.read_bytes()
 
@@ -186,7 +196,7 @@ def _protocols(manifest: bytes | None) -> list[str]:
     """The plugin protocol versions a release's manifest names, or Terraform's default without one.
 
     Raises:
-        InvalidRelease: The manifest is not the registry manifest shape.
+        InvalidReleaseError: The manifest is not the registry manifest shape.
     """
     if manifest is None:
         return list(providers.DEFAULT_PROTOCOLS)
@@ -194,13 +204,15 @@ def _protocols(manifest: bytes | None) -> list[str]:
         body = json.loads(manifest)
         listed = body["metadata"]["protocol_versions"]
     except (ValueError, KeyError, TypeError) as error:
-        raise InvalidRelease("the manifest does not name protocol_versions") from error
+        msg = "the manifest does not name protocol_versions"
+        raise InvalidReleaseError(msg) from error
     if not isinstance(listed, list) or not listed or not all(isinstance(item, str) for item in listed):
-        raise InvalidRelease("the manifest does not name protocol_versions")
+        msg = "the manifest does not name protocol_versions"
+        raise InvalidReleaseError(msg)
     return [str(item) for item in listed]
 
 
-def _ingest(
+def _ingest(  # noqa: PLR0915, PLR0912, C901
     provider: Mapping[str, Any],
     version: str,
     names: Collection[str],
@@ -211,13 +223,14 @@ def _ingest(
     """Verify and store one release's files, whatever carried them, returning the fields a published row carries.
 
     Raises:
-        InvalidRelease: The release is not a verifiable provider build.
-        ReleaseUnavailable: GitHub did not hand over an asset.
+        InvalidReleaseError: The release is not a verifiable provider build.
+        ReleaseUnavailableError: GitHub did not hand over an asset.
     """
     namespace, type_ = str(provider["namespace"]), str(provider["type"])
     sums_names = [name for name in names if name.endswith(f"_{version}_SHA256SUMS")]
     if len(sums_names) != 1:
-        raise InvalidRelease(f"the release has no single *_{version}_SHA256SUMS file")
+        msg = f"the release has no single *_{version}_SHA256SUMS file"
+        raise InvalidReleaseError(msg)
     sums_name = sums_names[0]
     stem = sums_name[: -len("SHA256SUMS")]
     signature_name = f"{sums_name}.sig"
@@ -231,22 +244,27 @@ def _ingest(
         signature = _fetch_small(fetch, names, signature_name, folder / "sig")
         try:
             key_id = verify_detached(sums, signature, armored)
-        except SignatureInvalid as error:
-            raise InvalidRelease(f"the SHA256SUMS signature is not valid: {error}") from error
+        except SignatureInvalidError as error:
+            msg = f"the SHA256SUMS signature is not valid: {error}"
+            raise InvalidReleaseError(msg) from error
         if expected_key_id and not expected_key_id.endswith(key_id):
-            raise InvalidRelease(f"the SHA256SUMS file is signed by {key_id}, not the registry's signing key")
+            msg = f"the SHA256SUMS file is signed by {key_id}, not the registry's signing key"
+            raise InvalidReleaseError(msg)
         try:
             listed = parse_sums(sums.decode("utf-8"))
         except UnicodeDecodeError as error:
-            raise InvalidRelease("the SHA256SUMS file is not text") from error
+            msg = "the SHA256SUMS file is not text"
+            raise InvalidReleaseError(msg) from error
         manifest: bytes | None = None
         if manifest_name in names:
             manifest = _fetch_small(fetch, names, manifest_name, folder / "manifest")
             expected = listed.get(manifest_name)
             if expected is None:
-                raise InvalidRelease("the manifest is not listed in SHA256SUMS")
+                msg = "the manifest is not listed in SHA256SUMS"
+                raise InvalidReleaseError(msg)
             if hashlib.sha256(manifest).hexdigest() != expected:
-                raise InvalidRelease("the manifest does not match its SHA256SUMS entry")
+                msg = "the manifest does not match its SHA256SUMS entry"
+                raise InvalidReleaseError(msg)
         protocols = _protocols(manifest)
         platforms: list[dict[str, str]] = []
         for filename in sorted(listed):
@@ -256,11 +274,13 @@ def _ingest(
             if match is None:
                 continue
             if filename not in names:
-                raise InvalidRelease(f"the release has no {filename}")
+                msg = f"the release has no {filename}"
+                raise InvalidReleaseError(msg)
             target = folder / "build.zip"
             digest = fetch(filename, target, MAX_ZIP_BYTES)
             if digest != listed[filename]:
-                raise InvalidRelease(f"{filename} does not match its SHA256SUMS entry")
+                msg = f"{filename} does not match its SHA256SUMS entry"
+                raise InvalidReleaseError(msg)
             key = providers.artifact_key(namespace, type_, version, filename)
             s3.upload_file(str(target), bucket, key, ExtraArgs={"ContentType": "application/zip"})
             target.unlink()
@@ -274,7 +294,8 @@ def _ingest(
                 }
             )
         if not platforms:
-            raise InvalidRelease("the SHA256SUMS file lists no platform zip")
+            msg = "the SHA256SUMS file lists no platform zip"
+            raise InvalidReleaseError(msg)
         shasums_key = providers.artifact_key(namespace, type_, version, sums_name)
         signature_key = providers.artifact_key(namespace, type_, version, signature_name)
         s3.put_object(Bucket=bucket, Key=shasums_key, Body=sums, ContentType="text/plain")
@@ -290,7 +311,10 @@ def _ingest(
 
 
 Source = Callable[[], tuple[Collection[str], Fetch]]
-"""Opens a release's files, returning their names and a fetch for each, raising `ReleaseNotFound` for no release."""
+"""Opens a release's files, returning their names and a fetch for each.
+
+Raises `ReleaseNotFoundError` for no release.
+"""
 
 
 def _publish(provider: Mapping[str, Any], message: Mapping[str, Any], source: Source, *, settings: Settings) -> str:
@@ -311,8 +335,8 @@ def _publish(provider: Mapping[str, Any], message: Mapping[str, Any], source: So
     try:
         names, fetch = source()
         values = _ingest(provider, version, names, fetch, settings=settings)
-    except (InvalidRelease, ReleaseNotFound) as error:
-        reason = str(error) if isinstance(error, InvalidRelease) else f"no published release at {message['tag']}"
+    except (InvalidReleaseError, ReleaseNotFoundError) as error:
+        reason = str(error) if isinstance(error, InvalidReleaseError) else f"no published release at {message['tag']}"
         _settle(
             row_key, delivery, {"status": service.FAILED, "error": reason, "failed_at": now_iso()}, settings=settings
         )
@@ -363,7 +387,7 @@ def publish(
     return _publish(provider, message, source, settings=settings)
 
 
-def _app_credentials(settings: Settings, extra: Mapping[str, Any]) -> Any:
+def _app_credentials(settings: Settings, extra: Mapping[str, Any]) -> GitHubAppSettings | None:
     """The App's credentials, or `None` when this environment has no App."""
     try:
         return github_app_settings(settings.app_secret_arn, region_name=settings.AWS_REGION_NAME)
@@ -376,8 +400,8 @@ def handle_release(record: Mapping[str, Any], *, settings: Settings | None = Non
     """Publish the released version of every provider connected to the repository, or only the one it names.
 
     Raises:
-        MalformedDelivery: The body is not a `provider_release` message.
-        ReleaseUnavailable: GitHub did not answer, so SQS retries.
+        MalformedDeliveryError: The body is not a `provider_release` message.
+        ReleaseUnavailableError: GitHub did not answer, so SQS retries.
     """
     resolved = settings or get_settings()
     message = parse_release_message(record)
@@ -417,41 +441,46 @@ def parse_upload_message(record: Mapping[str, Any]) -> dict[str, Any]:
     """The bucket and key of the uploaded `upload.json` one SQS record carries.
 
     Raises:
-        MalformedDelivery: The body is not a `provider_upload` message naming a bucket and key.
+        MalformedDeliveryError: The body is not a `provider_upload` message naming a bucket and key.
     """
     raw = record.get("body")
     try:
         body = json.loads(raw) if isinstance(raw, str) else None
     except ValueError as error:
-        raise MalformedDelivery("The body is not JSON.") from error
+        msg = "The body is not JSON."
+        raise MalformedDeliveryError(msg) from error
     if not isinstance(body, dict) or body.get("kind") != UPLOAD:
-        raise MalformedDelivery(f"The body is not a {UPLOAD} message.")
+        msg = f"The body is not a {UPLOAD} message."
+        raise MalformedDeliveryError(msg)
     missing = [name for name in ("bucket", "key") if not body.get(name)]
     if missing:
-        raise MalformedDelivery(f"The message lacks {', '.join(missing)}.")
+        msg = f"The message lacks {', '.join(missing)}."
+        raise MalformedDeliveryError(msg)
     return body
 
 
-def _s3_fetch(s3: Any, bucket: str, folder: str) -> Fetch:
+def _s3_fetch(s3: S3Client, bucket: str, folder: str) -> Fetch:
     """A fetch of one file of an upload folder, streamed to disk and hashed, refusing one over its cap."""
 
     def fetch(name: str, target: Path, max_bytes: int) -> str:
         """Stream one uploaded file into `target`, returning its hex SHA-256.
 
         Raises:
-            InvalidRelease: The file is larger than `max_bytes`.
+            InvalidReleaseError: The file is larger than `max_bytes`.
         """
         response = s3.get_object(Bucket=bucket, Key=folder + name)
         if int(response.get("ContentLength") or 0) > max_bytes:
             response["Body"].close()
-            raise InvalidRelease(f"{name} is larger than {max_bytes} bytes")
+            msg = f"{name} is larger than {max_bytes} bytes"
+            raise InvalidReleaseError(msg)
         digest = hashlib.sha256()
         written = 0
         with target.open("wb") as handle:
             for chunk in response["Body"].iter_chunks(chunk_size=1 << 20):
                 written += len(chunk)
                 if written > max_bytes:
-                    raise InvalidRelease(f"{name} is larger than {max_bytes} bytes")
+                    msg = f"{name} is larger than {max_bytes} bytes"
+                    raise InvalidReleaseError(msg)
                 digest.update(chunk)
                 handle.write(chunk)
         return digest.hexdigest()
@@ -459,54 +488,61 @@ def _s3_fetch(s3: Any, bucket: str, folder: str) -> Fetch:
     return fetch
 
 
-def _upload_names(s3: Any, bucket: str, folder: str) -> list[str]:
+def _upload_names(s3: S3Client, bucket: str, folder: str) -> list[str]:
     """The file names directly inside an upload folder.
 
     Raises:
-        InvalidRelease: The folder holds more files than any release would.
+        InvalidReleaseError: The folder holds more files than any release would.
     """
     listed = s3.list_objects_v2(Bucket=bucket, Prefix=folder, MaxKeys=MAX_UPLOAD_OBJECTS + 1)
-    names = [str(item["Key"])[len(folder) :] for item in listed.get("Contents") or []]
+    names = [item.get("Key", "")[len(folder) :] for item in listed.get("Contents") or []]
     if len(names) > MAX_UPLOAD_OBJECTS or listed.get("IsTruncated"):
-        raise InvalidRelease(f"the upload holds more than {MAX_UPLOAD_OBJECTS} files")
+        msg = f"the upload holds more than {MAX_UPLOAD_OBJECTS} files"
+        raise InvalidReleaseError(msg)
     return [name for name in names if name and "/" not in name]
 
 
-def _discard_upload(s3: Any, bucket: str, folder: str) -> None:
+def _discard_upload(s3: S3Client, bucket: str, folder: str) -> None:
     """Delete everything under an upload folder once it has been settled either way."""
     listed = s3.list_objects_v2(Bucket=bucket, Prefix=folder, MaxKeys=1000)
-    keys = [{"Key": str(item["Key"])} for item in listed.get("Contents") or []]
+    keys: list[ObjectIdentifierTypeDef] = [{"Key": item.get("Key", "")} for item in listed.get("Contents") or []]
     if keys:
         s3.delete_objects(Bucket=bucket, Delete={"Objects": keys, "Quiet": True})
 
 
-def _upload_request(s3: Any, bucket: str, key: str, match: re.Match[str]) -> dict[str, str]:
+def _upload_request(s3: S3Client, bucket: str, key: str, match: re.Match[str]) -> dict[str, str]:
     """The release an upload describes, checked against the folder it sits in.
 
     Raises:
-        InvalidRelease: `upload.json` is not the expected shape or disagrees with its key.
+        InvalidReleaseError: `upload.json` is not the expected shape or disagrees with its key.
     """
     head = s3.head_object(Bucket=bucket, Key=key)
     if int(head.get("ContentLength") or 0) > MAX_SMALL_ASSET_BYTES:
-        raise InvalidRelease("upload.json is too large")
+        msg = "upload.json is too large"
+        raise InvalidReleaseError(msg)
     try:
         body = json.loads(s3.get_object(Bucket=bucket, Key=key)["Body"].read())
     except ValueError as error:
-        raise InvalidRelease("upload.json is not JSON") from error
+        msg = "upload.json is not JSON"
+        raise InvalidReleaseError(msg) from error
     if not isinstance(body, dict):
-        raise InvalidRelease("upload.json is not an object")
+        msg = "upload.json is not an object"
+        raise InvalidReleaseError(msg)
     fields = {name: body.get(name) for name in ("repository", "tag", "actor", "run_url")}
     if not all(isinstance(fields[name], str) and fields[name] for name in ("repository", "tag")):
-        raise InvalidRelease("upload.json does not name a repository and a tag")
+        msg = "upload.json does not name a repository and a tag"
+        raise InvalidReleaseError(msg)
     repository, tag = str(fields["repository"]), str(fields["tag"])
     try:
         namespace, type_ = providers.provider_for(repository)
-    except providers.InvalidProviderName as error:
-        raise InvalidRelease(str(error)) from error
+    except providers.InvalidProviderNameError as error:
+        raise InvalidReleaseError(str(error)) from error
     if (namespace.lower(), type_) != (match.group("namespace"), match.group("type")):
-        raise InvalidRelease(f"{repository} does not publish {match.group('namespace')}/{match.group('type')}")
+        msg = f"{repository} does not publish {match.group('namespace')}/{match.group('type')}"
+        raise InvalidReleaseError(msg)
     if semver_version(tag) != match.group("version"):
-        raise InvalidRelease(f"{tag} does not publish version {match.group('version')}")
+        msg = f"{tag} does not publish version {match.group('version')}"
+        raise InvalidReleaseError(msg)
     return {
         "namespace": namespace,
         "type": type_,
@@ -552,7 +588,7 @@ def handle_upload(record: Mapping[str, Any], *, settings: Settings | None = None
     SSM or DynamoDB raises first, so SQS retries with the files still there.
 
     Raises:
-        MalformedDelivery: The body is not a `provider_upload` message.
+        MalformedDeliveryError: The body is not a `provider_upload` message.
     """
     resolved = settings or get_settings()
     message = parse_upload_message(record)
@@ -568,7 +604,7 @@ def handle_upload(record: Mapping[str, Any], *, settings: Settings | None = None
     folder = key[: -len("upload.json")]
     try:
         request = _upload_request(s3, bucket, key, match)
-    except InvalidRelease as error:
+    except InvalidReleaseError as error:
         _log.warning(
             "Rejected a provider upload.", extra={"event": "registry.upload.rejected", "reason": str(error), **extra}
         )
@@ -594,18 +630,21 @@ def parse_sync_message(record: Mapping[str, Any]) -> dict[str, Any]:
     """The queued provider sync request one SQS record carries.
 
     Raises:
-        MalformedDelivery: The body is not a `provider_sync` message naming a provider.
+        MalformedDeliveryError: The body is not a `provider_sync` message naming a provider.
     """
     raw = record.get("body")
     try:
         body = json.loads(raw) if isinstance(raw, str) else None
     except ValueError as error:
-        raise MalformedDelivery("The body is not JSON.") from error
+        msg = "The body is not JSON."
+        raise MalformedDeliveryError(msg) from error
     if not isinstance(body, dict) or body.get("kind") != SYNC:
-        raise MalformedDelivery(f"The body is not a {SYNC} message.")
+        msg = f"The body is not a {SYNC} message."
+        raise MalformedDeliveryError(msg)
     missing = [name for name in ("delivery", "provider") if not body.get(name)]
     if missing:
-        raise MalformedDelivery(f"The message lacks {', '.join(missing)}.")
+        msg = f"The message lacks {', '.join(missing)}."
+        raise MalformedDeliveryError(msg)
     return body
 
 
@@ -622,15 +661,16 @@ def _queue(messages: list[dict[str, Any]], *, settings: Settings) -> None:
             ],
         )
         if response.get("Failed"):
-            raise RuntimeError(f"SQS refused {len(response['Failed'])} release messages")
+            msg = f"SQS refused {len(response['Failed'])} release messages"
+            raise RuntimeError(msg)
 
 
 def handle_sync(record: Mapping[str, Any], *, settings: Settings | None = None) -> dict[str, str]:
     """Queue a publish of each released version the provider has not published, returning version against tag.
 
     Raises:
-        MalformedDelivery: The body is not a `provider_sync` message.
-        ReleaseUnavailable: GitHub did not list the releases, so SQS retries.
+        MalformedDeliveryError: The body is not a `provider_sync` message.
+        ReleaseUnavailableError: GitHub did not list the releases, so SQS retries.
     """
     resolved = settings or get_settings()
     message = parse_sync_message(record)
@@ -700,12 +740,12 @@ def handle_sync(record: Mapping[str, Any], *, settings: Settings | None = None) 
 
 
 __all__ = [
-    "InvalidRelease",
     "MAX_SYNC_VERSIONS",
     "RELEASE",
     "SKIPPED",
     "SYNC",
     "UPLOAD",
+    "InvalidReleaseError",
     "handle_release",
     "handle_sync",
     "handle_upload",

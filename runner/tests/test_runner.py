@@ -3,8 +3,7 @@
 from __future__ import annotations
 
 import json
-from pathlib import Path
-from typing import Any, Callable
+from typing import TYPE_CHECKING, Any
 
 import boto3
 import pytest
@@ -39,19 +38,23 @@ from tests.conftest import (
     make_transport,
 )
 
+if TYPE_CHECKING:
+    from collections.abc import Callable
+    from pathlib import Path
+
 
 def log_stream_messages(stream: str) -> list[str]:
     """Every message the runner delivered to one CloudWatch Logs stream."""
-    client = boto3.client("logs", region_name="us-west-2")
+    client = boto3.client("logs", region_name="us-west-2")  # pyright: ignore[reportUnknownMemberType]
     streams = client.describe_log_streams(logGroupName=LOG_GROUP)["logStreams"]
-    if not any(entry["logStreamName"] == stream for entry in streams):
+    if not any(entry.get("logStreamName") == stream for entry in streams):
         return []
     events = client.get_log_events(logGroupName=LOG_GROUP, logStreamName=stream, startFromHead=True)["events"]
-    return [event["message"] for event in events]
+    return [event.get("message", "") for event in events]
 
 
+@pytest.mark.usefixtures("aws")
 def test_plan_with_changes_reports_counts(
-    aws: None,
     run_role_arn: str,
     config_tarball: bytes,
     fake_engine: Callable[..., Path],
@@ -83,8 +86,8 @@ def test_plan_with_changes_reports_counts(
     assert json.loads(recorder.uploads["/runs/plan.json"])["format_version"] == "1.2"
 
 
+@pytest.mark.usefixtures("aws")
 def test_plan_runs_in_the_bundles_working_directory(
-    aws: None,
     run_role_arn: str,
     nested_config_tarball: bytes,
     fake_engine: Callable[..., Path],
@@ -108,8 +111,8 @@ def test_plan_runs_in_the_bundles_working_directory(
     assert "tfvars file zz_webbpulse.auto.tfvars.json" in log
 
 
+@pytest.mark.usefixtures("aws")
 def test_a_working_directory_the_config_lacks_fails_the_task(
-    aws: None,
     run_role_arn: str,
     config_tarball: bytes,
     fake_engine: Callable[..., Path],
@@ -127,8 +130,8 @@ def test_a_working_directory_the_config_lacks_fails_the_task(
     assert "working directory is not in the configuration: infra" in recorder.phase_results[0]["error"]
 
 
+@pytest.mark.usefixtures("aws")
 def test_plan_with_no_changes_reports_zero(
-    aws: None,
     run_role_arn: str,
     config_tarball: bytes,
     fake_engine: Callable[..., Path],
@@ -148,8 +151,8 @@ def test_plan_with_no_changes_reports_zero(
     assert result["changes"] == {"add": 0, "change": 0, "destroy": 0}
 
 
+@pytest.mark.usefixtures("aws")
 def test_apply_downloads_the_plan_and_succeeds(
-    aws: None,
     run_role_arn: str,
     config_tarball: bytes,
     fake_engine: Callable[..., Path],
@@ -175,8 +178,8 @@ def test_apply_downloads_the_plan_and_succeeds(
     assert any("Apply complete" in message for message in messages)
 
 
+@pytest.mark.usefixtures("aws")
 def test_apply_uploads_outputs_without_sensitive_values(
-    aws: None,
     run_role_arn: str,
     config_tarball: bytes,
     fake_engine: Callable[..., Path],
@@ -198,8 +201,8 @@ def test_apply_uploads_outputs_without_sensitive_values(
     assert all(SECRET_OUTPUT not in message for message in log_stream_messages(f"{RUN_ID}/apply"))
 
 
+@pytest.mark.usefixtures("aws")
 def test_a_refused_outputs_upload_does_not_fail_the_apply(
-    aws: None,
     run_role_arn: str,
     config_tarball: bytes,
     fake_engine: Callable[..., Path],
@@ -217,8 +220,8 @@ def test_a_refused_outputs_upload_does_not_fail_the_apply(
     assert any("applied outputs not uploaded" in message for message in log_stream_messages(f"{RUN_ID}/apply"))
 
 
+@pytest.mark.usefixtures("aws")
 def test_the_plan_log_carries_no_runner_summary_line(
-    aws: None,
     run_role_arn: str,
     config_tarball: bytes,
     fake_engine: Callable[..., Path],
@@ -235,8 +238,8 @@ def test_the_plan_log_carries_no_runner_summary_line(
     assert b"Plan: " not in recorder.uploads["/runs/plan.log"]
 
 
+@pytest.mark.usefixtures("aws")
 def test_the_baked_engine_runs_when_it_matches_the_pin(
-    aws: None,
     run_role_arn: str,
     config_tarball: bytes,
     fake_engine: Callable[..., Path],
@@ -255,9 +258,9 @@ def test_the_baked_engine_runs_when_it_matches_the_pin(
     assert bin_directory.exists()
 
 
+@pytest.mark.usefixtures("aws")
 @pytest.mark.parametrize("engine", ["terraform", "tofu"])
-def test_a_pinned_version_is_installed_and_used(
-    aws: None,
+def test_a_pinned_version_is_installed_and_used(  # noqa: PLR0917, PLR0913
     run_role_arn: str,
     config_tarball: bytes,
     fake_engine: Callable[..., Path],
@@ -280,8 +283,8 @@ def test_a_pinned_version_is_installed_and_used(
     assert (tmp_path / "work" / "engines" / engine / "1.11.0" / engine).exists()
 
 
-def test_a_release_that_fails_its_checksum_is_refused(
-    aws: None,
+@pytest.mark.usefixtures("aws")
+def test_a_release_that_fails_its_checksum_is_refused(  # noqa: PLR0917, PLR0913
     run_role_arn: str,
     config_tarball: bytes,
     fake_engine: Callable[..., Path],
@@ -301,9 +304,9 @@ def test_a_release_that_fails_its_checksum_is_refused(
     assert "EngineInstallFailed" in capsys.readouterr().err
 
 
+@pytest.mark.usefixtures("aws")
 @pytest.mark.parametrize("engine", ["terraform", "tofu"])
-def test_a_release_whose_sums_are_not_signed_by_the_pinned_key_is_refused(
-    aws: None,
+def test_a_release_whose_sums_are_not_signed_by_the_pinned_key_is_refused(  # noqa: PLR0917, PLR0913
     run_role_arn: str,
     config_tarball: bytes,
     fake_engine: Callable[..., Path],
@@ -326,8 +329,8 @@ def test_a_release_whose_sums_are_not_signed_by_the_pinned_key_is_refused(
     assert not (tmp_path / "work" / "engines" / engine / "1.11.0" / engine).exists()
 
 
-def test_a_release_without_a_sums_signature_is_refused(
-    aws: None,
+@pytest.mark.usefixtures("aws")
+def test_a_release_without_a_sums_signature_is_refused(  # noqa: PLR0917, PLR0913
     run_role_arn: str,
     config_tarball: bytes,
     fake_engine: Callable[..., Path],
@@ -349,9 +352,9 @@ def test_a_release_without_a_sums_signature_is_refused(
     assert "returned 404" in capsys.readouterr().err
 
 
+@pytest.mark.usefixtures("aws")
 @pytest.mark.parametrize("pin", ["~> 1.11", "latest", "1.11"])
-def test_a_pin_that_is_not_an_exact_version_is_refused(
-    aws: None,
+def test_a_pin_that_is_not_an_exact_version_is_refused(  # noqa: PLR0917, PLR0913
     run_role_arn: str,
     config_tarball: bytes,
     fake_engine: Callable[..., Path],
@@ -373,8 +376,8 @@ def plan_arguments(stream: str) -> list[str]:
     return [message for message in log_stream_messages(stream) if " arguments " in message]
 
 
+@pytest.mark.usefixtures("aws")
 def test_an_ordinary_plan_is_not_a_destroy(
-    aws: None,
     run_role_arn: str,
     config_tarball: bytes,
     fake_engine: Callable[..., Path],
@@ -392,8 +395,8 @@ def test_an_ordinary_plan_is_not_a_destroy(
     assert "-destroy" not in lines[0].split()
 
 
+@pytest.mark.usefixtures("aws")
 def test_an_ordinary_plan_takes_the_state_lock(
-    aws: None,
     run_role_arn: str,
     config_tarball: bytes,
     fake_engine: Callable[..., Path],
@@ -411,8 +414,8 @@ def test_an_ordinary_plan_takes_the_state_lock(
     assert "-lock=false" not in line.split()
 
 
+@pytest.mark.usefixtures("aws")
 def test_a_plan_only_run_plans_without_the_state_lock(
-    aws: None,
     run_role_arn: str,
     config_tarball: bytes,
     fake_engine: Callable[..., Path],
@@ -431,8 +434,8 @@ def test_a_plan_only_run_plans_without_the_state_lock(
     assert "-lock-timeout=120s" not in line.split()
 
 
+@pytest.mark.usefixtures("aws")
 def test_a_destroy_bundle_plans_with_destroy(
-    aws: None,
     run_role_arn: str,
     config_tarball: bytes,
     fake_engine: Callable[..., Path],
@@ -455,8 +458,8 @@ def test_a_destroy_bundle_plans_with_destroy(
     assert recorder.phase_results[0]["has_changes"] is True
 
 
+@pytest.mark.usefixtures("aws")
 def test_a_bundle_with_run_options_plans_with_their_flags(
-    aws: None,
     run_role_arn: str,
     config_tarball: bytes,
     fake_engine: Callable[..., Path],
@@ -486,8 +489,8 @@ def test_a_bundle_with_run_options_plans_with_their_flags(
     assert "-refresh-only" not in arguments
 
 
+@pytest.mark.usefixtures("aws")
 def test_a_destroy_apply_applies_the_saved_plan(
-    aws: None,
     run_role_arn: str,
     config_tarball: bytes,
     fake_engine: Callable[..., Path],
@@ -507,8 +510,8 @@ def test_a_destroy_apply_applies_the_saved_plan(
     assert plan_arguments(f"{RUN_ID}/apply") == ["apply arguments -input=false -lock-timeout=120s plan.tfplan"]
 
 
+@pytest.mark.usefixtures("aws")
 def test_apply_without_a_plan_url_fails(
-    aws: None,
     run_role_arn: str,
     config_tarball: bytes,
     fake_engine: Callable[..., Path],
@@ -524,8 +527,8 @@ def test_apply_without_a_plan_url_fails(
     assert recorder.failure_names() == ["PlanUnavailable"]
 
 
+@pytest.mark.usefixtures("aws")
 def test_engine_failure_is_reported_as_failure(
-    aws: None,
     run_role_arn: str,
     config_tarball: bytes,
     fake_engine: Callable[..., Path],
@@ -546,8 +549,8 @@ def test_engine_failure_is_reported_as_failure(
     assert recorder.phase_results[0]["exit_code"] == 1
 
 
+@pytest.mark.usefixtures("aws")
 def test_init_failure_stops_before_the_plan(
-    aws: None,
     run_role_arn: str,
     config_tarball: bytes,
     fake_engine: Callable[..., Path],
@@ -563,8 +566,8 @@ def test_init_failure_stops_before_the_plan(
     assert recorder.failure_names() == ["InitFailed"]
 
 
+@pytest.mark.usefixtures("aws")
 def test_bundle_fetch_failure_fails_the_task(
-    aws: None,
     config_tarball: bytes,
     fake_engine: Callable[..., Path],
     tmp_path: Path,
@@ -581,8 +584,8 @@ def test_bundle_fetch_failure_fails_the_task(
     assert log_stream_messages(f"{RUN_ID}/plan") == []
 
 
+@pytest.mark.usefixtures("aws")
 def test_tofu_engine_is_selected_from_the_bundle(
-    aws: None,
     run_role_arn: str,
     config_tarball: bytes,
     fake_engine: Callable[..., Path],
@@ -600,8 +603,8 @@ def test_tofu_engine_is_selected_from_the_bundle(
     assert any(message.startswith("$ tofu ") for message in messages)
 
 
+@pytest.mark.usefixtures("aws")
 def test_sensitive_values_never_reach_any_log(
-    aws: None,
     run_role_arn: str,
     config_tarball: bytes,
     fake_engine: Callable[..., Path],
@@ -638,8 +641,8 @@ def test_sensitive_values_never_reach_any_log(
             assert secret not in haystack, f"{secret[:8]}... leaked into a log"
 
 
+@pytest.mark.usefixtures("aws")
 def test_only_sensitive_variable_values_are_masked_in_the_plan_log(
-    aws: None,
     run_role_arn: str,
     config_tarball: bytes,
     fake_engine: Callable[..., Path],
@@ -685,8 +688,8 @@ def test_bad_phase_is_rejected() -> None:
         make_env("plan").__class__.from_environ(environment)
 
 
+@pytest.mark.usefixtures("aws")
 def test_assume_role_failure_fails_the_task(
-    aws: None,
     config_tarball: bytes,
     fake_engine: Callable[..., Path],
     tmp_path: Path,
@@ -707,8 +710,8 @@ def test_assume_role_failure_fails_the_task(
     assert log_stream_messages(f"{RUN_ID}/plan") == []
 
 
+@pytest.mark.usefixtures("aws")
 def test_a_refused_artifact_upload_names_itself(
-    aws: None,
     run_role_arn: str,
     config_tarball: bytes,
     fake_engine: Callable[..., Path],
@@ -731,8 +734,8 @@ def test_a_refused_artifact_upload_names_itself(
     assert "ArtifactUploadFailed: plan upload request returned 500" in capsys.readouterr().err
 
 
+@pytest.mark.usefixtures("aws")
 def test_an_unknown_failure_keeps_its_message(
-    aws: None,
     config_tarball: bytes,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -747,7 +750,8 @@ def test_an_unknown_failure_keeps_its_message(
     clients = make_clients(make_transport(None, config_tarball, recorder))
 
     def explode(*_: object, **__: object) -> None:
-        raise RuntimeError(f"boom with {TASK_TOKEN} in it")
+        msg = f"boom with {TASK_TOKEN} in it"
+        raise RuntimeError(msg)
 
     monkeypatch.setattr("app.main.execute", explode)
 
@@ -757,8 +761,8 @@ def test_an_unknown_failure_keeps_its_message(
     assert TASK_TOKEN not in captured
 
 
+@pytest.mark.usefixtures("aws")
 def test_the_plan_artifacts_are_uploaded_at_their_real_size(
-    aws: None,
     run_role_arn: str,
     config_tarball: bytes,
     fake_engine: Callable[..., Path],
@@ -779,7 +783,8 @@ def test_the_plan_artifacts_are_uploaded_at_their_real_size(
     assert recorder.upload_headers["/runs/plan.tfplan"]["content-type"] == "application/octet-stream"
 
 
-def test_clients_build_uses_the_region(aws: None) -> None:
+@pytest.mark.usefixtures("aws")
+def test_clients_build_uses_the_region() -> None:
     """The real client factory honours the runner's region."""
     clients = Clients.build("us-west-2")
     assert clients.logs.meta.region_name == "us-west-2"
@@ -787,8 +792,8 @@ def test_clients_build_uses_the_region(aws: None) -> None:
     clients.http.close()
 
 
+@pytest.mark.usefixtures("aws")
 def test_an_hcl_variable_reaches_the_engine_as_an_expression(
-    aws: None,
     run_role_arn: str,
     config_tarball: bytes,
     fake_engine: Callable[..., Path],
@@ -822,8 +827,8 @@ def test_an_hcl_variable_reaches_the_engine_as_an_expression(
     assert path.read_text() == 'subnets = (\n["a", "b"]\n)\n'
 
 
+@pytest.mark.usefixtures("aws")
 def test_a_sensitive_hcl_variable_never_reaches_any_log(
-    aws: None,
     run_role_arn: str,
     config_tarball: bytes,
     fake_engine: Callable[..., Path],
@@ -863,12 +868,12 @@ def _registry_bundle(run_role_arn: str, **kwargs: Any) -> dict[str, Any]:
     }
 
 
-TOKEN_VARIABLE = "TF_TOKEN_staging_terraform__e2e_webbpulse_com"
+TOKEN_VARIABLE = "TF_TOKEN_staging_terraform__e2e_webbpulse_com"  # noqa: S105
 """The variable the engine reads `REGISTRY_HOST`'s credential from."""
 
 
+@pytest.mark.usefixtures("aws")
 def test_the_registry_credential_reaches_init_alone(
-    aws: None,
     run_role_arn: str,
     config_tarball: bytes,
     fake_engine: Callable[..., Path],
@@ -891,8 +896,8 @@ def test_the_registry_credential_reaches_init_alone(
         assert REGISTRY_TOKEN not in haystack
 
 
+@pytest.mark.usefixtures("aws")
 def test_the_registry_credential_reaches_the_apply_init_alone(
-    aws: None,
     run_role_arn: str,
     config_tarball: bytes,
     fake_engine: Callable[..., Path],
@@ -914,8 +919,8 @@ def test_the_registry_credential_reaches_the_apply_init_alone(
     assert REGISTRY_TOKEN not in messages
 
 
+@pytest.mark.usefixtures("aws")
 def test_a_bundle_without_a_registry_credential_sets_no_token(
-    aws: None,
     run_role_arn: str,
     config_tarball: bytes,
     fake_engine: Callable[..., Path],
@@ -931,7 +936,7 @@ def test_a_bundle_without_a_registry_credential_sets_no_token(
     assert "holds TF_CLI_CONFIG_FILE" not in recorder.uploads["/runs/plan.log"].decode()
 
 
-API_TOKEN = "wpk_runapitokenabcdefghij"
+API_TOKEN = "wpk_runapitokenabcdefghij"  # noqa: S105
 API_HOST = "https://api.staging.terraform-e2e.webbpulse.com"
 GATE_VALUE = "gate-value-abcdefghijkl"
 
@@ -950,9 +955,9 @@ def _api_bundle(run_role_arn: str, **kwargs: Any) -> dict[str, Any]:
     return bundle
 
 
+@pytest.mark.usefixtures("aws")
 @pytest.mark.parametrize("phase", ["plan", "apply"])
-def test_the_api_token_reaches_the_provider_in_every_phase(
-    aws: None,
+def test_the_api_token_reaches_the_provider_in_every_phase(  # noqa: PLR0917, PLR0913
     run_role_arn: str,
     config_tarball: bytes,
     fake_engine: Callable[..., Path],
@@ -980,8 +985,8 @@ def test_the_api_token_reaches_the_provider_in_every_phase(
         assert GATE_VALUE not in haystack
 
 
+@pytest.mark.usefixtures("aws")
 def test_a_bundle_without_an_api_token_sets_none(
-    aws: None,
     run_role_arn: str,
     config_tarball: bytes,
     fake_engine: Callable[..., Path],

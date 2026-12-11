@@ -186,14 +186,16 @@ def test_the_listing_pages_and_filters(auth_client, workspace):
     assert elsewhere.json()["items"] == []
 
 
-def test_a_bad_filter_or_cursor_is_refused(auth_client, workspace):
+@pytest.mark.usefixtures("workspace")
+def test_a_bad_filter_or_cursor_is_refused(auth_client):
     """An unknown action, half a target or a foreign cursor is a 422."""
     assert auth_client.get(BASE, params={"action": "workspace.exploded"}).status_code == 422
     assert auth_client.get(BASE, params={"target_type": "workspace"}).status_code == 422
     assert auth_client.get(BASE, params={"cursor": "not-a-cursor"}).status_code == 422
 
 
-def test_the_export_is_csv(auth_client, workspace):
+@pytest.mark.usefixtures("workspace")
+def test_the_export_is_csv(auth_client):
     """The export downloads as CSV with a row per event under the shared columns."""
     response = auth_client.get(f"{BASE}/export", params={"action": audit.WORKSPACE_CREATED})
     assert response.status_code == 200, response.text
@@ -252,9 +254,10 @@ def test_actor_names_skip_missing_users_and_failed_reads(monkeypatch):
     assert set(audit_router._actor_names([_event("user-present"), _event("user-gone")])) == {"user-present"}
     assert audit_router._actor_names([_event("run-token-1", kind="run_token")]) == {}
 
-    def broken(self, user_ids):
+    def broken(*_args, **_kwargs):
         """A batch read that fails."""
-        raise RuntimeError("throttled")
+        msg = "throttled"
+        raise RuntimeError(msg)
 
     monkeypatch.setattr(UserRepository, "get_many", broken)
     assert audit_router._actor_names([_event("user-present")]) == {}

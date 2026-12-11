@@ -1,32 +1,11 @@
-[[allow]]
-rule = "floor"
-path = ".github/standards.toml"
-contains = "[presets] python"
-ticket = "TF-269"
-expires = 2027-03-08
+[presets]
+python = "0.142.0"
 
 [[allow]]
 rule = "floor"
 path = "backend/pyproject.toml"
-ticket = "TF-269"
-expires = 2027-03-08
-
-[[allow]]
-rule = "floor"
-path = "backend/pyrightconfig.json"
-ticket = "TF-269"
-expires = 2027-03-08
-
-[[allow]]
-rule = "floor"
-path = "runner/pyproject.toml"
-ticket = "TF-269"
-expires = 2027-03-08
-
-[[allow]]
-rule = "floor"
-path = "runner/pyrightconfig.json"
-ticket = "TF-269"
+contains = "per-file-ignores e2e/**"
+ticket = "PLAT-509"
 expires = 2027-03-08
 
 [[allow]]

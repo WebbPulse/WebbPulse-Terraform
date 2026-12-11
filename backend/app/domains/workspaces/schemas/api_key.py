@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Optional
 
 from pydantic import BaseModel, Field
 
@@ -19,10 +18,10 @@ class ApiKeyCreate(BaseModel):
     name: str = Field(min_length=1, max_length=120)
     """A label the owner recognises the key by in a list. Not unique, and not an
     identifier: the key id is the stored hash."""
-    scopes: Optional[list[str]] = Field(default=None, max_length=32)
+    scopes: list[str] | None = Field(default=None, max_length=32)
     """What the key may carry, bounded by the caller's own scopes. `null` or an
     empty list means everything the caller holds."""
-    expires_at: Optional[datetime] = None
+    expires_at: datetime | None = None
     """When the key stops working, at most 365 days ahead. `null` mints one that
     expires in 90 days unless `no_expiry` is set."""
     no_expiry: bool = False
@@ -42,10 +41,10 @@ class ApiKey(BaseModel):
     """The clear-text fragment the package keeps, so two keys can be told apart."""
     scopes: list[str]
     created_at: str
-    expires_at: Optional[int] = None
+    expires_at: int | None = None
     """Unix seconds, or `null` for a key that never expires."""
-    last_used_at: Optional[str] = None
-    revoked_at: Optional[str] = None
+    last_used_at: str | None = None
+    revoked_at: str | None = None
 
 
 class ApiKeyCreated(ApiKey):

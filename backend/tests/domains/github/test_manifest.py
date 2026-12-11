@@ -108,7 +108,7 @@ def test_the_manifest_needs_a_frontend_origin(auth_client, monkeypatch):
 
 def test_the_conversion_merges_credentials_and_keeps_other_keys(auth_client, github, app_secret, private_key_pem):
     """The five keys land in the secret, Terraform's keys survive, and the App row is stored."""
-    github.conversions["code123"] = conversion_body(private_key_pem, webhook_secret="hook-secret")
+    github.conversions["code123"] = conversion_body(private_key_pem, webhook_secret="hook-secret")  # noqa: S106
     state = auth_client.post("/api/v1/github/app/manifest", json={"organization": "WebbPulse"}).json()["state"]
 
     response = auth_client.post("/api/v1/github/app/conversions", json={"code": "code123", "state": state})
@@ -121,16 +121,17 @@ def test_the_conversion_merges_credentials_and_keeps_other_keys(auth_client, git
     assert body["can_create"] is False
     assert body["can_install"] is True
     assert body["settings_url"] == f"https://github.com/organizations/WebbPulse/settings/apps/{SLUG}"
-    assert "pem" not in response.text and "client-secret-value" not in response.text
+    assert "pem" not in response.text
+    assert "client-secret-value" not in response.text
 
     stored = secret_values(app_secret)
-    assert stored["SECRET_KEY"] == "kept"
+    assert stored["SECRET_KEY"] == "kept"  # noqa: S105
     assert stored["variables_master_key"] == "also-kept"
     assert stored["GITHUB_APP_ID"] == str(APP_ID)
     assert stored["GITHUB_PRIVATE_KEY"] == private_key_pem
     assert stored["GITHUB_CLIENT_ID"] == "Iv23liexample"
-    assert stored["GITHUB_CLIENT_SECRET"] == "client-secret-value"
-    assert stored["GITHUB_WEBHOOK_SECRET"] == "hook-secret"
+    assert stored["GITHUB_CLIENT_SECRET"] == "client-secret-value"  # noqa: S105
+    assert stored["GITHUB_WEBHOOK_SECRET"] == "hook-secret"  # noqa: S105
 
     row = repositories.github().get(service.APP_KEY)
     assert row is not None
@@ -162,7 +163,8 @@ def test_the_conversion_refuses_an_unknown_state(auth_client, github, app_secret
     assert "GITHUB_APP_ID" not in secret_values(app_secret)
 
 
-def test_a_state_works_once(auth_client, github, app_secret, private_key_pem):
+@pytest.mark.usefixtures("app_secret")
+def test_a_state_works_once(auth_client, github, private_key_pem):
     """Replaying the callback fails on the state, before the App check."""
     github.conversions["code123"] = conversion_body(private_key_pem)
     state = auth_client.post("/api/v1/github/app/manifest", json={}).json()["state"]
@@ -174,7 +176,8 @@ def test_a_state_works_once(auth_client, github, app_secret, private_key_pem):
     assert replay.json()["error_code"] == "GITHUB_INVALID_STATE"
 
 
-def test_an_install_state_cannot_finish_a_manifest(auth_client, github, configure_app):
+@pytest.mark.usefixtures("github")
+def test_an_install_state_cannot_finish_a_manifest(auth_client, configure_app):
     """A state is bound to the step it was issued for."""
     configure_app()
     install_state = auth_client.post("/api/v1/github/install-state").json()["state"]
@@ -183,7 +186,8 @@ def test_an_install_state_cannot_finish_a_manifest(auth_client, github, configur
     assert response.json()["error_code"] == "GITHUB_INVALID_STATE"
 
 
-def test_an_expired_state_is_refused(auth_client, github, app_secret, private_key_pem, monkeypatch):
+@pytest.mark.usefixtures("app_secret")
+def test_an_expired_state_is_refused(auth_client, github, private_key_pem, monkeypatch):
     """Expiry is checked on use, not left to the TTL sweep."""
     github.conversions["code123"] = conversion_body(private_key_pem)
     state = auth_client.post("/api/v1/github/app/manifest", json={}).json()["state"]
@@ -194,7 +198,8 @@ def test_an_expired_state_is_refused(auth_client, github, app_secret, private_ke
     assert github.requests == []
 
 
-def test_a_code_github_rejects_is_a_400(auth_client, github, app_secret):
+@pytest.mark.usefixtures("github")
+def test_a_code_github_rejects_is_a_400(auth_client, app_secret):
     """An expired or used code comes back from GitHub as a 404, which the page explains."""
     state = auth_client.post("/api/v1/github/app/manifest", json={}).json()["state"]
     response = auth_client.post("/api/v1/github/app/conversions", json={"code": "gone", "state": state})

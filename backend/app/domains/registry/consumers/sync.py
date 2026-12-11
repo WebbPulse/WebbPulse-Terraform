@@ -18,17 +18,21 @@ from __future__ import annotations
 
 import json
 import logging
-from typing import Any, Final, Mapping
+from typing import TYPE_CHECKING, Any, Final
 
 from webbpulse.integrations.github import GitHubAppClient, GitHubNotConfigured
 
-from ....common.composition.settings import Settings, get_settings
-from ....common.db import repositories
-from ....common.github.archive import list_tags
-from ....common.github.loader import github_app_settings
-from ....common.github.webhooks import TAG_KIND, MalformedDelivery, semver_version
-from .. import service
+from app.common.composition.settings import Settings, get_settings
+from app.common.db import repositories
+from app.common.github.archive import list_tags
+from app.common.github.loader import github_app_settings
+from app.common.github.webhooks import TAG_KIND, MalformedDeliveryError, semver_version
+from app.domains.registry import service
+
 from . import tags
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
 
 _log = logging.getLogger(__name__)
 
@@ -44,18 +48,21 @@ def parse_sync_message(record: Mapping[str, Any]) -> dict[str, Any]:
     """The queued sync request one SQS record carries.
 
     Raises:
-        MalformedDelivery: The body is not a `module_sync` message naming a module.
+        MalformedDeliveryError: The body is not a `module_sync` message naming a module.
     """
     raw = record.get("body")
     try:
         body = json.loads(raw) if isinstance(raw, str) else None
     except ValueError as error:
-        raise MalformedDelivery("The body is not JSON.") from error
+        msg = "The body is not JSON."
+        raise MalformedDeliveryError(msg) from error
     if not isinstance(body, dict) or body.get("kind") != KIND:
-        raise MalformedDelivery(f"The body is not a {KIND} message.")
+        msg = f"The body is not a {KIND} message."
+        raise MalformedDeliveryError(msg)
     missing = [name for name in ("delivery", "module") if not body.get(name)]
     if missing:
-        raise MalformedDelivery(f"The message lacks {', '.join(missing)}.")
+        msg = f"The message lacks {', '.join(missing)}."
+        raise MalformedDeliveryError(msg)
     return body
 
 
@@ -90,15 +97,16 @@ def _queue(messages: list[dict[str, Any]], *, settings: Settings) -> None:
             ],
         )
         if response.get("Failed"):
-            raise RuntimeError(f"SQS refused {len(response['Failed'])} tag messages")
+            msg = f"SQS refused {len(response['Failed'])} tag messages"
+            raise RuntimeError(msg)
 
 
 def handle_record(record: Mapping[str, Any], *, settings: Settings | None = None) -> dict[str, str]:
     """Queue a publish of each semantic version tag the module has not settled, returning version against tag.
 
     Raises:
-        MalformedDelivery: The body is not a `module_sync` message.
-        TagsUnavailable: GitHub did not list the tags, so SQS retries.
+        MalformedDeliveryError: The body is not a `module_sync` message.
+        TagsUnavailableError: GitHub did not list the tags, so SQS retries.
     """
     resolved = settings or get_settings()
     message = parse_sync_message(record)

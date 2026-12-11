@@ -11,12 +11,13 @@ import json
 import pytest
 from fastapi.testclient import TestClient
 from webbpulse.events import BATCH_FAILURES_KEY, FAILURE_ITEM_KEY, events_path
+from webbpulse.http import REQUEST_CONTEXT_HEADER
 
 from app.common.composition.wiring import build_domain_app
 from app.domains.runs import service as runs_service
 from app.domains.runs.consumers import confirmations
 
-TASK_TOKEN = "AAAAKgAAAAIAAAAAAAAAAtask-token"
+TASK_TOKEN = "AAAAKgAAAAIAAAAAAAAAAtask-token"  # noqa: S105
 
 
 def message(run_id: str, task_token: str = TASK_TOKEN, *, kind: str = confirmations.CONFIRMATION_KIND) -> dict:
@@ -142,7 +143,8 @@ def test_only_the_failing_record_is_retried(events_client, planned_with_changes)
     assert runs_service.get_run(run_id)["confirm_task_token"] == TASK_TOKEN
 
 
-def test_the_route_is_not_under_the_api_prefix(settings):
+@pytest.mark.usefixtures("settings")
+def test_the_route_is_not_under_the_api_prefix():
     """The consumer path is never something the HTTP API could route."""
     assert not events_path().startswith("/api/v1")
 
@@ -159,7 +161,6 @@ def test_a_gateway_request_is_refused(events_client, planned_with_changes):
     The consumer answers the adapter's pass-through and nothing else, so a route
     reachable through the gateway would be a way to plant a task token.
     """
-    from webbpulse.http import REQUEST_CONTEXT_HEADER
 
     response = events_client.post(
         events_path(),

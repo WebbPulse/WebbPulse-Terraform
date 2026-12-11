@@ -14,13 +14,21 @@ workspaces service passes its own writer in when it wants it.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Callable, Final, TypedDict
+from http import HTTPStatus
+from typing import TYPE_CHECKING, Any, Final, TypedDict
 
+import boto3
 from boto3.dynamodb.conditions import Key
+from botocore.exceptions import ClientError
 
-from ..composition.settings import Settings, get_settings
-from ..core import variable_cipher
-from ..db import repositories
+from app.common.composition.settings import Settings, get_settings
+from app.common.core import variable_cipher
+from app.common.db import repositories
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+    from mypy_boto3_s3.client import S3Client
 
 WORKSPACE_ID_PREFIX: Final = "ws-"
 CONFIG_VERSION_ID_PREFIX: Final = "cv-"
@@ -60,19 +68,19 @@ class ResolvedVariables:
     sensitive: SensitiveVariableKeys
 
 
-class WorkspaceNotFound(Exception):
+class WorkspaceNotFoundError(Exception):
     """No workspace with this id."""
 
 
-class ConfigVersionNotFound(Exception):
+class ConfigVersionNotFoundError(Exception):
     """No config version with this id, or it belongs to another workspace."""
 
 
-class VariableNotFound(Exception):
+class VariableNotFoundError(Exception):
     """No variable with this key on this workspace."""
 
 
-class RunRoleMissing(Exception):
+class RunRoleMissingError(Exception):
     """The workspace carries no run role, so there is nothing to assume."""
 
 
@@ -86,11 +94,11 @@ def config_key(workspace_id: str, config_version_id: str) -> str:
 
 
 def get_workspace(workspace_id: str, *, settings: Settings | None = None) -> dict[str, Any]:
-    """One workspace by id, or `WorkspaceNotFound`."""
+    """One workspace by id, or `WorkspaceNotFoundError`."""
     resolved = settings or get_settings()
     item = repositories.workspaces(resolved).get({"workspace_id": workspace_id})
     if item is None:
-        raise WorkspaceNotFound(workspace_id)
+        raise WorkspaceNotFoundError(workspace_id)
     return item
 
 
@@ -100,11 +108,11 @@ def get_variable(
     *,
     settings: Settings | None = None,
 ) -> dict[str, Any]:
-    """One stored variable row, or `VariableNotFound`."""
+    """One stored variable row, or `VariableNotFoundError`."""
     resolved = settings or get_settings()
     item = repositories.variables(resolved).get({"workspace_id": workspace_id, "key": key})
     if item is None:
-        raise VariableNotFound(key)
+        raise VariableNotFoundError(key)
     return item
 
 
@@ -133,7 +141,7 @@ def resolve_variables(workspace_id: str, *, settings: Settings | None = None) ->
         by category.
 
     Raises:
-        WorkspaceNotFound: No workspace with this id.
+        WorkspaceNotFoundError: No workspace with this id.
     """
     resolved = settings or get_settings()
     values: dict[str, dict[str, str]] = {"terraform": {}, "env": {}, "hcl": {}}
@@ -183,10 +191,8 @@ def resolved_variables(
     return resolve_variables(workspace_id, settings=settings).values
 
 
-def s3_client(settings: Settings) -> Any:
+def s3_client(settings: Settings) -> S3Client:
     """An S3 client. Imported late so nothing connects at import."""
-    import boto3
-
     return boto3.client(
         "s3",
         region_name=settings.AWS_REGION_NAME or None,
@@ -202,13 +208,15 @@ def config_object_size(key: str, *, settings: Settings) -> int | None:
     a denied HEAD is a broken deployment, and swallowing it would report every
     uploaded config version as still pending.
     """
-    from botocore.exceptions import ClientError
-
     try:
         head = s3_client(settings).head_object(Bucket=settings.ARTIFACTS_BUCKET, Key=key)
     except ClientError as error:
         status = int(error.response.get("ResponseMetadata", {}).get("HTTPStatusCode", 0))
-        if status == 404 or error.response.get("Error", {}).get("Code") in ("404", "NoSuchKey", "NotFound"):
+        if status == HTTPStatus.NOT_FOUND or error.response.get("Error", {}).get("Code") in (
+            "404",
+            "NoSuchKey",
+            "NotFound",
+        ):
             return None
         raise
     return int(head.get("ContentLength", 0))
@@ -274,7 +282,7 @@ def find_config_version(
     reject: Callable[[str, str], None] | None = None,
     settings: Settings | None = None,
 ) -> dict[str, Any]:
-    """One config version by id alone, reconciled, or `ConfigVersionNotFound`.
+    """One config version by id alone, reconciled, or `ConfigVersionNotFoundError`.
 
     For `tfe.v2`, whose paths name a config version without its workspace; the
     caller checks the workspace it belongs to.
@@ -282,7 +290,7 @@ def find_config_version(
     resolved = settings or get_settings()
     item = repositories.config_versions(resolved).get({"config_version_id": config_version_id})
     if item is None:
-        raise ConfigVersionNotFound(config_version_id)
+        raise ConfigVersionNotFoundError(config_version_id)
     return reconcile_config_version(item, persist=persist, reject=reject, settings=resolved)
 
 
@@ -294,7 +302,7 @@ def get_config_version(
     reject: Callable[[str, str], None] | None = None,
     settings: Settings | None = None,
 ) -> dict[str, Any]:
-    """One config version, or `ConfigVersionNotFound`.
+    """One config version, or `ConfigVersionNotFoundError`.
 
     A row belonging to another workspace reads as absent rather than as a 403, so
     nothing here confirms that an id a caller guessed exists elsewhere.
@@ -306,5 +314,5 @@ def get_config_version(
     resolved = settings or get_settings()
     item = repositories.config_versions(resolved).get({"config_version_id": config_version_id})
     if item is None or str(item.get("workspace_id")) != workspace_id:
-        raise ConfigVersionNotFound(config_version_id)
+        raise ConfigVersionNotFoundError(config_version_id)
     return reconcile_config_version(item, persist=persist, reject=reject, settings=resolved)

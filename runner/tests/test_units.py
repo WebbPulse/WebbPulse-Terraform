@@ -73,7 +73,7 @@ def test_backend_override_sets_native_locking() -> None:
         key=f"workspaces/{WORKSPACE_ID}/terraform.tfstate",
         region="us-west-2",
         kms_key_id="arn:aws:kms:us-west-2:870550636948:key/abc",
-        credentials=VendedCredentials(access_key_id="a", secret_access_key="b", session_token="c"),
+        credentials=VendedCredentials(access_key_id="a", secret_access_key="b", session_token="c"),  # noqa: S106
     )
     body = workspace.write_backend_override(directory, backend).read_text()
     assert 'bucket       = "webbpulse-terraform-staging-state"' in body
@@ -239,7 +239,8 @@ def test_parse_changes_tolerates_bad_json(payload: str) -> None:
     assert has_changes is False
 
 
-def test_build_environment_drops_the_runner_tokens(tmp_path: Path) -> None:
+@pytest.mark.usefixtures("tmp_path")
+def test_build_environment_drops_the_runner_tokens() -> None:
     """The engine never inherits the run token, task token or the task role credentials."""
     base = {
         "RUN_TOKEN": "run-token-value-aaaa",
@@ -266,8 +267,9 @@ def test_build_environment_drops_the_runner_tokens(tmp_path: Path) -> None:
     assert environment["AWS_REGION"] == "us-west-2"
 
 
+@pytest.mark.usefixtures("tmp_path")
 @pytest.mark.parametrize("phase", ["plan", "apply"])
-def test_build_environment_exports_the_run_phase_over_a_workspace_variable(tmp_path: Path, phase: Phase) -> None:
+def test_build_environment_exports_the_run_phase_over_a_workspace_variable(phase: Phase) -> None:
     """A configuration reads the phase as `var.webbpulse_run_phase`, and no workspace variable can set it."""
     environment = build_environment(
         {"TF_VAR_webbpulse_run_phase": "apply"},
@@ -323,7 +325,7 @@ def test_an_ephemeral_phase_variable_selects_the_writer_when_the_saved_plan_is_a
 
 def test_build_environment_uses_a_relative_data_directory() -> None:
     """`TF_DATA_DIR` is relative to the working directory, whatever the runner's own environment says."""
-    environment = build_environment({"TF_DATA_DIR": "/tmp/elsewhere"}, {}, "us-west-2", run_phase="plan")
+    environment = build_environment({"TF_DATA_DIR": "/tmp/elsewhere"}, {}, "us-west-2", run_phase="plan")  # noqa: S108
     assert environment["TF_DATA_DIR"] == ".terraform"
 
 
@@ -349,7 +351,7 @@ def test_installed_module_paths_match_across_run_directories(tmp_path: Path) -> 
         f'module "child" {{\n  source = "git::file://{repository}"\n}}\n\n'
         'output "module_path" {\n  value = module.child.path\n}\n'
     )
-    paths = []
+    paths: list[str] = []
     for name in ("webbpulse-run-first", "webbpulse-run-second"):
         directory = tmp_path / name / "config"
         directory.mkdir(parents=True)
@@ -402,24 +404,26 @@ def test_bundle_ignores_the_api_only_top_level_fields(run_role_arn: str) -> None
     assert bundle.is_destroy is False
 
 
-def test_log_sink_creates_the_stream_and_redacts(aws: None, capsys: pytest.CaptureFixture[str]) -> None:
+@pytest.mark.usefixtures("aws")
+def test_log_sink_creates_the_stream_and_redacts(capsys: pytest.CaptureFixture[str]) -> None:
     """The sink creates `<run_id>/<phase>`, masks secrets and mirrors to stdout."""
     redactor = Redactor(["secret-value-here"])
     stream = "run-01JTEST/plan"
-    with CloudWatchLogSink(boto3.client("logs", region_name="us-west-2"), LOG_GROUP, stream, redactor) as sink:
+    with CloudWatchLogSink(boto3.client("logs", region_name="us-west-2"), LOG_GROUP, stream, redactor) as sink:  # pyright: ignore[reportUnknownMemberType]
         sink.write("token is secret-value-here\n")
         sink.write("")
-    client = boto3.client("logs", region_name="us-west-2")
+    client = boto3.client("logs", region_name="us-west-2")  # pyright: ignore[reportUnknownMemberType]
     events = client.get_log_events(logGroupName=LOG_GROUP, logStreamName=stream, startFromHead=True)["events"]
-    assert events[0]["message"] == f"token is {REDACTED}"
+    assert events[0].get("message") == f"token is {REDACTED}"
     assert "secret-value-here" not in capsys.readouterr().out
     assert sink.text().startswith(f"token is {REDACTED}")
 
 
-def test_log_sink_swallows_delivery_failures(aws: None) -> None:
+@pytest.mark.usefixtures("aws")
+def test_log_sink_swallows_delivery_failures() -> None:
     """A missing log group loses the batch rather than failing the phase."""
     sink = CloudWatchLogSink(
-        boto3.client("logs", region_name="us-west-2"),
+        boto3.client("logs", region_name="us-west-2"),  # pyright: ignore[reportUnknownMemberType]
         "/webbpulse-terraform/absent/runner",
         "run-x/plan",
         Redactor(),
@@ -429,7 +433,8 @@ def test_log_sink_swallows_delivery_failures(aws: None) -> None:
     assert sink.lines == ["a line"]
 
 
-def test_upload_requests_the_url_for_the_exact_size(aws: None, config_tarball: bytes) -> None:
+@pytest.mark.usefixtures("aws")
+def test_upload_requests_the_url_for_the_exact_size(config_tarball: bytes) -> None:
     """The client declares the real byte count and PUTs with the returned headers.
 
     `Content-Length` is inside the presigned URL's signature, so a runner that
@@ -448,7 +453,8 @@ def test_upload_requests_the_url_for_the_exact_size(aws: None, config_tarball: b
     assert recorder.uploads["/runs/plan.log"] == b"a transcript"
 
 
-def test_upload_sends_only_the_signed_headers(aws: None, config_tarball: bytes) -> None:
+@pytest.mark.usefixtures("aws")
+def test_upload_sends_only_the_signed_headers(config_tarball: bytes) -> None:
     """The signed headers go over verbatim, with no content type of the client's own."""
     recorder = ApiRecorder()
     api = RunnerApi(make_env("plan"), httpx.Client(transport=make_transport(None, config_tarball, recorder)))
@@ -461,7 +467,8 @@ def test_upload_sends_only_the_signed_headers(aws: None, config_tarball: bytes) 
     assert headers["content-length"] == str(len(body))
 
 
-def test_upload_of_an_absent_file_is_not_an_error(aws: None, config_tarball: bytes, tmp_path: Path) -> None:
+@pytest.mark.usefixtures("aws")
+def test_upload_of_an_absent_file_is_not_an_error(config_tarball: bytes, tmp_path: Path) -> None:
     """A missing artifact is nothing to send rather than a failure."""
     recorder = ApiRecorder()
     api = RunnerApi(make_env("plan"), httpx.Client(transport=make_transport(None, config_tarball, recorder)))
@@ -470,7 +477,8 @@ def test_upload_of_an_absent_file_is_not_an_error(aws: None, config_tarball: byt
     assert recorder.upload_requests == []
 
 
-def test_a_clean_phase_result_carries_no_error_key(aws: None, config_tarball: bytes) -> None:
+@pytest.mark.usefixtures("aws")
+def test_a_clean_phase_result_carries_no_error_key(config_tarball: bytes) -> None:
     """A `None` error is dropped from the payload rather than posted as null.
 
     The API's phase result schema reads an absent error as the empty default, so
@@ -497,7 +505,8 @@ def test_a_clean_phase_result_carries_no_error_key(aws: None, config_tarball: by
     assert posted["changes"] == {"add": 1, "change": 0, "destroy": 0}
 
 
-def test_a_failed_phase_result_still_carries_its_error(aws: None, config_tarball: bytes) -> None:
+@pytest.mark.usefixtures("aws")
+def test_a_failed_phase_result_still_carries_its_error(config_tarball: bytes) -> None:
     """A real failure text is posted, since only `None` is dropped."""
     recorder = ApiRecorder()
     api = RunnerApi(make_env("plan"), httpx.Client(transport=make_transport(None, config_tarball, recorder)))
@@ -507,7 +516,8 @@ def test_a_failed_phase_result_still_carries_its_error(aws: None, config_tarball
     assert recorder.phase_results[0]["error"] == "boom"
 
 
-def test_a_refused_upload_request_is_an_api_error(aws: None, config_tarball: bytes) -> None:
+@pytest.mark.usefixtures("aws")
+def test_a_refused_upload_request_is_an_api_error(config_tarball: bytes) -> None:
     """A rejected mint raises rather than uploading to nowhere."""
     recorder = ApiRecorder()
     transport = make_transport(None, config_tarball, recorder, upload_request_status=413)
@@ -517,7 +527,8 @@ def test_a_refused_upload_request_is_an_api_error(aws: None, config_tarball: byt
         api.upload_text("log", "far too many bytes")
 
 
-def test_a_refused_put_is_an_api_error(aws: None, config_tarball: bytes) -> None:
+@pytest.mark.usefixtures("aws")
+def test_a_refused_put_is_an_api_error(config_tarball: bytes) -> None:
     """S3 refusing the PUT itself surfaces as an `ApiError` carrying the status."""
     recorder = ApiRecorder()
     transport = make_transport(None, config_tarball, recorder, upload_status=403)
@@ -609,7 +620,7 @@ def test_hcl_file_parses_with_terraform(tmp_path: Path, expression: str) -> None
         pytest.skip("Terraform is not installed")
     path = workspace.write_hcl_tfvars(tmp_path, {"example": expression, "neighbor": "true"})
     assert path is not None
-    result = subprocess.run(
+    result = subprocess.run(  # noqa: S603
         [terraform, "fmt", "-write=false", "-list=false", str(path)],
         capture_output=True,
         timeout=15,
@@ -889,5 +900,5 @@ def test_the_api_token_and_gate_value_are_sensitive_values(run_role_arn: str) ->
 
 def test_the_api_environment_leaves_out_an_absent_gate_value() -> None:
     """Without the access gate the provider gets only the host and the token."""
-    credentials = ApiCredentials(host="https://api.example.test", token="wpk_x")
+    credentials = ApiCredentials(host="https://api.example.test", token="wpk_x")  # noqa: S106
     assert credentials.environment() == {"WEBBPULSE_TF_HOST": "https://api.example.test", "WEBBPULSE_TF_TOKEN": "wpk_x"}

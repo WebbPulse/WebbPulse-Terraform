@@ -12,9 +12,8 @@ import io
 import json
 import re
 import tarfile
-from collections.abc import Iterator
 from dataclasses import dataclass, field
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import boto3
 import httpx
@@ -26,10 +25,13 @@ from vcs_helpers import BASE_SHA, HEAD_SHA, MERGE_SHA, REPO, REPOSITORY_ID
 from app.common.composition import settings as settings_module
 from app.common.db import repositories
 from app.common.github import loader
-from app.common.github.webhooks import WEBHOOK_KIND, MalformedDelivery
+from app.common.github.webhooks import WEBHOOK_KIND, MalformedDeliveryError
 from app.domains.runs import reporting, vcs
 from app.domains.runs import service as runs_service
 from app.domains.runs.consumers import dispatch, ingest, webhooks
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
 APP_ID = 5150
 INSTALLATION_ID = 777
@@ -71,7 +73,7 @@ class FakeGitHub:
     check_runs: list[dict[str, Any]] = field(default_factory=list)
     requests: list[httpx.Request] = field(default_factory=list)
 
-    def handle(self, request: httpx.Request) -> httpx.Response:
+    def handle(self, request: httpx.Request) -> httpx.Response:  # noqa: PLR0911
         """Answer one request as GitHub would."""
         self.requests.append(request)
         path = request.url.path
@@ -149,7 +151,7 @@ def github(monkeypatch: pytest.MonkeyPatch, private_key_pem: str) -> Iterator[An
     def enable() -> FakeGitHub:
         fake = FakeGitHub()
         monkeypatch.setattr(reporting, "http_client", lambda: httpx.Client(transport=httpx.MockTransport(fake.handle)))
-        monkeypatch.setattr(webhooks, "sleep", lambda seconds: None)
+        monkeypatch.setattr(webhooks, "sleep", lambda *_args, **_kwargs: None)
         monkeypatch.setenv("GITHUB_APP_ID", str(APP_ID))
         monkeypatch.setenv("GITHUB_PRIVATE_KEY", private_key_pem)
         settings_module.reset_settings_cache()
@@ -166,7 +168,7 @@ def reported(monkeypatch):
     """The uploads reported as starting no run, as upload id and skipped workspaces."""
     calls: list[tuple[str, list[dict]]] = []
 
-    def record(upload, skipped, *, settings=None):
+    def record(upload, skipped, **_kwargs):
         calls.append((str(upload["upload_id"]), [dict(item) for item in skipped]))
         return True
 
@@ -249,7 +251,8 @@ def ingested(settings, upload_id: str) -> list[str]:
     return ingest.handle_record({"body": json.dumps(body)}, settings=settings)
 
 
-def test_a_push_is_fetched_repacked_and_ingested(settings, bind, github, state_machine):
+@pytest.mark.usefixtures("state_machine")
+def test_a_push_is_fetched_repacked_and_ingested(settings, bind, github):
     """The archive loses GitHub's top directory, links and state, gains the changed paths, and starts a run."""
     workspace = bind()
     fake = github()
@@ -257,11 +260,15 @@ def test_a_push_is_fetched_repacked_and_ingested(settings, bind, github, state_m
     assert upload_id == webhooks.upload_id_for("d-push")
     files = members(settings, upload_id)
     assert files[ingest.CHANGED_PATHS_MEMBER] == b"main.tf\n"
-    assert "main.tf" in files and "infra/main.tf" in files
-    assert "escape" not in files and "terraform.tfstate" not in files
+    assert "main.tf" in files
+    assert "infra/main.tf" in files
+    assert "escape" not in files
+    assert "terraform.tfstate" not in files
     assert not any(name.startswith("WebbPulse-") for name in files)
     record = repositories.vcs_uploads(settings).get({"upload_id": upload_id}) or {}
-    assert record["sha"] == HEAD_SHA and record["branch"] == "main" and record["source"] == "webhook"
+    assert record["sha"] == HEAD_SHA
+    assert record["branch"] == "main"
+    assert record["source"] == "webhook"
     [run_id] = ingested(settings, upload_id)
     run = runs_service.get_run(run_id, settings=settings)
     assert run["workspace_id"] == workspace["workspace_id"]
@@ -269,7 +276,8 @@ def test_a_push_is_fetched_repacked_and_ingested(settings, bind, github, state_m
     assert fake.tarball_fetches() == 1
 
 
-def test_a_redelivered_message_writes_nothing_twice(settings, bind, github, state_machine):
+@pytest.mark.usefixtures("state_machine")
+def test_a_redelivered_message_writes_nothing_twice(settings, bind, github):
     """The same delivery maps to the same upload, and a written one is not fetched again."""
     bind()
     fake = github()
@@ -325,7 +333,8 @@ def test_paths_outside_the_trigger_patterns_start_nothing(settings, bind, github
     assert len(reported) == 1
 
 
-def test_a_pull_request_waits_for_its_merge_commit(settings, bind, github, state_machine):
+@pytest.mark.usefixtures("state_machine")
+def test_a_pull_request_waits_for_its_merge_commit(settings, bind, github):
     """Mergeable unknown is read again; the plan uses the merge commit and reports on the head."""
     bind()
     fake = github()
@@ -388,7 +397,8 @@ def retargeted(settings, bind, github, message: dict[str, Any]) -> tuple[FakeGit
     return fake, upload_id, str(stage["workspace_id"])
 
 
-def test_a_base_change_plans_the_new_base_and_retires_the_old_check(settings, bind, github, state_machine):
+@pytest.mark.usefixtures("state_machine")
+def test_a_base_change_plans_the_new_base_and_retires_the_old_check(settings, bind, github):
     """Retargeted from main to staging, the staging workspace plans and prod's check turns neutral."""
     fake, upload_id, stage = retargeted(settings, bind, github, pr_message() | {"base_changed": True})
     [run_id] = ingested(settings, upload_id)
@@ -396,7 +406,8 @@ def test_a_base_change_plans_the_new_base_and_retires_the_old_check(settings, bi
     assert run["source"] == "vcs_pr"
     assert run["workspace_id"] == stage
     old, new = fake.checks_named("webbpulse-terraform/prod")
-    assert new["status"] == "completed" and new["conclusion"] == "neutral"
+    assert new["status"] == "completed"
+    assert new["conclusion"] == "neutral"
     assert new["head_sha"] == HEAD_SHA
     assert new["output"]["title"] == webhooks.BASE_CHANGED_OUTPUT.title
     assert old["conclusion"] == "success"
@@ -404,7 +415,8 @@ def test_a_base_change_plans_the_new_base_and_retires_the_old_check(settings, bi
     assert fake.checks_named("webbpulse-terraform/stage") == []
 
 
-def test_a_new_head_leaves_other_workspaces_checks_alone(settings, bind, github, state_machine):
+@pytest.mark.usefixtures("state_machine")
+def test_a_new_head_leaves_other_workspaces_checks_alone(settings, bind, github):
     """Only a base change retires checks; an ordinary pull request delivery never touches them."""
     fake, _, _ = retargeted(settings, bind, github, pr_message())
     [check] = fake.checks_named("webbpulse-terraform/prod")
@@ -431,7 +443,7 @@ def test_a_pull_request_still_computing_is_retried(settings, bind, github):
     bind()
     fake = github()
     fake.pulls = [{"state": "open", "head": {"sha": HEAD_SHA}, "mergeable": None, "merge_commit_sha": None}]
-    with pytest.raises(webhooks.MergeStatePending):
+    with pytest.raises(webhooks.MergeStatePendingError):
         consume(pr_message(), settings)
 
 
@@ -454,7 +466,8 @@ def test_a_pull_request_github_has_moved_past_is_dropped(settings, bind, github,
     assert fake.tarball_fetches() == 0
 
 
-def test_a_flagged_workspace_plans_a_pull_request_touching_no_watched_path(settings, bind, github, state_machine):
+@pytest.mark.usefixtures("state_machine")
+def test_a_flagged_workspace_plans_a_pull_request_touching_no_watched_path(settings, bind, github):
     """`pr_plans_ignore_triggers` fetches and plans an application only pull request."""
     workspace = bind(working_directory="infra", pr_plans_ignore_triggers=True)
     fake = github()
@@ -514,15 +527,15 @@ def test_a_merge_commit_that_never_settles_fails_on_the_last_receive(settings, b
     bind("prod", pr_plans_ignore_triggers=True)
     fake = github()
     fake.pulls = [{"state": "open", "head": {"sha": HEAD_SHA}, "mergeable": None, "merge_commit_sha": None}]
-    with pytest.raises(webhooks.MergeStatePending):
+    with pytest.raises(webhooks.MergeStatePendingError):
         webhooks.handle_record(queued(pr_message(), webhooks.MAX_RECEIVES - 1), settings=settings)
     assert fake.check_runs == []
-    with pytest.raises(webhooks.MergeStatePending):
+    with pytest.raises(webhooks.MergeStatePendingError):
         webhooks.handle_record(queued(pr_message(), webhooks.MAX_RECEIVES), settings=settings)
     conclusion, title = failed_checks(fake)["webbpulse-terraform/prod"]
     assert (conclusion, title) == ("failure", reporting.DROPPED_TITLE)
     [check] = fake.checks_named("webbpulse-terraform/prod")
-    assert "MergeStatePending" in check["output"]["summary"]
+    assert "MergeStatePendingError" in check["output"]["summary"]
 
 
 def test_an_unflagged_workspace_posts_nothing_on_the_last_receive(settings, bind, github):
@@ -530,7 +543,7 @@ def test_an_unflagged_workspace_posts_nothing_on_the_last_receive(settings, bind
     bind("prod")
     fake = github()
     fake.pulls = [{"state": "open", "head": {"sha": HEAD_SHA}, "mergeable": None, "merge_commit_sha": None}]
-    with pytest.raises(webhooks.MergeStatePending):
+    with pytest.raises(webhooks.MergeStatePendingError):
         webhooks.handle_record(queued(pr_message(), webhooks.MAX_RECEIVES), settings=settings)
     assert fake.check_runs == []
 
@@ -540,7 +553,7 @@ def test_a_push_posts_nothing_on_the_last_receive(settings, bind, github):
     bind("prod", pr_plans_ignore_triggers=True)
     fake = github()
     fake.redirect = "https://attacker.example.com/archive.tar.gz"
-    with pytest.raises(webhooks.TarballUnavailable):
+    with pytest.raises(webhooks.TarballUnavailableError):
         webhooks.handle_record(queued(push_message(), webhooks.MAX_RECEIVES), settings=settings)
     assert fake.check_runs == []
 
@@ -552,12 +565,13 @@ def test_a_head_moved_on_is_not_failed_on_the_last_receive(settings, bind, githu
     pending = {"state": "open", "head": {"sha": HEAD_SHA}, "mergeable": None, "merge_commit_sha": None}
     moved = {"state": "open", "head": {"sha": "f" * 40}, "mergeable": True, "merge_commit_sha": MERGE_SHA}
     fake.pulls = [pending] * webhooks.MERGEABLE_ATTEMPTS + [moved]
-    with pytest.raises(webhooks.MergeStatePending):
+    with pytest.raises(webhooks.MergeStatePendingError):
         webhooks.handle_record(queued(pr_message(), webhooks.MAX_RECEIVES), settings=settings)
     assert fake.check_runs == []
 
 
-def test_a_capped_file_listing_means_every_path(settings, bind, github, state_machine):
+@pytest.mark.usefixtures("state_machine")
+def test_a_capped_file_listing_means_every_path(settings, bind, github):
     """Past the listing cap the changed paths are `*`."""
     bind()
     fake = github()
@@ -572,11 +586,12 @@ def test_a_redirect_off_codeload_is_refused(settings, bind, github):
     bind()
     fake = github()
     fake.redirect = "https://attacker.example.com/archive.tar.gz"
-    with pytest.raises(webhooks.TarballUnavailable):
+    with pytest.raises(webhooks.TarballUnavailableError):
         consume(push_message(), settings)
 
 
-def test_the_events_route_hands_the_kind_to_this_consumer(settings, bind, github, state_machine):
+@pytest.mark.usefixtures("state_machine")
+def test_the_events_route_hands_the_kind_to_this_consumer(settings, bind, github):
     """The dispatcher knows the kind, so the runs function consumes the queue."""
     bind()
     github()
@@ -586,5 +601,5 @@ def test_the_events_route_hands_the_kind_to_this_consumer(settings, bind, github
 
 def test_a_malformed_message_is_refused(settings):
     """A body lacking its event's fields parks on the dead letter queue."""
-    with pytest.raises(MalformedDelivery):
+    with pytest.raises(MalformedDeliveryError):
         consume({"kind": WEBHOOK_KIND, "event": "push"}, settings)

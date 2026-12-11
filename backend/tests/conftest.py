@@ -16,8 +16,18 @@ import base64
 import json
 import os
 import time
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING
+
+from webbpulse.http import REQUEST_CONTEXT_HEADER
+from webbpulse.identity import DEVICE_GRANT_TABLES, TABLES
+
+from app.common.composition.app import build_app
+from app.common.db import repositories
+from app.common.db.users import User, UserRepository
+from app.domains.runs import service as runs_service
+from app.domains.runs.service import RUN_TOKEN_TTL
+from app.domains.workspaces import service as workspaces_service
 
 if TYPE_CHECKING:
     from webbpulse.testing import CheckedKey
@@ -151,7 +161,6 @@ def identity_tables():
     because only the identity tests need them, and creating eleven tables per test
     would slow the rest of the suite for nothing.
     """
-    from webbpulse.identity import DEVICE_GRANT_TABLES, TABLES
 
     client = boto3.client("dynamodb", region_name=REGION)
     existing = set(client.list_tables()["TableNames"])
@@ -171,7 +180,6 @@ def settings():
 @pytest.fixture
 def app(settings):
     """The whole surface in one process, built from both domains' routers."""
-    from app.common.composition.app import build_app
 
     return build_app(settings)
 
@@ -190,15 +198,13 @@ def runner_token(run_id: str) -> str:
     `runner_tokens.exchange` does once a task has proved its identity, which the
     exchange's own tests cover.
     """
-    from app.common.db import repositories
-    from app.domains.runs.service import RUN_TOKEN_TTL
 
     minted = mint(
         user_id=run_id,
         tenant_id=RUN_TOKEN_TENANT,
         scopes=(RUNNER_SCOPE,),
         name=f"run token {run_id}",
-        expires_at=datetime.now(timezone.utc) + RUN_TOKEN_TTL,
+        expires_at=datetime.now(UTC) + RUN_TOKEN_TTL,
         store=api_key_store(),
     )
     repositories.runs(settings_module.get_settings()).update(
@@ -216,7 +222,6 @@ def seed_user(user_id: str, *, is_admin: bool = True, disabled: bool = False) ->
     whose owner has no row holds nothing. An admin by default, so a key's own
     scopes are what a test asserts on.
     """
-    from app.common.db.users import User, UserRepository
 
     users = UserRepository()
     if users.get(user_id) is None:
@@ -246,7 +251,6 @@ def person_headers(
     leaves the claim out, as an MCP OAuth token does. `exp` lies an hour ahead, since
     claims without a future expiry are refused.
     """
-    from webbpulse.http import REQUEST_CONTEXT_HEADER
 
     claims: dict[str, str] = {
         "sub": user_id,
@@ -323,7 +327,6 @@ def workspace(auth_client):
 @pytest.fixture
 def uploaded_config_version(auth_client, workspace):
     """A config version marked uploaded, which is what a run requires."""
-    from app.domains.workspaces import service as workspaces_service
 
     workspace_id = workspace["workspace_id"]
     response = auth_client.post(
@@ -366,7 +369,7 @@ def runner_log_group():
 
 
 @pytest.fixture
-def created_run(auth_client, workspace, uploaded_config_version, state_machine):
+def created_run(auth_client, workspace, uploaded_config_version, state_machine):  # noqa: ARG001
     """A started run, carrying the run token its runner task would have exchanged for."""
     response = auth_client.post(
         "/api/v1/runs",
@@ -383,7 +386,7 @@ def created_run(auth_client, workspace, uploaded_config_version, state_machine):
 
 
 @pytest.fixture
-def plan_only_run(auth_client, workspace, uploaded_config_version, state_machine):
+def plan_only_run(auth_client, workspace, uploaded_config_version, state_machine):  # noqa: ARG001
     """A started run that will finish at the end of its plan."""
     response = auth_client.post(
         "/api/v1/runs",
@@ -414,7 +417,6 @@ def planned_with_changes(created_run):
     moved the run to `awaiting_confirmation` and the state machine has reached
     `AwaitConfirmation`, but nothing has consumed the message yet.
     """
-    from app.domains.runs import service as runs_service
 
     runs_service.record_phase_result(
         created_run["run_id"],
@@ -436,7 +438,6 @@ def awaiting_confirmation(planned_with_changes):
     table, so the state under test is one the state machine can actually produce.
     The token is stored the way the consumer stores it.
     """
-    from app.domains.runs import service as runs_service
 
     run_id = planned_with_changes["run_id"]
     runs_service.store_confirm_task_token(

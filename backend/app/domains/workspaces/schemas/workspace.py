@@ -5,14 +5,14 @@ from __future__ import annotations
 import posixpath
 import re
 from datetime import datetime
-from typing import Annotated, Any, Final, Literal, Optional
+from typing import Annotated, Any, Final, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator, model_validator
 
-from ....common.core.auth import RUN_API_TOKEN_SCOPES
-from ....common.runs.session_policy import is_organization_role_arn
-from ....common.runs.workspace_runs import RunStatus
-from ....common.workspaces.projects import DEFAULT_PROJECT_ID, PROJECT_ID_PATTERN
+from app.common.core.auth import RUN_API_TOKEN_SCOPES
+from app.common.runs.session_policy import is_organization_role_arn
+from app.common.runs.workspace_runs import RunStatus
+from app.common.workspaces.projects import DEFAULT_PROJECT_ID, PROJECT_ID_PATTERN
 
 Engine = Literal["terraform", "tofu"]
 """Which binary runs this workspace. The runner image bundles both."""
@@ -76,13 +76,17 @@ def normalize_working_directory(value: str) -> str:
     if not candidate or candidate == ".":
         return ""
     if len(candidate) > WORKING_DIRECTORY_MAX_LENGTH:
-        raise ValueError(f"working_directory is longer than {WORKING_DIRECTORY_MAX_LENGTH} characters")
+        msg = f"working_directory is longer than {WORKING_DIRECTORY_MAX_LENGTH} characters"
+        raise ValueError(msg)
     if candidate.startswith("/"):
-        raise ValueError("working_directory must be relative to the repository root")
-    if "\\" in candidate or any(ord(character) < 32 or ord(character) == 127 for character in candidate):
-        raise ValueError("working_directory must be a plain relative path")
+        msg = "working_directory must be relative to the repository root"
+        raise ValueError(msg)
+    if "\\" in candidate or any(character < " " or character == "\x7f" for character in candidate):
+        msg = "working_directory must be a plain relative path"
+        raise ValueError(msg)
     if ".." in candidate.split("/"):
-        raise ValueError("working_directory cannot leave the repository with '..'")
+        msg = "working_directory cannot leave the repository with '..'"
+        raise ValueError(msg)
     normalized = posixpath.normpath(candidate)
     return "" if normalized == "." else normalized
 
@@ -98,7 +102,8 @@ def validate_branch(value: str) -> str:
         or "/." in candidate
         or candidate == "@"
     ):
-        raise ValueError("tracked_branch is not a valid branch name")
+        msg = "tracked_branch is not a valid branch name"
+        raise ValueError(msg)
     return candidate
 
 
@@ -108,9 +113,11 @@ def validate_trigger_patterns(values: list[str]) -> list[str]:
     for value in values:
         pattern = value.strip()
         if not pattern:
-            raise ValueError("a trigger pattern cannot be empty")
+            msg = "a trigger pattern cannot be empty"
+            raise ValueError(msg)
         if len(pattern) > TRIGGER_PATTERN_MAX_LENGTH:
-            raise ValueError(f"a trigger pattern is longer than {TRIGGER_PATTERN_MAX_LENGTH} characters")
+            msg = f"a trigger pattern is longer than {TRIGGER_PATTERN_MAX_LENGTH} characters"
+            raise ValueError(msg)
         if pattern not in cleaned:
             cleaned.append(pattern)
     return cleaned
@@ -120,10 +127,11 @@ def validate_plan_role_arn(value: str) -> str:
     """A trimmed exact role ARN for the plan role, refusing wildcards and oversized values."""
     arn = value.strip()
     if len(arn) > PLAN_ROLE_ARN_MAX_LENGTH or not PLAN_ASSUME_ROLE_ARN_PATTERN.match(arn):
-        raise ValueError(
+        msg = (
             "plan_role_arn must be an exact IAM role ARN of the form "
             "arn:aws:iam::<12 digit account id>:role/<name>, with no wildcards"
         )
+        raise ValueError(msg)
     return arn
 
 
@@ -155,15 +163,18 @@ def validate_plan_assume_role_arns(values: list[str]) -> list[str]:
     for value in values:
         arn = value.strip()
         if len(arn) > PLAN_ASSUME_ROLE_ARN_MAX_LENGTH:
-            raise ValueError(f"a plan assume role ARN is longer than {PLAN_ASSUME_ROLE_ARN_MAX_LENGTH} characters")
+            msg = f"a plan assume role ARN is longer than {PLAN_ASSUME_ROLE_ARN_MAX_LENGTH} characters"
+            raise ValueError(msg)
         if not PLAN_ASSUME_ROLE_ARN_PATTERN.match(arn) and not is_organization_role_arn(arn):
-            raise ValueError(
+            msg = (
                 "plan_assume_role_arns entries must be exact IAM role ARNs of the form "
                 "arn:aws:iam::<12 digit account id>:role/<name>, or arn:aws:iam::*:role/<name> for one role "
                 "name across the organization; the role name and path take no wildcards"
             )
+            raise ValueError(msg)
         if arn in cleaned:
-            raise ValueError(f"plan_assume_role_arns repeats {arn}")
+            msg = f"plan_assume_role_arns repeats {arn}"
+            raise ValueError(msg)
         cleaned.append(arn)
     return cleaned
 
@@ -178,14 +189,17 @@ def validate_plan_secret_arns(values: list[str]) -> list[str]:
     for value in values:
         arn = value.strip()
         if len(arn) > PLAN_SECRET_ARN_MAX_LENGTH:
-            raise ValueError(f"a plan secret ARN is longer than {PLAN_SECRET_ARN_MAX_LENGTH} characters")
+            msg = f"a plan secret ARN is longer than {PLAN_SECRET_ARN_MAX_LENGTH} characters"
+            raise ValueError(msg)
         if not PLAN_SECRET_ARN_PATTERN.match(arn):
-            raise ValueError(
+            msg = (
                 "plan_secret_arns entries must be Secrets Manager ARNs of the form "
                 "arn:aws:secretsmanager:<region or *>:<12 digit account id>:secret:<name pattern>"
             )
+            raise ValueError(msg)
         if arn in cleaned:
-            raise ValueError(f"plan_secret_arns repeats {arn}")
+            msg = f"plan_secret_arns repeats {arn}"
+            raise ValueError(msg)
         cleaned.append(arn)
     return cleaned
 
@@ -256,14 +270,14 @@ class WorkspaceBase(BaseModel):
 
     engine: Engine = "terraform"
     engine_version: str = Field(min_length=1, max_length=32)
-    run_role_arn: Optional[str] = Field(default=None, min_length=20, max_length=2048)
-    plan_role_arn: Optional[str] = Field(default=None, min_length=20, max_length=2048)
+    run_role_arn: str | None = Field(default=None, min_length=20, max_length=2048)
+    plan_role_arn: str | None = Field(default=None, min_length=20, max_length=2048)
     """A read only role plans assume instead of the run role. Applies keep the run role."""
     working_directory: str = ""
     description: str = ""
-    vcs_repo: Optional[str] = Field(default=None, max_length=140, pattern=VCS_REPO_PATTERN)
+    vcs_repo: str | None = Field(default=None, max_length=140, pattern=VCS_REPO_PATTERN)
     """The GitHub repository, as `owner/name`, whose uploads may start runs here."""
-    tracked_branch: Optional[str] = Field(default=None, min_length=1, max_length=255)
+    tracked_branch: str | None = Field(default=None, min_length=1, max_length=255)
     """The branch whose pushes start a normal run. No branch means pushes are ignored."""
     trigger_patterns: list[str] = Field(default_factory=list, max_length=50)
     """Glob patterns over repository paths. An upload starts a run only when a changed
@@ -291,7 +305,7 @@ class WorkspaceCreate(WorkspaceBase):
     """A new workspace. The name is unique across the environment."""
 
     name: str = Field(min_length=1, max_length=90, pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
-    project_id: Optional[str] = Field(default=None, max_length=64, pattern=PROJECT_ID_PATTERN)
+    project_id: str | None = Field(default=None, max_length=64, pattern=PROJECT_ID_PATTERN)
     """The project the workspace starts in. Absent means the default project."""
 
     @field_validator("working_directory")
@@ -302,7 +316,7 @@ class WorkspaceCreate(WorkspaceBase):
 
     @field_validator("tracked_branch")
     @classmethod
-    def _validate_branch(cls, value: Optional[str]) -> Optional[str]:
+    def _validate_branch(cls, value: str | None) -> str | None:
         """Refuse a name git would not accept as a branch."""
         return None if value is None else validate_branch(value)
 
@@ -326,7 +340,7 @@ class WorkspaceCreate(WorkspaceBase):
 
     @field_validator("plan_role_arn")
     @classmethod
-    def _validate_plan_role_arn(cls, value: Optional[str]) -> Optional[str]:
+    def _validate_plan_role_arn(cls, value: str | None) -> str | None:
         """Accept an exact role ARN only."""
         return None if value is None else validate_plan_role_arn(value)
 
@@ -378,94 +392,94 @@ class WorkspaceUpdate(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    engine: Optional[Engine] = None
-    engine_version: Optional[str] = Field(default=None, min_length=1, max_length=32)
-    run_role_arn: Optional[str] = Field(default=None, min_length=20, max_length=2048)
+    engine: Engine | None = None
+    engine_version: str | None = Field(default=None, min_length=1, max_length=32)
+    run_role_arn: str | None = Field(default=None, min_length=20, max_length=2048)
     """Switch runs to this role at once, dropping any pending role."""
-    pending_run_role_arn: Optional[str] = Field(default=None, min_length=20, max_length=2048)
+    pending_run_role_arn: str | None = Field(default=None, min_length=20, max_length=2048)
     """Stage a role to switch to once a verification run assumes it. Null discards it."""
-    plan_role_arn: Optional[str] = Field(default=None, min_length=20, max_length=2048)
+    plan_role_arn: str | None = Field(default=None, min_length=20, max_length=2048)
     """Plan with this read only role instead of the run role. Null plans with the run role."""
-    working_directory: Optional[str] = None
-    description: Optional[str] = None
-    vcs_repo: Optional[str] = Field(default=None, max_length=140, pattern=VCS_REPO_PATTERN)
-    tracked_branch: Optional[str] = Field(default=None, min_length=1, max_length=255)
-    trigger_patterns: Optional[list[str]] = Field(default=None, max_length=50)
-    speculative_plans: Optional[bool] = None
-    file_triggers_enabled: Optional[bool] = None
-    pr_plans_ignore_triggers: Optional[bool] = None
+    working_directory: str | None = None
+    description: str | None = None
+    vcs_repo: str | None = Field(default=None, max_length=140, pattern=VCS_REPO_PATTERN)
+    tracked_branch: str | None = Field(default=None, min_length=1, max_length=255)
+    trigger_patterns: list[str] | None = Field(default=None, max_length=50)
+    speculative_plans: bool | None = None
+    file_triggers_enabled: bool | None = None
+    pr_plans_ignore_triggers: bool | None = None
     """Plan every pull request into the tracked branch, whatever paths it changed. Null turns it off."""
-    plan_assume_role_arns: Optional[list[str]] = Field(default=None, max_length=PLAN_ASSUME_ROLE_ARNS_MAX)
+    plan_assume_role_arns: list[str] | None = Field(default=None, max_length=PLAN_ASSUME_ROLE_ARNS_MAX)
     """Replace the roles a plan may assume. Null or an empty list leaves none."""
-    plan_secret_arns: Optional[list[str]] = Field(default=None, max_length=PLAN_SECRET_ARNS_MAX)
+    plan_secret_arns: list[str] | None = Field(default=None, max_length=PLAN_SECRET_ARNS_MAX)
     """Replace the secrets every plan may read. Null or an empty list lets a confirmable plan
     read any secret the role can and a speculative plan none. Admin and step-up only."""
-    run_api_token_scopes: Optional[list[RunApiTokenScope]] = Field(default=None, max_length=12)
+    run_api_token_scopes: list[RunApiTokenScope] | None = Field(default=None, max_length=12)
     """Grant each run a short lived API token with these scopes. Admin and step-up only; null or empty revokes."""
-    global_remote_state: Optional[bool] = None
+    global_remote_state: bool | None = None
     """Share this workspace's non-sensitive outputs with every workspace's runs. Null turns it off."""
-    remote_state_consumer_ids: Optional[list[WorkspaceIdValue]] = Field(
+    remote_state_consumer_ids: list[WorkspaceIdValue] | None = Field(
         default=None, max_length=REMOTE_STATE_CONSUMERS_MAX
     )
     """Replace the workspaces whose runs may read this workspace's non-sensitive outputs.
     Each has to exist; this workspace itself is dropped. Null or an empty list shares with none."""
-    auto_apply: Optional[bool] = None
+    auto_apply: bool | None = None
     """Apply successful plans without a confirmation. Admin only, and audited."""
-    project_id: Optional[str] = Field(default=None, max_length=64, pattern=PROJECT_ID_PATTERN)
+    project_id: str | None = Field(default=None, max_length=64, pattern=PROJECT_ID_PATTERN)
     """Move the workspace to this project. Null or the default project's id moves it back to the
     default. A move touches nothing but this field, so state, runs and variables stay as they are."""
 
     @field_validator("working_directory")
     @classmethod
-    def _normalize_working_directory(cls, value: Optional[str]) -> Optional[str]:
+    def _normalize_working_directory(cls, value: str | None) -> str | None:
         """Store the directory as a clean relative path."""
         return None if value is None else normalize_working_directory(value)
 
     @field_validator("tracked_branch")
     @classmethod
-    def _validate_branch(cls, value: Optional[str]) -> Optional[str]:
+    def _validate_branch(cls, value: str | None) -> str | None:
         """Refuse a name git would not accept as a branch."""
         return None if value is None else validate_branch(value)
 
     @field_validator("trigger_patterns")
     @classmethod
-    def _validate_trigger_patterns(cls, value: Optional[list[str]]) -> Optional[list[str]]:
+    def _validate_trigger_patterns(cls, value: list[str] | None) -> list[str] | None:
         """Trim the patterns and refuse empty or oversized ones."""
         return None if value is None else validate_trigger_patterns(value)
 
     @field_validator("plan_assume_role_arns")
     @classmethod
-    def _validate_plan_assume_role_arns(cls, value: Optional[list[str]]) -> Optional[list[str]]:
+    def _validate_plan_assume_role_arns(cls, value: list[str] | None) -> list[str] | None:
         """Accept exact role ARNs only."""
         return None if value is None else validate_plan_assume_role_arns(value)
 
     @field_validator("plan_secret_arns")
     @classmethod
-    def _validate_plan_secret_arns(cls, value: Optional[list[str]]) -> Optional[list[str]]:
+    def _validate_plan_secret_arns(cls, value: list[str] | None) -> list[str] | None:
         """Accept account pinned Secrets Manager ARN patterns only."""
         return None if value is None else validate_plan_secret_arns(value)
 
     @field_validator("run_api_token_scopes")
     @classmethod
-    def _normalize_run_api_token_scopes(cls, value: Optional[list[str]]) -> Optional[list[str]]:
+    def _normalize_run_api_token_scopes(cls, value: list[str] | None) -> list[str] | None:
         """Store the grant in canonical order, with an empty one as a clear."""
         return None if value is None else normalize_run_api_token_scopes(value)
 
     @field_validator("remote_state_consumer_ids")
     @classmethod
-    def _normalize_remote_state_consumer_ids(cls, value: Optional[list[str]]) -> Optional[list[str]]:
+    def _normalize_remote_state_consumer_ids(cls, value: list[str] | None) -> list[str] | None:
         """Store the consumers sorted and deduplicated, with an empty list as a clear."""
         return None if value is None else normalize_remote_state_consumer_ids(value)
 
     @field_validator("plan_role_arn")
     @classmethod
-    def _validate_plan_role_arn(cls, value: Optional[str]) -> Optional[str]:
+    def _validate_plan_role_arn(cls, value: str | None) -> str | None:
         """Accept an exact role ARN only."""
         return None if value is None else validate_plan_role_arn(value)
 
     @model_validator(mode="before")
     @classmethod
-    def _refuse_a_null_on_a_field_that_cannot_be_cleared(cls, data: Any) -> Any:
+    def _refuse_a_null_on_a_field_that_cannot_be_cleared(cls, data: object) -> object:
         """Reject an explicit null on a field a stored workspace has to carry.
 
         Every field defaults to `None` so that an omitted key stays unset, which is
@@ -482,7 +496,8 @@ class WorkspaceUpdate(BaseModel):
             if value is None and key in cls.model_fields and key not in CLEARABLE_WORKSPACE_FIELDS
         )
         if offenders:
-            raise ValueError(f"{', '.join(offenders)} cannot be cleared, so null is not an accepted value")
+            msg = f"{', '.join(offenders)} cannot be cleared, so null is not an accepted value"
+            raise ValueError(msg)
         return data
 
 
@@ -500,31 +515,31 @@ class AwsConnection(BaseModel):
     """What the last Quick setup link and its stack reported, for the UI to follow live."""
 
     status: AwsConnectionStatus
-    requested_at: Optional[datetime] = None
+    requested_at: datetime | None = None
     """When the link was handed out."""
-    expires_at: Optional[datetime] = None
+    expires_at: datetime | None = None
     """When the link's connect token stops being accepted."""
-    account_id: Optional[str] = None
+    account_id: str | None = None
     """The account the stack was created in, from the stack's own ARN."""
-    role_arn: Optional[str] = None
+    role_arn: str | None = None
     """The role the stack created."""
-    plan_role_arn: Optional[str] = None
+    plan_role_arn: str | None = None
     """The read only plan role the stack created beside it, if any."""
     pending: bool = False
     """True when the role was staged beside a working one, waiting on its verification run."""
-    stack_id: Optional[str] = None
-    reported_at: Optional[datetime] = None
+    stack_id: str | None = None
+    reported_at: datetime | None = None
     """When the stack reported back."""
-    run_id: Optional[str] = None
+    run_id: str | None = None
     """The verification run: the one started when the stack reported back, or the
     latest run on the role to settle a pending or failed verification."""
-    verification: Optional[AwsConnectionVerification] = None
+    verification: AwsConnectionVerification | None = None
     """Whether that run proved the role. Absent on connections recorded before it existed."""
-    verification_error: Optional[str] = None
+    verification_error: str | None = None
     """Why the verification failed, when it did."""
-    verified_at: Optional[datetime] = None
+    verified_at: datetime | None = None
     """When the verification reached `verified` or `failed`."""
-    disconnected_at: Optional[datetime] = None
+    disconnected_at: datetime | None = None
 
 
 class Workspace(WorkspaceBase):
@@ -535,27 +550,27 @@ class Workspace(WorkspaceBase):
     project_id: str = DEFAULT_PROJECT_ID
     """The project the workspace belongs to, `prj-default` unless it was moved."""
     created_at: str
-    updated_at: Optional[str] = None
+    updated_at: str | None = None
     run_role_setup: RunRoleSetup
     run_role_reconnect_required: bool = False
     """The role came from a Quick setup stack whose trust predates credential vending,
     so no run can assume it until the stack is updated or Quick setup is run again."""
-    pending_run_role_arn: Optional[str] = None
+    pending_run_role_arn: str | None = None
     """A role waiting on its verification run. Runs keep using `run_role_arn` until
     the run role check sees the runner assume it and switches the workspace over."""
-    run_role_checked_at: Optional[datetime] = None
+    run_role_checked_at: datetime | None = None
     """When a run last proved the runner assumed the role, as of the last recorded check."""
-    run_role_account_id: Optional[str] = None
+    run_role_account_id: str | None = None
     """The account the role ARN names, as of that recorded check."""
-    vcs_repository_id: Optional[str] = None
+    vcs_repository_id: str | None = None
     """The GitHub id of the bound repository, so the binding survives a rename.
 
     Resolved through the GitHub App when the repository is connected, or recorded on
     the first upload when the environment has no App. Cleared whenever `vcs_repo`
     changes to a repository that is not resolved."""
-    vcs_installation_id: Optional[str] = None
+    vcs_installation_id: str | None = None
     """The GitHub App installation that covered the repository when it was connected."""
-    aws_connection: Optional[AwsConnection] = None
+    aws_connection: AwsConnection | None = None
     """The last Quick setup link's progress, or `None` when none was handed out."""
     run_api_token_scopes: list[str] = Field(default_factory=list)
     """The scopes each run's API token carries, read live on every request. Empty grants none."""
@@ -573,8 +588,8 @@ class LatestRun(BaseModel):
     run_id: str
     status: RunStatus
     created_at: str
-    updated_at: Optional[str] = None
-    finished_at: Optional[str] = None
+    updated_at: str | None = None
+    finished_at: str | None = None
     changed_at: str
     """The run's latest timestamp: its last update, else its finish, else its creation."""
     plan_only: bool = False
@@ -584,7 +599,7 @@ class LatestRun(BaseModel):
 class WorkspaceListItem(Workspace):
     """A workspace as the list returns it, with its newest run."""
 
-    latest_run: Optional[LatestRun] = None
+    latest_run: LatestRun | None = None
     """The newest run by creation, or `None` for a workspace that never ran."""
     latest_change_at: str
     """When the workspace last changed: its newest run's `changed_at`, or for a workspace
@@ -608,10 +623,10 @@ class PendingRunRoleCheck(BaseModel):
     connected: bool
     """True once a verification run assumed this role and finished its plan."""
     status: RunRoleCheckStatus
-    account_id: Optional[str] = None
-    error: Optional[str] = None
-    run_id: Optional[str] = None
-    checked_at: Optional[datetime] = None
+    account_id: str | None = None
+    error: str | None = None
+    run_id: str | None = None
+    checked_at: datetime | None = None
 
 
 class RunRoleCheck(BaseModel):
@@ -625,15 +640,15 @@ class RunRoleCheck(BaseModel):
     connected: bool
     """True only when a run proved the runner assumed this role."""
     status: RunRoleCheckStatus
-    account_id: Optional[str] = None
+    account_id: str | None = None
     """The account the role ARN names, when connected."""
-    error: Optional[str] = None
+    error: str | None = None
     """A sentence for a person when not connected, saying what to fix or do next."""
-    run_id: Optional[str] = None
+    run_id: str | None = None
     """The run the answer comes from, or `None` when unverified."""
-    checked_at: Optional[datetime] = None
+    checked_at: datetime | None = None
     """When that run reached its verdict."""
-    pending: Optional[PendingRunRoleCheck] = None
+    pending: PendingRunRoleCheck | None = None
     """The staged role and its own verdict, or `None` when no role is staged."""
 
 
@@ -645,7 +660,7 @@ PowerUserAccess, ReadOnlyAccess, or none so a narrower policy can be attached by
 class RunRoleQuickSetupCreate(BaseModel):
     """Start AWS quick setup for one workspace."""
 
-    account_id: Optional[str] = Field(default=None, pattern=r"^\d{12}$")
+    account_id: str | None = Field(default=None, pattern=r"^\d{12}$")
     """The twelve digit AWS account the role is created in. Optional where the stack
     reports back, since the stack's own ARN names the account."""
     permissions: RunRolePermissions = "administrator"
@@ -654,7 +669,7 @@ class RunRoleQuickSetupCreate(BaseModel):
 
     @model_validator(mode="before")
     @classmethod
-    def _strip_separators(cls, data: Any) -> Any:
+    def _strip_separators(cls, data: object) -> object:
         """Accept the account id as the AWS console prints it, with dashes or spaces, and blank as none."""
         if isinstance(data, dict) and isinstance(data.get("account_id"), str):
             account_id: str = data["account_id"].replace("-", "").replace(" ", "")
@@ -665,22 +680,22 @@ class RunRoleQuickSetupCreate(BaseModel):
 class RunRoleQuickSetup(BaseModel):
     """The quick create link for a workspace's run role."""
 
-    account_id: Optional[str] = None
+    account_id: str | None = None
     """The account given, or `None` when the stack reports its own."""
-    role_arn: Optional[str] = None
+    role_arn: str | None = None
     """The ARN saved or staged for the given account, or `None` until the stack reports back."""
     pending: bool = False
     """True when the workspace already runs as another role, so this one is staged as
     `pending_run_role_arn` and switched to only once a verification run assumes it."""
     role_name: str
-    plan_role_name: Optional[str] = None
+    plan_role_name: str | None = None
     """The read only plan role's name, under its IAM path, or `None` when none is created."""
-    plan_role_arn: Optional[str] = None
+    plan_role_arn: str | None = None
     """The plan role ARN for the given account, or `None` until the stack reports back."""
     stack_name: str
     region: str
     """The region the CloudFormation console opens in. The role itself is global."""
-    permissions_policy_arn: Optional[str] = None
+    permissions_policy_arn: str | None = None
     """The managed policy the stack attaches, or `None` when none was chosen."""
     console_url: str
     """The AWS CloudFormation quick create link. It embeds a presigned template URL."""
@@ -689,7 +704,7 @@ class RunRoleQuickSetup(BaseModel):
     reports_back: bool = False
     """True when the stack reports its account and role back, so the workspace connects
     itself once the stack is created."""
-    connect_expires_at: Optional[datetime] = None
+    connect_expires_at: datetime | None = None
     """When the link's one-time connect token stops being accepted."""
 
 
@@ -719,7 +734,7 @@ class Variable(BaseModel):
 
     workspace_id: str
     key: str
-    value: Optional[str] = None
+    value: str | None = None
     category: VariableCategory
     sensitive: bool
     hcl: bool = False
@@ -727,7 +742,7 @@ class Variable(BaseModel):
     flag existed carries no such attribute and reads as `False`."""
     description: str = ""
     created_at: str
-    updated_at: Optional[str] = None
+    updated_at: str | None = None
 
 
 class VariableList(BaseModel):
@@ -751,8 +766,8 @@ class ConfigVersionVcs(BaseModel):
     """The repository's `owner/name` on GitHub."""
     sha: str
     """The commit the tarball holds: a push's commit, or a pull request's merge commit."""
-    branch: Optional[str] = None
-    pr_number: Optional[int] = None
+    branch: str | None = None
+    pr_number: int | None = None
     """Set when the config version came from a pull request, so it ran plan only."""
 
 
@@ -768,9 +783,9 @@ class ConfigVersion(BaseModel):
     """Where the tarball came from: an upload, a GitHub push or pull request, or Quick setup's starter."""
     speculative: bool = False
     """Set on a version only a plan may use: a pull request's, or a speculative upload's."""
-    vcs: Optional[ConfigVersionVcs] = None
+    vcs: ConfigVersionVcs | None = None
     created_at: str
-    updated_at: Optional[str] = None
+    updated_at: str | None = None
 
 
 class ConfigReadme(BaseModel):
@@ -786,7 +801,7 @@ class ConfigReadme(BaseModel):
 class ConfigVersionDetail(ConfigVersion):
     """One config version with its README, which only the single read returns."""
 
-    readme: Optional[ConfigReadme] = None
+    readme: ConfigReadme | None = None
 
 
 class ConfigVersionUpload(BaseModel):
@@ -839,10 +854,10 @@ class StateVersionDetail(StateVersion):
     describable metadata.
     """
 
-    serial: Optional[int] = None
-    terraform_version: Optional[str] = None
-    lineage: Optional[str] = None
-    run_id: Optional[str] = None
+    serial: int | None = None
+    terraform_version: str | None = None
+    lineage: str | None = None
+    run_id: str | None = None
     """The run that produced this state, when it is known. S3 records no such
     link, so this is populated only when a future write records it and reads as
     null for every state written before then."""
@@ -856,7 +871,7 @@ class StateVersionList(BaseModel):
     """
 
     items: list[StateVersion]
-    next_page_token: Optional[str] = None
+    next_page_token: str | None = None
     """Opaque. Absent when this is the last page."""
 
 
@@ -896,7 +911,7 @@ class WorkspaceOutputs(BaseModel):
     """
 
     workspace_id: str
-    state_version_id: Optional[str] = None
+    state_version_id: str | None = None
     """The S3 version of the state read, or null when the workspace has no state yet."""
     outputs: list[WorkspaceOutput] = Field(default_factory=list)
     sensitive_output_names: list[str] = Field(default_factory=list)

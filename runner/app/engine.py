@@ -10,12 +10,16 @@ import subprocess
 import tempfile
 import threading
 from dataclasses import dataclass
-from pathlib import Path
-from typing import IO, Any, Mapping, Sequence, cast
+from typing import IO, TYPE_CHECKING, Any, cast
 
 from app.isolation import EngineUser, sweep
-from app.logs import LogSink
 from app.models import Changes, Engine, Phase
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping, Sequence
+    from pathlib import Path
+
+    from app.logs import LogSink
 
 PLAN_FILE = "plan.tfplan"
 PLAN_JSON_FILE = "plan.json"
@@ -188,7 +192,8 @@ def resolve_binary(engine: Engine) -> str:
     """Find the engine on PATH, failing loudly rather than at the first invocation."""
     path = shutil.which(engine)
     if path is None:
-        raise EngineError(f"{engine} is not on PATH")
+        msg = f"{engine} is not on PATH"
+        raise EngineError(msg)
     return path
 
 
@@ -199,7 +204,7 @@ class EngineRunner:
     is killed once the subcommand exits, before its output is read to the end.
     """
 
-    def __init__(
+    def __init__(  # noqa: PLR0917, PLR0913
         self,
         engine: Engine,
         directory: Path,
@@ -209,6 +214,7 @@ class EngineRunner:
         interrupt: Interrupt | None = None,
         user: EngineUser | None = None,
     ) -> None:
+        """Bind the runner to its working directory, environment, log sink and engine user."""
         self._binary = binary or resolve_binary(engine)
         self._interrupt = interrupt or Interrupt()
         self._engine = engine
@@ -277,7 +283,9 @@ class EngineRunner:
             bufsize=1,
             **self._identity(),
         )
-        assert process.stdout is not None
+        if process.stdout is None:
+            msg = "the engine process has no output pipe"
+            raise EngineError(msg)
         reader = threading.Thread(target=self._stream, args=(process.stdout,), daemon=True)
         reader.start()
         self._interrupt.attach(process)
@@ -481,7 +489,7 @@ def build_environment(
     return environment
 
 
-def parse_changes(plan_json: str) -> tuple[Changes, bool]:
+def parse_changes(plan_json: str) -> tuple[Changes, bool]:  # noqa: C901
     """Count adds, changes and destroys from the plan JSON's resource_changes."""
     try:
         document: object = json.loads(plan_json)
@@ -489,20 +497,20 @@ def parse_changes(plan_json: str) -> tuple[Changes, bool]:
         return Changes(), False
     if not isinstance(document, dict):
         return Changes(), False
-    entries: object = cast(dict[str, object], document).get("resource_changes")
+    entries: object = cast("dict[str, object]", document).get("resource_changes")
     if not isinstance(entries, list):
         return Changes(), False
     add = change = destroy = 0
-    for raw_entry in cast(list[object], entries):
+    for raw_entry in cast("list[object]", entries):
         if not isinstance(raw_entry, dict):
             continue
-        change_block: object = cast(dict[str, object], raw_entry).get("change")
+        change_block: object = cast("dict[str, object]", raw_entry).get("change")
         if not isinstance(change_block, dict):
             continue
-        raw_actions: object = cast(dict[str, object], change_block).get("actions")
+        raw_actions: object = cast("dict[str, object]", change_block).get("actions")
         if not isinstance(raw_actions, list):
             continue
-        actions = cast(list[object], raw_actions)
+        actions = cast("list[object]", raw_actions)
         if actions in (["no-op"], ["read"]):
             continue
         if actions == ["create"]:

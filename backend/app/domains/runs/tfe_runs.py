@@ -19,14 +19,20 @@ import hashlib
 import hmac
 import time
 from collections.abc import Iterable, Mapping
-from typing import Any, Final, Literal
+from typing import TYPE_CHECKING, Any, Final, Literal
 
-from ...common.composition.settings import Settings
-from ...common.core import variable_cipher
-from ...common.core.auth import RUNS_APPLY, RUNS_WRITE
-from ...common.tfe.jsonapi import linkage, resource, timestamp
+from botocore.exceptions import ClientError
+
+from app.common.core import variable_cipher
+from app.common.core.auth import RUNS_APPLY, RUNS_WRITE
+from app.common.tfe.jsonapi import linkage, resource, timestamp
+
 from . import service
-from .schemas.run import Phase
+
+if TYPE_CHECKING:
+    from app.common.composition.settings import Settings
+
+    from .schemas.run import Phase
 
 STX: Final = b"\x02"
 """The byte go-tfe's log reader expects first, so it knows the stream supports an end marker."""
@@ -172,7 +178,7 @@ def phase_done(run: Mapping[str, Any], phase: Phase) -> bool:
     return current not in ("pending", "running")
 
 
-def _counts(changes: Any) -> dict[str, int]:
+def _counts(changes: object) -> dict[str, int]:
     """The add, change and destroy counts of a stored `changes` block."""
     block = changes if isinstance(changes, Mapping) else {}
     return {field: int(block.get(field, 0) or 0) for field in ("add", "change", "destroy")}
@@ -183,7 +189,7 @@ def has_changes(run: Mapping[str, Any]) -> bool:
     return any(_counts(run.get("changes")).values())
 
 
-def _phase_attributes(changes: Any, status: str, log_url: str) -> dict[str, Any]:
+def _phase_attributes(changes: object, status: str, log_url: str) -> dict[str, Any]:
     """The attributes a plan and an apply share."""
     counts = _counts(changes)
     return {
@@ -289,7 +295,7 @@ def verify_log_token(phase_identifier: str, token: str, settings: Settings, *, n
         return False
     try:
         expected = _mac(phase_identifier, expires, settings)
-    except variable_cipher.MasterKeyUnavailable:
+    except variable_cipher.MasterKeyUnavailableError:
         return False
     return hmac.compare_digest(expected, signature)
 
@@ -312,10 +318,9 @@ def _transcript(run_id: str, phase: Phase, settings: Settings) -> str | None:
     """The transcript the runner uploaded when the phase ended, or None."""
     if not settings.ARTIFACTS_BUCKET:
         return None
-    from botocore.exceptions import ClientError
 
     try:
-        response = service._s3(settings).get_object(  # pyright: ignore[reportPrivateUsage]
+        response = service._s3(settings).get_object(  # noqa: SLF001
             Bucket=settings.ARTIFACTS_BUCKET, Key=service.log_key(run_id, phase)
         )
     except ClientError as error:

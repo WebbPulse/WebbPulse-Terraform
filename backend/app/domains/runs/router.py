@@ -12,13 +12,13 @@ runner gets that run token without it passing through the execution input.
 
 from __future__ import annotations
 
-from typing import Any, Optional
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Path, Query, Request, status
 from webbpulse.identity.claims import AuthorizerClaims
 
-from ...common import audit
-from ...common.core.auth import (
+from app.common import audit
+from app.common.core.auth import (
     RUNS_APPLY,
     RUNS_READ,
     RUNS_WRITE,
@@ -28,8 +28,9 @@ from ...common.core.auth import (
     scopes,
     unauthenticated,
 )
-from ...common.workspaces import reads as workspace_reads
-from ...common.workspaces.projects import PROJECT_ID_PATTERN
+from app.common.workspaces import reads as workspace_reads
+from app.common.workspaces.projects import PROJECT_ID_PATTERN
+
 from . import phase_tasks, runner_tokens, service, vending
 from .actor import actor_from_claims
 from .schemas.run import (
@@ -90,7 +91,7 @@ The runner reports it as `AssumeRoleFailed`, which is what the run role check re
 WORKLOAD_IDENTITY_MISCONFIGURED_CODE = "WORKLOAD_IDENTITY_MISCONFIGURED"
 """The code a bundle or refresh carries when `TFC_GCP_PROVIDER_AUTH` or `TFC_AZURE_PROVIDER_AUTH`
 is set without the provider name or client id it needs. The runner reports it as
-`WorkloadIdentityMisconfigured`."""
+`WorkloadIdentityMisconfiguredError`."""
 
 RUN_CREDENTIALS_UNAVAILABLE_CODE = "RUN_CREDENTIALS_UNAVAILABLE"
 """The code a bundle carries when this deployment could not vend credentials at all."""
@@ -119,7 +120,7 @@ WORKSPACE_BUSY_CODE = "WORKSPACE_BUSY"
 )
 def create_run(
     payload: RunCreate,
-    current: AuthorizerClaims = Depends(claims),
+    current: Annotated[AuthorizerClaims, Depends(claims)],
 ) -> dict[str, Any]:
     """Queue or start a run.
 
@@ -143,23 +144,28 @@ def create_run(
     """
     try:
         created = service.create_run(payload.model_dump(), actor=actor_from_claims(current))
-    except workspace_reads.WorkspaceNotFound as error:
-        raise _not_found("No such workspace.") from error
-    except workspace_reads.RunRoleMissing as error:
+    except workspace_reads.WorkspaceNotFoundError as error:
+        msg = "No such workspace."
+        raise _not_found(msg) from error
+    except workspace_reads.RunRoleMissingError as error:
+        msg = "This workspace has no run role ARN yet, so a run has nothing to assume."
         raise _conflict(
-            "This workspace has no run role ARN yet, so a run has nothing to assume.",
+            msg,
             error_code=RUN_ROLE_MISSING_CODE,
         ) from error
-    except service.PendingRunRoleMissing as error:
+    except service.PendingRunRoleMissingError as error:
+        msg = "This workspace has no staged run role, so there is nothing for a run role check to verify."
         raise _conflict(
-            "This workspace has no staged run role, so there is nothing for a run role check to verify.",
+            msg,
             error_code=PENDING_RUN_ROLE_MISSING_CODE,
         ) from error
-    except workspace_reads.ConfigVersionNotFound as error:
-        raise _not_found("No such config version.") from error
-    except service.ConfigVersionNotReady as error:
-        raise _conflict("That config version has no uploaded configuration.") from error
-    except service.ConfigVersionPlanOnly as error:
+    except workspace_reads.ConfigVersionNotFoundError as error:
+        msg = "No such config version."
+        raise _not_found(msg) from error
+    except service.ConfigVersionNotReadyError as error:
+        msg = "That config version has no uploaded configuration."
+        raise _conflict(msg) from error
+    except service.ConfigVersionPlanOnlyError as error:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail={"message": str(error), "error_code": service.CONFIG_VERSION_PLAN_ONLY_CODE},
@@ -173,10 +179,10 @@ def create_run(
     dependencies=[Depends(scopes(RUNS_READ))],
 )
 def list_runs(
-    workspace_id: Optional[str] = WorkspaceIdQuery,
-    project_id: Optional[str] = Query(default=None, max_length=64, pattern=PROJECT_ID_PATTERN),
-    limit: Optional[int] = Query(default=None, ge=1, le=service.MAX_RUN_PAGE_SIZE),
-    cursor: Optional[str] = Query(default=None, pattern=RUN_ID_PATTERN),
+    workspace_id: str | None = WorkspaceIdQuery,
+    project_id: Annotated[str | None, Query(max_length=64, pattern=PROJECT_ID_PATTERN)] = None,
+    limit: Annotated[int | None, Query(ge=1, le=service.MAX_RUN_PAGE_SIZE)] = None,
+    cursor: Annotated[str | None, Query(pattern=RUN_ID_PATTERN)] = None,
 ) -> dict[str, Any]:
     """Runs, newest first, in one workspace or across every workspace.
 
@@ -209,8 +215,9 @@ def list_runs(
             )
         try:
             items = service.list_runs(workspace_id)
-        except workspace_reads.WorkspaceNotFound as error:
-            raise _not_found("No such workspace.") from error
+        except workspace_reads.WorkspaceNotFoundError as error:
+            msg = "No such workspace."
+            raise _not_found(msg) from error
         return {"items": [service.render_run(item) for item in items], "next_cursor": None}
 
     items, next_cursor = service.list_all_runs(limit=limit or service.DEFAULT_RUN_PAGE_SIZE, cursor=cursor)
@@ -226,8 +233,9 @@ def get_run(run_id: str = RunId) -> dict[str, Any]:
     """One run by id."""
     try:
         return service.render_run(service.get_run(run_id))
-    except service.RunNotFound as error:
-        raise _not_found("No such run.") from error
+    except service.RunNotFoundError as error:
+        msg = "No such run."
+        raise _not_found(msg) from error
 
 
 @router.post(
@@ -237,9 +245,10 @@ def get_run(run_id: str = RunId) -> dict[str, Any]:
 )
 def confirm_run(
     request: Request,
+    *,
     run_id: str = RunId,
-    payload: Optional[RunDecisionRequest] = Body(default=None),
-    current: AuthorizerClaims = Depends(claims),
+    payload: Annotated[RunDecisionRequest | None, Body()] = None,
+    current: Annotated[AuthorizerClaims, Depends(claims)],
 ) -> dict[str, Any]:
     """Apply a planned run. Needs `runs:apply`, not `runs:write`, and no step-up.
 
@@ -248,15 +257,17 @@ def confirm_run(
     comment = payload.comment if payload is not None else ""
     try:
         confirmed = service.confirm_run(run_id, actor=actor_from_claims(current), comment=comment)
-    except service.RunNotFound as error:
-        raise _not_found("No such run.") from error
-    except service.SavedPlanStale as error:
+    except service.RunNotFoundError as error:
+        msg = "No such run."
+        raise _not_found(msg) from error
+    except service.SavedPlanStaleError as error:
         raise _conflict(service.SAVED_PLAN_STALE_MESSAGE, error_code=SAVED_PLAN_STALE_CODE) from error
-    except service.WorkspaceBusy as error:
+    except service.WorkspaceBusyError as error:
         raise _conflict(service.WORKSPACE_BUSY_MESSAGE, error_code=WORKSPACE_BUSY_CODE) from error
-    except service.RunNotConfirmable as error:
-        raise _conflict("That run is not awaiting a confirmation.") from error
-    except service.ConfigVersionPlanOnly as error:
+    except service.RunNotConfirmableError as error:
+        msg_0 = "That run is not awaiting a confirmation."
+        raise _conflict(msg_0) from error
+    except service.ConfigVersionPlanOnlyError as error:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail={"message": str(error), "error_code": service.CONFIG_VERSION_PLAN_ONLY_CODE},
@@ -274,10 +285,12 @@ def cancel_run(run_id: str = RunId) -> dict[str, Any]:
     """Cancel a run, stopping its execution if one is running."""
     try:
         return service.render_run(service.cancel_run(run_id))
-    except service.RunNotFound as error:
-        raise _not_found("No such run.") from error
-    except service.RunNotCancellable as error:
-        raise _conflict("That run already finished.") from error
+    except service.RunNotFoundError as error:
+        msg = "No such run."
+        raise _not_found(msg) from error
+    except service.RunNotCancellableError as error:
+        msg = "That run already finished."
+        raise _conflict(msg) from error
 
 
 @router.post(
@@ -287,9 +300,10 @@ def cancel_run(run_id: str = RunId) -> dict[str, Any]:
 )
 def discard_run(
     request: Request,
+    *,
     run_id: str = RunId,
-    payload: Optional[RunDecisionRequest] = Body(default=None),
-    current: AuthorizerClaims = Depends(claims),
+    payload: Annotated[RunDecisionRequest | None, Body()] = None,
+    current: Annotated[AuthorizerClaims, Depends(claims)],
 ) -> dict[str, Any]:
     """Drop a plan that was never applied, ending its execution cleanly.
 
@@ -298,10 +312,12 @@ def discard_run(
     comment = payload.comment if payload is not None else ""
     try:
         discarded = service.discard_run(run_id, actor=actor_from_claims(current), comment=comment)
-    except service.RunNotFound as error:
-        raise _not_found("No such run.") from error
-    except service.RunNotDiscardable as error:
-        raise _conflict("That run has no plan awaiting a decision.") from error
+    except service.RunNotFoundError as error:
+        msg = "No such run."
+        raise _not_found(msg) from error
+    except service.RunNotDiscardableError as error:
+        msg = "That run has no plan awaiting a decision."
+        raise _conflict(msg) from error
     audit.record_run_decision(audit.RUN_DISCARDED, request=request, claims=current, run=discarded)
     return service.render_run(discarded)
 
@@ -313,14 +329,15 @@ def discard_run(
 )
 def run_logs(
     run_id: str = RunId,
-    phase: str = Query(default="plan", pattern=r"^(plan|apply)$"),
-    after: Optional[str] = Query(default=None, max_length=2048),
+    phase: Annotated[str, Query(pattern=r"^(plan|apply)$")] = "plan",
+    after: Annotated[str | None, Query(max_length=2048)] = None,
 ) -> dict[str, Any]:
     """One page of a phase's logs. Pass `next_after` back as `after` to continue."""
     try:
         return service.run_logs(run_id, "apply" if phase == "apply" else "plan", after)
-    except service.RunNotFound as error:
-        raise _not_found("No such run.") from error
+    except service.RunNotFoundError as error:
+        msg = "No such run."
+        raise _not_found(msg) from error
 
 
 @router.get(
@@ -336,10 +353,12 @@ def run_plan(run_id: str = RunId) -> dict[str, Any]:
     """
     try:
         return service.run_plan(run_id)
-    except service.RunNotFound as error:
-        raise _not_found("No such run.") from error
-    except service.PlanNotFound as error:
-        raise _not_found("That run has no plan yet.") from error
+    except service.RunNotFoundError as error:
+        msg = "No such run."
+        raise _not_found(msg) from error
+    except service.PlanNotFoundError as error:
+        msg = "That run has no plan yet."
+        raise _not_found(msg) from error
 
 
 @runner_router.get(
@@ -355,21 +374,24 @@ def run_bundle(run_id: str = RunId) -> dict[str, Any]:
     """
     try:
         return service.run_bundle(run_id)
-    except vending.RunRoleAssumeFailed as error:
+    except vending.RunRoleAssumeFailedError as error:
         raise _conflict(str(error), error_code=RUN_ROLE_ASSUME_FAILED_CODE) from error
-    except vending.WorkloadIdentityMisconfigured as error:
+    except vending.WorkloadIdentityMisconfiguredError as error:
         raise _conflict(str(error), error_code=WORKLOAD_IDENTITY_MISCONFIGURED_CODE) from error
-    except (vending.VendingUnavailable, vending.StateCredentialsFailed) as error:
+    except (vending.VendingUnavailableError, vending.StateCredentialsFailedError) as error:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail={"message": str(error), "error_code": RUN_CREDENTIALS_UNAVAILABLE_CODE},
         ) from error
-    except service.RunNotFound as error:
-        raise _not_found("No such run.") from error
-    except workspace_reads.WorkspaceNotFound as error:
-        raise _not_found("That run's workspace no longer exists.") from error
-    except workspace_reads.ConfigVersionNotFound as error:
-        raise _not_found("That run's config version no longer exists.") from error
+    except service.RunNotFoundError as error:
+        msg = "No such run."
+        raise _not_found(msg) from error
+    except workspace_reads.WorkspaceNotFoundError as error:
+        msg = "That run's workspace no longer exists."
+        raise _not_found(msg) from error
+    except workspace_reads.ConfigVersionNotFoundError as error:
+        msg = "That run's config version no longer exists."
+        raise _not_found(msg) from error
 
 
 @runner_router.post(
@@ -391,9 +413,10 @@ def artifact_upload(payload: ArtifactUploadCreate, run_id: str = RunId) -> dict[
     """
     try:
         return service.artifact_upload(run_id, payload.artifact, payload.size_bytes)
-    except service.RunNotFound as error:
-        raise _not_found("No such run.") from error
-    except service.ArtifactTooLarge as error:
+    except service.RunNotFoundError as error:
+        msg = "No such run."
+        raise _not_found(msg) from error
+    except service.ArtifactTooLargeError as error:
         raise HTTPException(
             status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
             detail=str(error),
@@ -418,14 +441,15 @@ def phase_result(payload: PhaseResult, run_id: str = RunId) -> dict[str, Any]:
     """
     try:
         updated = phase_tasks.report(run_id, payload.model_dump())
-    except service.RunNotFound as error:
-        raise _not_found("No such run.") from error
-    except service.PhaseMismatch as error:
-        raise _conflict("That run is not in the reported phase.") from error
-    except phase_tasks.PhaseTaskUnresolved as error:
-        raise _conflict(
-            "No runner task of that phase can be matched to this run.", error_code=PHASE_TASK_UNRESOLVED_CODE
-        ) from error
+    except service.RunNotFoundError as error:
+        msg = "No such run."
+        raise _not_found(msg) from error
+    except service.PhaseMismatchError as error:
+        msg = "That run is not in the reported phase."
+        raise _conflict(msg) from error
+    except phase_tasks.PhaseTaskUnresolvedError as error:
+        msg = "No runner task of that phase can be matched to this run."
+        raise _conflict(msg, error_code=PHASE_TASK_UNRESOLVED_CODE) from error
     return {"run_id": run_id, "status": updated["status"]}
 
 
@@ -443,16 +467,18 @@ def runner_heartbeat(payload: RunnerHeartbeat, run_id: str = RunId) -> None:
     """
     try:
         phase_tasks.heartbeat(run_id, payload.phase)
-    except service.RunNotFound as error:
-        raise _not_found("No such run.") from error
-    except service.PhaseMismatch as error:
-        raise _conflict("That run is not in the reported phase.", error_code=PHASE_MISMATCH_CODE) from error
-    except phase_tasks.PhaseTaskUnresolved as error:
-        raise _conflict(
-            "No runner task of that phase can be matched to this run.", error_code=PHASE_TASK_UNRESOLVED_CODE
-        ) from error
-    except phase_tasks.PhaseTaskEnded as error:
-        raise _conflict("That phase no longer waits on its runner.", error_code=PHASE_TASK_ENDED_CODE) from error
+    except service.RunNotFoundError as error:
+        msg = "No such run."
+        raise _not_found(msg) from error
+    except service.PhaseMismatchError as error:
+        msg = "That run is not in the reported phase."
+        raise _conflict(msg, error_code=PHASE_MISMATCH_CODE) from error
+    except phase_tasks.PhaseTaskUnresolvedError as error:
+        msg = "No runner task of that phase can be matched to this run."
+        raise _conflict(msg, error_code=PHASE_TASK_UNRESOLVED_CODE) from error
+    except phase_tasks.PhaseTaskEndedError as error:
+        msg = "That phase no longer waits on its runner."
+        raise _conflict(msg, error_code=PHASE_TASK_ENDED_CODE) from error
 
 
 @runner_router.post(
@@ -470,21 +496,23 @@ def runner_credentials(payload: RunnerCredentialsRequest, run_id: str = RunId) -
     """
     try:
         return phase_tasks.refresh_credentials(run_id, payload.phase)
-    except service.RunNotFound as error:
-        raise _not_found("No such run.") from error
-    except workspace_reads.WorkspaceNotFound as error:
-        raise _not_found("That run's workspace no longer exists.") from error
-    except service.PhaseMismatch as error:
-        raise _conflict("That run is not in the reported phase.", error_code=PHASE_MISMATCH_CODE) from error
-    except phase_tasks.PhaseTaskUnresolved as error:
-        raise _conflict(
-            "No runner task of that phase can be matched to this run.", error_code=PHASE_TASK_UNRESOLVED_CODE
-        ) from error
-    except vending.RunRoleAssumeFailed as error:
+    except service.RunNotFoundError as error:
+        msg = "No such run."
+        raise _not_found(msg) from error
+    except workspace_reads.WorkspaceNotFoundError as error:
+        msg = "That run's workspace no longer exists."
+        raise _not_found(msg) from error
+    except service.PhaseMismatchError as error:
+        msg = "That run is not in the reported phase."
+        raise _conflict(msg, error_code=PHASE_MISMATCH_CODE) from error
+    except phase_tasks.PhaseTaskUnresolvedError as error:
+        msg = "No runner task of that phase can be matched to this run."
+        raise _conflict(msg, error_code=PHASE_TASK_UNRESOLVED_CODE) from error
+    except vending.RunRoleAssumeFailedError as error:
         raise _conflict(str(error), error_code=RUN_ROLE_ASSUME_FAILED_CODE) from error
-    except vending.WorkloadIdentityMisconfigured as error:
+    except vending.WorkloadIdentityMisconfiguredError as error:
         raise _conflict(str(error), error_code=WORKLOAD_IDENTITY_MISCONFIGURED_CODE) from error
-    except (vending.VendingUnavailable, vending.StateCredentialsFailed) as error:
+    except (vending.VendingUnavailableError, vending.StateCredentialsFailedError) as error:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail={"message": str(error), "error_code": RUN_CREDENTIALS_UNAVAILABLE_CODE},
@@ -501,7 +529,7 @@ def runner_token(payload: RunnerTokenRequest, run_id: str = RunId) -> dict[str, 
     """
     try:
         return {"run_token": runner_tokens.exchange(run_id, payload.headers)}
-    except runner_tokens.ExchangeRefused as error:
+    except runner_tokens.ExchangeRefusedError as error:
         raise unauthenticated() from error
 
 

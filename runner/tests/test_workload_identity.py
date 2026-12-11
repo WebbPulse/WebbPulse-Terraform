@@ -4,9 +4,8 @@ from __future__ import annotations
 
 import json
 import stat
-from datetime import datetime, timedelta, timezone
-from pathlib import Path
-from typing import Any, Callable
+from datetime import UTC, datetime, timedelta
+from typing import TYPE_CHECKING, Any
 
 import pytest
 
@@ -33,7 +32,11 @@ from tests.conftest import (
 )
 from tests.test_runner import log_stream_messages
 
-NOW = datetime(2026, 9, 27, 12, 0, tzinfo=timezone.utc)
+if TYPE_CHECKING:
+    from collections.abc import Callable
+    from pathlib import Path
+
+NOW = datetime(2026, 9, 27, 12, 0, tzinfo=UTC)
 
 
 def _identity(**overrides: Any) -> WorkloadIdentity:
@@ -57,7 +60,7 @@ def test_the_google_credential_impersonates_the_service_account(tmp_path: Path) 
 
 def test_without_a_service_account_the_federated_identity_is_used_directly(tmp_path: Path) -> None:
     """Google's direct resource access: no impersonation URL."""
-    identity = GcpWorkloadIdentity(token="t", audience=GCP_AUDIENCE)
+    identity = GcpWorkloadIdentity(token="t", audience=GCP_AUDIENCE)  # noqa: S106
     assert "service_account_impersonation_url" not in external_account(identity, tmp_path / "token")
 
 
@@ -109,7 +112,7 @@ def test_a_refresh_rewrites_the_token_files_in_place(tmp_path: Path) -> None:
     files = WorkloadIdentityFiles(tmp_path / "identity")
     files.write(_identity())
     before = files.environment()
-    files.write(_identity(gcp_token="new.gcp.token", azure_token="new.azure.token"))
+    files.write(_identity(gcp_token="new.gcp.token", azure_token="new.azure.token"))  # noqa: S106
 
     assert files.environment() == before
     assert files.gcp_token_path.read_text() == "new.gcp.token"
@@ -126,7 +129,7 @@ def test_the_refresher_rotates_the_tokens_and_redacts_them_first(tmp_path: Path)
     identity = WorkloadIdentityFiles(tmp_path / "identity")
     identity.write(_identity(expiration=(NOW + timedelta(minutes=5)).strftime("%Y-%m-%dT%H:%M:%SZ")))
     refreshed = RefreshedCredentials.model_validate(
-        {**refreshed_payload(), "workload_identity": workload_identity_payload(gcp_token="fresh.gcp.jwt")}
+        {**refreshed_payload(), "workload_identity": workload_identity_payload(gcp_token="fresh.gcp.jwt")}  # noqa: S106
     )
     redactor = Redactor()
     reports: list[str] = []
@@ -142,8 +145,8 @@ def test_the_refresher_rotates_the_tokens_and_redacts_them_first(tmp_path: Path)
     assert all("fresh.gcp.jwt" not in report for report in reports)
 
 
+@pytest.mark.usefixtures("aws")
 def test_the_engine_reads_the_tokens_and_no_log_holds_them(
-    aws: None,
     run_role_arn: str,
     config_tarball: bytes,
     fake_engine: Callable[..., Path],
@@ -174,8 +177,8 @@ def test_the_engine_reads_the_tokens_and_no_log_holds_them(
         assert AZURE_IDENTITY_TOKEN not in haystack
 
 
+@pytest.mark.usefixtures("aws")
 def test_a_misconfigured_workspace_fails_the_phase_by_name(
-    aws: None,
     config_tarball: bytes,
     fake_engine: Callable[..., Path],
     tmp_path: Path,

@@ -13,14 +13,15 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from .settings import Settings
 from .wiring import DOMAINS, build_domain_app
 
 if TYPE_CHECKING:  # pragma: no cover
     from fastapi import FastAPI
 
+    from .settings import Settings
 
-def build_app(settings: Settings | None = None) -> "FastAPI":
+
+def build_app(settings: Settings | None = None) -> FastAPI:
     """Every domain's routers on one application.
 
     The include order is `wiring.DOMAINS`, so the `paths` map keeps a stable

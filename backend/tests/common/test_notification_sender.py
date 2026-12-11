@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 import httpx
-import pytest
 
 from app.common.notifications import sender
+
+if TYPE_CHECKING:
+    import pytest
 
 URL = "https://receiver.example.com/hook?token=t"
 IPV6 = "2600:1f14:50b:9a01::1"
@@ -21,7 +25,8 @@ def _transport(monkeypatch: pytest.MonkeyPatch, unreachable: set[str]) -> list[s
         """Refuse the connection to an unreachable address, else answer."""
         tried.append(request.url.host)
         if request.url.host in unreachable:
-            raise httpx.ConnectError("[Errno 97] Address family not supported by protocol", request=request)
+            msg = "[Errno 97] Address family not supported by protocol"
+            raise httpx.ConnectError(msg, request=request)
         return httpx.Response(200, text="ok")
 
     monkeypatch.setattr(sender, "_transport", lambda: httpx.MockTransport(handler))
@@ -30,7 +35,7 @@ def _transport(monkeypatch: pytest.MonkeyPatch, unreachable: set[str]) -> list[s
 
 def test_ipv4_is_tried_before_ipv6(monkeypatch: pytest.MonkeyPatch) -> None:
     """A dual-stack answer connects over IPv4 first, whatever the string order."""
-    monkeypatch.setattr(sender, "resolve", lambda host, port: sorted([IPV6, IPV4_HIGH, IPV4_LOW]))
+    monkeypatch.setattr(sender, "resolve", lambda *_args, **_kwargs: sorted([IPV6, IPV4_HIGH, IPV4_LOW]))
     tried = _transport(monkeypatch, unreachable={IPV6})
 
     result = sender.post(URL, b"{}", {})
@@ -41,7 +46,7 @@ def test_ipv4_is_tried_before_ipv6(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_a_refused_connection_falls_through_to_the_next_checked_address(monkeypatch: pytest.MonkeyPatch) -> None:
     """When one address cannot be reached the next checked one is tried."""
-    monkeypatch.setattr(sender, "resolve", lambda host, port: [IPV4_LOW, IPV6])
+    monkeypatch.setattr(sender, "resolve", lambda *_args, **_kwargs: [IPV4_LOW, IPV6])
     tried = _transport(monkeypatch, unreachable={IPV4_LOW})
 
     result = sender.post(URL, b"{}", {})
@@ -52,18 +57,20 @@ def test_a_refused_connection_falls_through_to_the_next_checked_address(monkeypa
 
 def test_every_address_unreachable_is_a_retryable_connection_failure(monkeypatch: pytest.MonkeyPatch) -> None:
     """With no address reachable the outcome is `connection_failed`, which a retry may clear."""
-    monkeypatch.setattr(sender, "resolve", lambda host, port: [IPV4_LOW, IPV6])
+    monkeypatch.setattr(sender, "resolve", lambda *_args, **_kwargs: [IPV4_LOW, IPV6])
     tried = _transport(monkeypatch, unreachable={IPV4_LOW, IPV6})
 
     result = sender.post(URL, b"{}", {})
 
-    assert result.status_code is None and result.error == sender.CONNECTION_FAILED and result.retryable
+    assert result.status_code is None
+    assert result.error == sender.CONNECTION_FAILED
+    assert result.retryable
     assert tried == [IPV4_LOW, IPV6]
 
 
 def test_one_private_address_blocks_the_whole_answer(monkeypatch: pytest.MonkeyPatch) -> None:
     """A private address anywhere in the answer refuses the delivery before any connection."""
-    monkeypatch.setattr(sender, "resolve", lambda host, port: [IPV4_LOW, "10.0.0.5"])
+    monkeypatch.setattr(sender, "resolve", lambda *_args, **_kwargs: [IPV4_LOW, "10.0.0.5"])
     tried = _transport(monkeypatch, unreachable=set())
 
     result = sender.post(URL, b"{}", {})
@@ -74,7 +81,7 @@ def test_one_private_address_blocks_the_whole_answer(monkeypatch: pytest.MonkeyP
 
 def test_the_host_header_names_the_receiver_not_the_address(monkeypatch: pytest.MonkeyPatch) -> None:
     """The pinned address carries the original host, so the receiver routes it."""
-    monkeypatch.setattr(sender, "resolve", lambda host, port: [IPV4_LOW])
+    monkeypatch.setattr(sender, "resolve", lambda *_args, **_kwargs: [IPV4_LOW])
     seen: list[httpx.Request] = []
 
     def handler(request: httpx.Request) -> httpx.Response:

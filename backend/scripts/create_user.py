@@ -1,4 +1,4 @@
-"""Create or update a verified admin user with a password credential.
+r"""Create or update a verified admin user with a password credential.
 
 Registration is disabled in every deployed environment (`IDENTITY_REGISTRATION_ENABLED`
 is `false`), so there is no HTTP route that creates the first account. This writes it
@@ -31,11 +31,24 @@ import getpass
 import os
 import sys
 from pathlib import Path
-from typing import Any, Final, Sequence
+from typing import TYPE_CHECKING, Any, Final
+
+import hcl2
+from webbpulse.dynamodb import Repository
+from webbpulse.identity import CREDENTIALS_TABLE, DynamoCredentialStore
+from webbpulse.identity.flows import PASSWORD_CREDENTIAL_TYPE
+from webbpulse.identity.passwords import check_password
+from webbpulse.identity.storage import CredentialRecord, now_iso
+from webbpulse.security import hash_password
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
+
+    from app.common.composition.settings import Settings
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-PASSWORD_VARIABLE: Final = "CONTROL_PLANE_USER_PASSWORD"
+CREDENTIAL_VARIABLE: Final = "CONTROL_PLANE_USER_PASSWORD"
 """The environment variable carrying the password. Never an argument."""
 
 ALLOWED_ENVIRONMENTS: Final = ("staging", "production")
@@ -52,16 +65,13 @@ OWNER_ALLOWLIST_FILE: Final = Path(__file__).resolve().parents[2] / "terraform" 
 """The tfvars whose `access_gate_users` is the production owner allowlist."""
 
 
-def _credential_store(settings: Any) -> Any:
+def _credential_store(settings: Settings) -> DynamoCredentialStore:
     """The package credential store over this environment's identity tables.
 
     The prefix is the identity module's, the same expression the glue and
     `auth.api_key_store` use, because all three reach tables that module named.
     """
-    from webbpulse.dynamodb import Repository
-    from webbpulse.identity import CREDENTIALS_TABLE, DynamoCredentialStore
-
-    from app.common.db.identity_tables import identity_table_prefix
+    from app.common.db.identity_tables import identity_table_prefix  # noqa: PLC0415
 
     return DynamoCredentialStore(
         Repository(
@@ -73,7 +83,7 @@ def _credential_store(settings: Any) -> Any:
     )
 
 
-def create_user(email: str, password: str, settings: Any) -> str:
+def create_user(email: str, password: str, settings: Settings) -> str:
     """Create or update the user and its password credential, returning the user id.
 
     `email_verified` is set because `may_authenticate` refuses an unverified address,
@@ -84,12 +94,7 @@ def create_user(email: str, password: str, settings: Any) -> str:
     package's register flow uses, so a password the sign-in route would later reject is
     refused now rather than written and discovered at the first login.
     """
-    from webbpulse.identity.flows import PASSWORD_CREDENTIAL_TYPE
-    from webbpulse.identity.passwords import check_password
-    from webbpulse.identity.storage import CredentialRecord, now_iso
-    from webbpulse.security import hash_password
-
-    from app.common.db.users import User, UserRepository
+    from app.common.db.users import User, UserRepository  # noqa: PLC0415
 
     users = UserRepository(settings=settings)
     existing = users.get_by_email(email)
@@ -114,8 +119,6 @@ def create_user(email: str, password: str, settings: Any) -> str:
 
 def owner_allowlist(path: Path = OWNER_ALLOWLIST_FILE) -> frozenset[str]:
     """The lowercased addresses in `access_gate_users`, or none when the file lacks them."""
-    import hcl2
-
     parsed: Any = hcl2.loads(path.read_text(encoding="utf-8"))
     users = parsed.get("access_gate_users") or []
     return frozenset(str(user).strip().strip('"').lower() for user in users if str(user).strip())
@@ -141,7 +144,7 @@ def _apply_environment_defaults(environment: str) -> str | None:
 
 def _read_password() -> str:
     """The password from the environment, else typed twice at a hidden prompt, else empty."""
-    password = os.environ.get(PASSWORD_VARIABLE, "")
+    password = os.environ.get(CREDENTIAL_VARIABLE, "")
     if password or not sys.stdin.isatty():
         return password
     first = getpass.getpass("New password: ")
@@ -173,7 +176,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(refusal, file=sys.stderr)
         return 1
 
-    from app.common.config import get_settings
+    from app.common.config import get_settings  # noqa: PLC0415
 
     settings = get_settings()
     resolved = settings.ENVIRONMENT.strip().lower()
@@ -194,7 +197,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     password = _read_password()
     if not password:
         print(
-            f"Type the password at the prompt or set {PASSWORD_VARIABLE}. Nothing was written.",
+            f"Type the password at the prompt or set {CREDENTIAL_VARIABLE}. Nothing was written.",
             file=sys.stderr,
         )
         return 1

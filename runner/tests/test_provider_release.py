@@ -5,7 +5,6 @@ from __future__ import annotations
 import hashlib
 import io
 import zipfile
-from pathlib import Path
 from typing import TYPE_CHECKING
 
 import boto3
@@ -19,6 +18,8 @@ from tests.conftest import ReleaseSigner, make_signer
 from tests.test_provider_mirror import expected_hash, lock_file
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from mypy_boto3_s3.client import S3Client
 else:
     S3Client = object
@@ -98,9 +99,9 @@ def releases(signer: ReleaseSigner, *, archive: bytes = ARCHIVE, listed: bytes =
 
 
 @pytest.fixture
-def s3(aws: None) -> S3Client:
+def s3(aws: None) -> S3Client:  # noqa: ARG001
     """A moto S3 client with the mirror bucket created."""
-    client = boto3.client("s3", region_name="us-west-2")
+    client = boto3.client("s3", region_name="us-west-2")  # pyright: ignore[reportUnknownMemberType]
     client.create_bucket(Bucket=BUCKET, CreateBucketConfiguration={"LocationConstraint": "us-west-2"})
     return client
 
@@ -184,7 +185,8 @@ def test_fetch_refuses_a_package_whose_files_the_lock_file_does_not_record(
         source.fetch(locked(PARTNER, hashes=(expected_hash({"other": "bytes"}),)), TARGET, tmp_path / "package")
 
 
-def test_fetch_reports_a_failed_download(release_signer: ReleaseSigner, tmp_path: Path) -> None:
+@pytest.mark.usefixtures("release_signer")
+def test_fetch_reports_a_failed_download(tmp_path: Path) -> None:
     """A release download that is not a 200 is a `ReleaseError`."""
     source = ReleaseSource(httpx.Client(transport=httpx.MockTransport(lambda _: httpx.Response(502))))
 

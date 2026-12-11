@@ -55,7 +55,7 @@ def _stream_record(new: dict[str, Any], event: str = "MODIFY", sequence: str = "
 
 
 @pytest.fixture
-def events_client(settings):
+def events_client(settings):  # noqa: ARG001
     """A client over the runs function, where the events route lives."""
     with TestClient(build_domain_app("runs", settings=settings_module.get_settings())) as client:
         yield client
@@ -70,7 +70,7 @@ def test_only_a_terminal_status_without_an_end_time_settles():
     assert endings.settleable_run_id(_stream_record(ended, event="INSERT")) is None
 
 
-def test_an_errored_ending_is_settled(app, auth_client, created_run, workspace, uploaded_config_version, events_client):
+def test_an_errored_ending_is_settled(app, auth_client, created_run, workspace, uploaded_config_version, events_client):  # noqa: PLR0917, PLR0913
     """The token is revoked, the end time stamped and the run queued behind it started."""
     run_id = created_run["run_id"]
     queued = auth_client.post(
@@ -115,7 +115,8 @@ def test_settling_twice_keeps_the_first_end_time(created_run):
     _mark(run_id, "errored", "The run failed with InitFailed.")
     first = runs_service.settle_run(run_id)
     second = runs_service.settle_run(run_id)
-    assert first is not None and second is not None
+    assert first is not None
+    assert second is not None
     assert second["finished_at"] == first["finished_at"]
 
 
@@ -138,7 +139,8 @@ def test_a_settle_that_fails_is_retried(created_run, events_client, monkeypatch,
 
     def broken(*_args: Any, **_kwargs: Any) -> None:
         """Fail the way a throttled table would."""
-        raise RuntimeError("throttled")
+        msg = "throttled"
+        raise RuntimeError(msg)
 
     monkeypatch.setattr(runs_service, "_revoke_run_token", broken)
     with caplog.at_level(logging.INFO):
@@ -146,7 +148,9 @@ def test_a_settle_that_fails_is_retried(created_run, events_client, monkeypatch,
 
     assert [item[FAILURE_ITEM_KEY] for item in response.json()[BATCH_FAILURES_KEY]] == ["42"]
     failed = [record for record in caplog.records if getattr(record, "event", "") == "runs.events.batch.record_failed"]
-    assert failed and failed[0].levelno == logging.ERROR and failed[0].exc_info
+    assert failed
+    assert failed[0].levelno == logging.ERROR
+    assert failed[0].exc_info
 
 
 def test_a_cleanup_waiting_on_its_workspace_is_retried_quietly(monkeypatch, caplog):
@@ -154,7 +158,8 @@ def test_a_cleanup_waiting_on_its_workspace_is_retried_quietly(monkeypatch, capl
 
     def waiting(*_args: Any, **_kwargs: Any) -> None:
         """Answer as a cleanup whose workspace delete has not finished does."""
-        raise cleanup.WorkspaceStillPresent("ws-1")
+        msg = "ws-1"
+        raise cleanup.WorkspaceStillPresentError(msg)
 
     monkeypatch.setattr(dispatch, "route_record", waiting)
     with caplog.at_level(logging.INFO):
@@ -173,7 +178,8 @@ def test_a_failed_stream_record_is_retried_by_its_sequence_number(monkeypatch: p
 
     def broken(*_args: Any, **_kwargs: Any) -> None:
         """Fail the way a throttled table would."""
-        raise RuntimeError("throttled")
+        msg = "throttled"
+        raise RuntimeError(msg)
 
     record = _stream_record({"run_id": "run-1", "status": "errored"}, sequence="4200000000000000000001")
     record["eventID"] = "c81e728d9d4c2f636f067f89cc14862c"

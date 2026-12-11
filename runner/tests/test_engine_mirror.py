@@ -5,7 +5,7 @@ from __future__ import annotations
 import dataclasses
 import platform
 from pathlib import Path
-from typing import TYPE_CHECKING, Callable
+from typing import TYPE_CHECKING
 
 import boto3
 import httpx
@@ -27,6 +27,8 @@ from tests.conftest import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from mypy_boto3_s3.client import S3Client
 else:
     S3Client = object
@@ -37,7 +39,7 @@ URLS = install.release_urls("terraform", VERSION, install.ARCHITECTURES[platform
 
 
 @pytest.fixture
-def s3(aws: None) -> S3Client:
+def s3(aws: None) -> S3Client:  # noqa: ARG001
     """A moto S3 client with the mirror bucket created.
 
     Args:
@@ -46,7 +48,7 @@ def s3(aws: None) -> S3Client:
     Returns:
         The client.
     """
-    client = boto3.client("s3", region_name="us-west-2")
+    client = boto3.client("s3", region_name="us-west-2")  # pyright: ignore[reportUnknownMemberType]
     client.create_bucket(Bucket=BUCKET, CreateBucketConfiguration={"LocationConstraint": "us-west-2"})
     return client
 
@@ -98,7 +100,8 @@ def unreachable(requested: list[str]) -> httpx.Client:
             httpx.ConnectError: Always.
         """
         requested.append(str(request.url))
-        raise httpx.ConnectError("upstream unreachable", request=request)
+        msg = "upstream unreachable"
+        raise httpx.ConnectError(msg, request=request)
 
     return httpx.Client(transport=httpx.MockTransport(handler))
 
@@ -112,7 +115,7 @@ def kept_keys(s3: S3Client) -> set[str]:
     Returns:
         The keys.
     """
-    return {item["Key"] for item in s3.list_objects_v2(Bucket=BUCKET).get("Contents", [])}
+    return {item.get("Key", "") for item in s3.list_objects_v2(Bucket=BUCKET).get("Contents", [])}
 
 
 def archive_key(releases: dict[str, bytes]) -> str:
@@ -227,7 +230,8 @@ def test_kept_checksums_signed_by_another_key_are_discarded(
     assert any("not signed by the pinned release key" in line for line in logged)
 
 
-def test_a_partly_kept_release_is_a_miss(s3: S3Client, tmp_path: Path, release_signer: ReleaseSigner) -> None:
+@pytest.mark.usefixtures("tmp_path")
+def test_a_partly_kept_release_is_a_miss(s3: S3Client, release_signer: ReleaseSigner) -> None:
     """An archive kept without its SUMS file is not restored."""
     releases = engine_release("terraform", VERSION, b"terraform binary", release_signer)
     s3.put_object(Bucket=BUCKET, Key=archive_key(releases), Body=releases[URLS.archive])
@@ -236,13 +240,12 @@ def test_a_partly_kept_release_is_a_miss(s3: S3Client, tmp_path: Path, release_s
     assert mirror.load("terraform", VERSION, URLS) is None
 
 
-def test_an_unreadable_bucket_leaves_the_install_to_upstream(
-    aws: None, tmp_path: Path, release_signer: ReleaseSigner
-) -> None:
+@pytest.mark.usefixtures("aws")
+def test_an_unreadable_bucket_leaves_the_install_to_upstream(tmp_path: Path, release_signer: ReleaseSigner) -> None:
     """A mirror whose bucket refuses every call is skipped and the release still installs."""
     releases = engine_release("terraform", VERSION, b"terraform binary", release_signer)
     logged: list[str] = []
-    mirror = EngineMirror(boto3.client("s3", region_name="us-west-2"), "absent-bucket", logged.append)
+    mirror = EngineMirror(boto3.client("s3", region_name="us-west-2"), "absent-bucket", logged.append)  # pyright: ignore[reportUnknownMemberType]
 
     binary = install.install("terraform", VERSION, tmp_path, serving(releases, []), store=mirror, log=logged.append)
 
@@ -251,7 +254,7 @@ def test_an_unreadable_bucket_leaves_the_install_to_upstream(
     assert f"engine mirror did not keep terraform {VERSION}: NoSuchBucket" in logged
 
 
-def test_a_run_installs_a_kept_pin_with_releases_unreachable(
+def test_a_run_installs_a_kept_pin_with_releases_unreachable(  # noqa: PLR0917, PLR0913
     s3: S3Client,
     run_role_arn: str,
     config_tarball: bytes,
@@ -286,7 +289,8 @@ def test_a_run_installs_a_kept_pin_with_releases_unreachable(
             httpx.ConnectError: For a release host.
         """
         if request.url.host in ("releases.hashicorp.com", "github.com"):
-            raise httpx.ConnectError("upstream unreachable", request=request)
+            msg = "upstream unreachable"
+            raise httpx.ConnectError(msg, request=request)
         return inner.handle_request(request)
 
     env = make_env("plan").model_copy(update={"provider_mirror_bucket": BUCKET})

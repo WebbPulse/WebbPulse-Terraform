@@ -47,24 +47,30 @@ import logging
 import tempfile
 import time
 from collections.abc import Callable, Iterable, Mapping
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Final, Optional
+from typing import TYPE_CHECKING, Any, Final
 
+import boto3
 from boto3.dynamodb.conditions import Attr
+from botocore.exceptions import ClientError
 from webbpulse.dynamodb import ConditionFailed
 from webbpulse.integrations.github import CheckRunOutput, GitHubError, PullRequest
 
-from ....common.composition.settings import Settings, get_settings
-from ....common.db import repositories
-from ....common.github import repack as shared_repack
-from ....common.github.archive import TarballUnavailable, download_tarball
-from ....common.github.repack import ArchiveRejected
-from ....common.github.webhooks import PUSH, WEBHOOK_KIND, parse_message
-from ....common.workspaces import vcs as workspace_vcs
-from .. import reporting
-from ..vcs import INGEST_CONTENT_TYPE, RECORD_TTL, UPLOAD_ID_PREFIX, crockford, ingest_key
+from app.common.composition.settings import Settings, get_settings
+from app.common.db import repositories
+from app.common.github import repack as shared_repack
+from app.common.github.archive import TarballUnavailableError, download_tarball
+from app.common.github.repack import ArchiveRejectedError
+from app.common.github.webhooks import PUSH, WEBHOOK_KIND, parse_message
+from app.common.workspaces import vcs as workspace_vcs
+from app.domains.runs import reporting
+from app.domains.runs.vcs import INGEST_CONTENT_TYPE, RECORD_TTL, UPLOAD_ID_PREFIX, crockford, ingest_key
+
 from . import ingest
+
+if TYPE_CHECKING:
+    from mypy_boto3_s3.client import S3Client
 
 _log = logging.getLogger(__name__)
 
@@ -101,11 +107,11 @@ sleep: Callable[[float], None] = time.sleep
 """How the merge state wait pauses. The seam the tests replace."""
 
 
-class MergeStatePending(Exception):
+class MergeStatePendingError(Exception):
     """GitHub has not computed the pull request's merge commit yet, so the message is retried."""
 
 
-class Unmergeable(Exception):
+class UnmergeableError(Exception):
     """The pull request conflicts with its base, so GitHub has no merge commit to plan."""
 
 
@@ -116,7 +122,7 @@ def upload_id_for(delivery: str) -> str:
 
 def _record(upload_id: str, message: Mapping[str, Any], resolved: Mapping[str, Any]) -> dict[str, Any]:
     """The ingest record one delivery writes, shaped like the workflow's."""
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     received = int(message.get("received_at_ms") or now.timestamp() * 1000)
     item: dict[str, Any] = {
         "upload_id": upload_id,
@@ -132,7 +138,7 @@ def _record(upload_id: str, message: Mapping[str, Any], resolved: Mapping[str, A
         "actor": str(message["actor"]),
         "installation_id": int(message["installation_id"]),
         "size_bytes": 0,
-        "created_at": datetime.fromtimestamp(received / 1000, timezone.utc).isoformat(),
+        "created_at": datetime.fromtimestamp(received / 1000, UTC).isoformat(),
         "created_at_ms": received,
         "expires_at": int((now + RECORD_TTL).timestamp()),
     }
@@ -147,12 +153,12 @@ def _record(upload_id: str, message: Mapping[str, Any], resolved: Mapping[str, A
     return item
 
 
-def _settled_pull(reader: reporting.GitHubReader, message: Mapping[str, Any]) -> Optional[PullRequest]:
+def _settled_pull(reader: reporting.GitHubReader, message: Mapping[str, Any]) -> PullRequest | None:
     """The pull request once its merge state has settled, or `None` when this delivery is moot.
 
     Raises:
-        MergeStatePending: GitHub is still computing the merge commit.
-        Unmergeable: The pull request conflicts with its base.
+        MergeStatePendingError: GitHub is still computing the merge commit.
+        UnmergeableError: The pull request conflicts with its base.
     """
     number = int(message["pr_number"])
     for attempt in range(MERGEABLE_ATTEMPTS):
@@ -162,15 +168,17 @@ def _settled_pull(reader: reporting.GitHubReader, message: Mapping[str, Any]) ->
         if (pull.state or "open") != "open":
             return None
         if pull.mergeable is False:
-            raise Unmergeable(f"pull request {number} cannot merge")
+            msg = f"pull request {number} cannot merge"
+            raise UnmergeableError(msg)
         if pull.mergeable is True and pull.merge_commit_sha:
             return pull
         if attempt + 1 < MERGEABLE_ATTEMPTS:
             sleep(MERGEABLE_WAIT_SECONDS)
-    raise MergeStatePending(f"pull request {number} has no merge commit yet")
+    msg = f"pull request {number} has no merge commit yet"
+    raise MergeStatePendingError(msg)
 
 
-def _pull_paths(reader: reporting.GitHubReader, number: int) -> Optional[list[str]]:
+def _pull_paths(reader: reporting.GitHubReader, number: int) -> list[str] | None:
     """The paths a pull request changes, or `None` for every path once the listing is capped."""
     files = reader.client.list_pull_request_files(
         reader.repository, number, max_pages=reporting.MAX_PAGES, installation_id=reader.installation
@@ -185,12 +193,12 @@ def _pull_paths(reader: reporting.GitHubReader, number: int) -> Optional[list[st
     return sorted(path for path in paths if path)
 
 
-def resolve(reader: reporting.GitHubReader, message: Mapping[str, Any]) -> Optional[dict[str, Any]]:
+def resolve(reader: reporting.GitHubReader, message: Mapping[str, Any]) -> dict[str, Any] | None:
     """The commit to plan, the head it reports on and the changed paths, or `None` to drop the delivery.
 
     Raises:
-        MergeStatePending: GitHub is still computing the pull request's merge commit.
-        Unmergeable: The pull request conflicts with its base.
+        MergeStatePendingError: GitHub is still computing the pull request's merge commit.
+        UnmergeableError: The pull request conflicts with its base.
     """
     if message["event"] == PUSH:
         return {"sha": str(message["sha"]), "head_sha": None, "paths": message.get("paths")}
@@ -204,14 +212,14 @@ def resolve(reader: reporting.GitHubReader, message: Mapping[str, Any]) -> Optio
     }
 
 
-def _runs_on(workspace: Mapping[str, Any], upload: Mapping[str, Any], paths: Optional[list[str]]) -> bool:
+def _runs_on(workspace: Mapping[str, Any], upload: Mapping[str, Any], paths: list[str] | None) -> bool:
     """Whether a bound workspace would run on this upload, by the ingest consumer's own rules."""
-    return ingest._eligible(workspace, upload) and ingest.triggered(  # pyright: ignore[reportPrivateUsage]
+    return ingest._eligible(workspace, upload) and ingest.triggered(  # noqa: SLF001
         workspace, upload, paths
     )
 
 
-def _matched(workspaces: Iterable[Mapping[str, Any]], upload: Mapping[str, Any], paths: Optional[list[str]]) -> bool:
+def _matched(workspaces: Iterable[Mapping[str, Any]], upload: Mapping[str, Any], paths: list[str] | None) -> bool:
     """Whether any bound workspace would run on this upload, by the ingest consumer's own rules."""
     return any(_runs_on(workspace, upload, paths) for workspace in workspaces)
 
@@ -220,7 +228,7 @@ def retire_unplanned(
     reader: reporting.GitHubReader,
     workspaces: Iterable[Mapping[str, Any]],
     upload: Mapping[str, Any],
-    paths: Optional[list[str]],
+    paths: list[str] | None,
 ) -> list[str]:
     """Conclude neutral the check of every bound workspace a pull request's new base no longer plans.
 
@@ -348,7 +356,7 @@ def _tracked(workspaces: Iterable[Mapping[str, Any]], branch: str) -> bool:
     return any(str(workspace.get("tracked_branch") or "") == branch for workspace in workspaces if branch)
 
 
-def repack(source: Path, target: Path, paths: Optional[list[str]]) -> None:
+def repack(source: Path, target: Path, paths: list[str] | None) -> None:
     """Rewrite GitHub's archive into the layout the runner unpacks.
 
     The top level `owner-repo-sha/` directory is stripped so the configuration sits
@@ -357,7 +365,7 @@ def repack(source: Path, target: Path, paths: Optional[list[str]]) -> None:
     count and unpacked size limits are the registry's.
 
     Raises:
-        ArchiveRejected: A path escapes the root or a limit is passed.
+        ArchiveRejectedError: A path escapes the root or a limit is passed.
     """
     listing = ("*\n" if paths is None else "".join(f"{path}\n" for path in paths)).encode()
     shared_repack.repack(
@@ -371,17 +379,13 @@ def repack(source: Path, target: Path, paths: Optional[list[str]]) -> None:
     )
 
 
-def _s3(settings: Settings) -> Any:
+def _s3(settings: Settings) -> S3Client:
     """An S3 client. Imported late so nothing connects at import."""
-    import boto3
-
     return boto3.client("s3", region_name=settings.AWS_REGION_NAME or None, endpoint_url=settings.s3_endpoint_url)
 
 
 def _object_exists(key: str, settings: Settings) -> bool:
     """Whether the ingest object is already in the artifacts bucket."""
-    from botocore.exceptions import ClientError
-
     try:
         _s3(settings).head_object(Bucket=settings.ARTIFACTS_BUCKET, Key=key)
     except ClientError:
@@ -398,9 +402,7 @@ def _put_record(item: Mapping[str, Any], settings: Settings) -> bool:
     return True
 
 
-def _ingest(
-    reader: reporting.GitHubReader, item: dict[str, Any], paths: Optional[list[str]], settings: Settings
-) -> None:
+def _ingest(reader: reporting.GitHubReader, item: dict[str, Any], paths: list[str] | None, settings: Settings) -> None:
     """Fetch, repack and upload the configuration, then write the record the ingest consumer reads.
 
     The record goes in before the object, since the object's arrival is what starts
@@ -435,7 +437,7 @@ def _ingest(
         )
 
 
-def handle_record(record: Mapping[str, Any], *, settings: Settings | None = None) -> Optional[str]:
+def handle_record(record: Mapping[str, Any], *, settings: Settings | None = None) -> str | None:
     """Ingest one queued delivery. Returns the upload id, or `None` when it was dropped.
 
     On the queue's last receive a failure first fails the checks of every workspace
@@ -443,9 +445,9 @@ def handle_record(record: Mapping[str, Any], *, settings: Settings | None = None
     dead letter queue.
 
     Raises:
-        MalformedDelivery: The body is not a usable `github_webhook` message.
-        MergeStatePending: A pull request's merge commit is not ready, so SQS retries.
-        TarballUnavailable: The archive could not be fetched, so SQS retries.
+        MalformedDeliveryError: The body is not a usable `github_webhook` message.
+        MergeStatePendingError: A pull request's merge commit is not ready, so SQS retries.
+        TarballUnavailableError: The archive could not be fetched, so SQS retries.
         GitHubError: GitHub failed a read, so SQS retries.
     """
     resolved_settings = settings or get_settings()
@@ -461,12 +463,12 @@ def handle_record(record: Mapping[str, Any], *, settings: Settings | None = None
         raise
 
 
-def _handle(message: Mapping[str, Any], upload_id: str, resolved_settings: Settings) -> Optional[str]:
+def _handle(message: Mapping[str, Any], upload_id: str, resolved_settings: Settings) -> str | None:  # noqa: PLR0911, C901
     """Ingest one parsed delivery. Returns the upload id, or `None` when it was dropped.
 
     Raises:
-        MergeStatePending: A pull request's merge commit is not ready, so SQS retries.
-        TarballUnavailable: The archive could not be fetched, so SQS retries.
+        MergeStatePendingError: A pull request's merge commit is not ready, so SQS retries.
+        TarballUnavailableError: The archive could not be fetched, so SQS retries.
         GitHubError: GitHub failed a read, so SQS retries.
     """
     extra: dict[str, Any] = {"upload_id": upload_id, "delivery": message["delivery"], "repository": message["repo"]}
@@ -482,7 +484,7 @@ def _handle(message: Mapping[str, Any], upload_id: str, resolved_settings: Setti
             return None
         try:
             resolved = resolve(reader, message)
-        except Unmergeable:
+        except UnmergeableError:
             report_dropped(upload_id, message, UNMERGEABLE_REASON, settings=resolved_settings)
             _log.info("Dropped a pull request that cannot merge.", extra={"event": "runs.webhook.unmergeable", **extra})
             return None
@@ -517,7 +519,7 @@ def _handle(message: Mapping[str, Any], upload_id: str, resolved_settings: Setti
             return upload_id
         try:
             _ingest(reader, item, resolved["paths"], resolved_settings)
-        except ArchiveRejected as error:
+        except ArchiveRejectedError as error:
             report_dropped(upload_id, message, REJECTED_REASON.format(reason=error), settings=resolved_settings)
             _log.warning(
                 "Dropped a delivery whose archive the repack refused.",
@@ -534,12 +536,12 @@ def _handle(message: Mapping[str, Any], upload_id: str, resolved_settings: Setti
 __all__ = [
     "BASE_CHANGED_OUTPUT",
     "KIND",
-    "ArchiveRejected",
-    "MAX_TARBALL_BYTES",
     "MAX_RECEIVES",
-    "MergeStatePending",
-    "TarballUnavailable",
-    "Unmergeable",
+    "MAX_TARBALL_BYTES",
+    "ArchiveRejectedError",
+    "MergeStatePendingError",
+    "TarballUnavailableError",
+    "UnmergeableError",
     "final_receive",
     "handle_record",
     "repack",

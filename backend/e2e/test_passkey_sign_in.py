@@ -14,11 +14,15 @@ Nothing here prints a password, a credential, a challenge or a token.
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+import warnings
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import pytest
+from webbpulse.e2e.ephemeral import create_ephemeral_user, describe_delete_failure
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
 AVAILABILITY_PATH = "/api/auth/passkeys/availability"
 SECURITY_PATH = "/settings/security"
@@ -65,8 +69,6 @@ def passkey_user(
     if e2e_env.read_only or not admin_mint_token:
         pytest.skip("adding a passkey needs a writable environment and an admin token to create a user")
 
-    from webbpulse.e2e.ephemeral import create_ephemeral_user, describe_delete_failure
-
     user = create_ephemeral_user(
         anon,
         run_id=f"{e2e_env.run_id}-passkey-sign-in",
@@ -80,8 +82,6 @@ def passkey_user(
     finally:
         failure = describe_delete_failure(anon, user, admin_token=admin_mint_token)
         if failure:
-            import warnings
-
             warnings.warn(f"the passkey sign-in user was not deleted: {failure}", stacklevel=1)
 
 

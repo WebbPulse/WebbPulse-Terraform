@@ -13,13 +13,14 @@ process by the same claims dependency every other route uses.
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping
-from typing import TYPE_CHECKING, Any
+from collections.abc import Iterable, Mapping
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Path, Request, Response
+from webbpulse.identity.claims import AuthorizerClaims
 from webbpulse.identity.scopes import claims_scopes
 
-from ...common.core.auth import (
+from app.common.core.auth import (
     CONFIGS_READ,
     CONFIGS_WRITE,
     STATE_WRITE,
@@ -30,7 +31,7 @@ from ...common.core.auth import (
     run_api_workspace_binding,
     scopes,
 )
-from ...common.tfe.jsonapi import (
+from app.common.tfe.jsonapi import (
     JsonApiRoute,
     conflict,
     document,
@@ -39,7 +40,7 @@ from ...common.tfe.jsonapi import (
     request_attributes,
     unprocessable,
 )
-from ...common.tfe.resources import (
+from app.common.tfe.resources import (
     API_VERSION,
     configuration_version_resource,
     entitlement_set,
@@ -47,12 +48,13 @@ from ...common.tfe.resources import (
     variable_resource,
     workspace_resource,
 )
-from ...common.workspaces.reads import ConfigVersionNotFound, WorkspaceNotFound
-from ...common.workspaces.reads import get_workspace as read_workspace
+from app.common.workspaces.reads import ConfigVersionNotFoundError, WorkspaceNotFoundError
+from app.common.workspaces.reads import get_workspace as read_workspace
+
 from . import locks
 from .service import (
     CONFIG_VERSION_VCS_WORKSPACE_CODE,
-    ConfigVersionVcsWorkspace,
+    ConfigVersionVcsWorkspaceError,
     create_tfe_config_version,
     find_by_name,
     find_config_version,
@@ -60,9 +62,6 @@ from .service import (
     list_workspaces,
     render_variable,
 )
-
-if TYPE_CHECKING:  # pragma: no cover
-    from webbpulse.identity.claims import AuthorizerClaims
 
 router = APIRouter(
     prefix="/api/v2",
@@ -78,7 +77,7 @@ WorkspaceName = Path(min_length=1, max_length=90)
 ConfigVersionId = Path(min_length=4, max_length=64, pattern=r"^cv-[0-9A-HJKMNP-TV-Z]{26}$")
 
 
-def _render(item: Mapping[str, Any], held: Any) -> dict[str, Any]:
+def _render(item: Mapping[str, Any], held: Iterable[str]) -> dict[str, Any]:
     """One workspace resource, `locked` read from the lockfile the runs share."""
     workspace_id = str(item["workspace_id"])
     return workspace_resource(item, held, locked=locks.is_locked(workspace_id))
@@ -97,7 +96,7 @@ def ping() -> Response:
 @router.get("/organizations/{organization}/entitlement-set")
 def read_entitlements(
     organization: str,
-    _: "AuthorizerClaims" = Depends(scopes(WORKSPACES_READ)),
+    _: Annotated[AuthorizerClaims, Depends(scopes(WORKSPACES_READ))],
 ) -> Response:
     """The organization's entitlements, read by every `cloud {}` configure."""
     require_organization(organization)
@@ -108,8 +107,9 @@ def read_entitlements(
 def read_workspace_by_name(
     organization: str,
     request: Request,
+    *,
     name: str = WorkspaceName,
-    current: "AuthorizerClaims" = Depends(scopes(WORKSPACES_READ)),
+    current: Annotated[AuthorizerClaims, Depends(scopes(WORKSPACES_READ))],
 ) -> Response:
     """One workspace by name, which is how the `cloud {}` block names it.
 
@@ -121,7 +121,8 @@ def read_workspace_by_name(
     if item is not None and bound is not None and str(item.get("workspace_id", "")) != bound:
         item = None
     if item is None:
-        raise not_found("workspace")
+        msg = "workspace"
+        raise not_found(msg)
     return document(_render(item, claims_scopes(current)))
 
 
@@ -129,7 +130,7 @@ def read_workspace_by_name(
 def list_organization_workspaces(
     organization: str,
     request: Request,
-    current: "AuthorizerClaims" = Depends(scopes(WORKSPACES_READ)),
+    current: Annotated[AuthorizerClaims, Depends(scopes(WORKSPACES_READ))],
 ) -> Response:
     """The organization's workspaces, filtered by `search[name]` and paginated.
 
@@ -158,7 +159,7 @@ def list_organization_workspaces(
 async def create_organization_workspace(
     request: Request,
     organization: str,
-    _: "AuthorizerClaims" = Depends(claims),
+    _: Annotated[AuthorizerClaims, Depends(claims)],
 ) -> Response:
     """Refuse to create a workspace from the CLI, naming the workspace and what to do.
 
@@ -172,36 +173,41 @@ async def create_organization_workspace(
     attributes, _relationships = await request_attributes(request)
     name = str(attributes.get("name") or "").strip()
     named = f'Workspace "{name}" does not exist. ' if name else ""
-    raise unprocessable(
+    msg = (
         f"{named}Workspaces are not created from the CLI. "
         "Create it in the WebbPulse Terraform UI, then run terraform init again."
     )
+    raise unprocessable(msg)
 
 
 @router.get("/workspaces/{workspace_id}")
 def read_workspace_by_id(
+    *,
     workspace_id: str = WorkspaceId,
-    current: "AuthorizerClaims" = Depends(scopes(WORKSPACES_READ)),
+    current: Annotated[AuthorizerClaims, Depends(scopes(WORKSPACES_READ))],
 ) -> Response:
     """One workspace by id."""
     try:
         item = read_workspace(workspace_id)
-    except WorkspaceNotFound as error:
-        raise not_found("workspace") from error
+    except WorkspaceNotFoundError as error:
+        msg = "workspace"
+        raise not_found(msg) from error
     return document(_render(item, claims_scopes(current)))
 
 
 @router.get("/workspaces/{workspace_id}/all-vars")
 def list_all_variables(
     request: Request,
+    *,
     workspace_id: str = WorkspaceId,
-    _: "AuthorizerClaims" = Depends(scopes(WORKSPACES_READ, VARIABLES_READ)),
+    _: Annotated[AuthorizerClaims, Depends(scopes(WORKSPACES_READ, VARIABLES_READ))],
 ) -> Response:
     """The workspace's variables, sensitive values null, as local operations read them."""
     try:
         rows = list_variables(workspace_id)
-    except WorkspaceNotFound as error:
-        raise not_found("workspace") from error
+    except WorkspaceNotFoundError as error:
+        msg = "workspace"
+        raise not_found(msg) from error
     rendered: list[dict[str, Any]] = [variable_resource(render_variable(row)) for row in rows]
     page, meta = paginate(rendered, request)
     return document(page, meta=meta)
@@ -210,8 +216,9 @@ def list_all_variables(
 @router.post("/workspaces/{workspace_id}/configuration-versions", status_code=201)
 async def create_configuration_version(
     request: Request,
+    *,
     workspace_id: str = WorkspaceId,
-    _: "AuthorizerClaims" = Depends(scopes(CONFIGS_WRITE)),
+    _: Annotated[AuthorizerClaims, Depends(scopes(CONFIGS_WRITE))],
 ) -> Response:
     """Store a pending config version and answer its `upload-url`, as `terraform plan` asks.
 
@@ -228,23 +235,26 @@ async def create_configuration_version(
             auto_queue_runs=bool(attributes.get("auto-queue-runs", True)),
             provisional=attributes.get("provisional") is True,
         )
-    except WorkspaceNotFound as error:
-        raise not_found("workspace") from error
-    except ConfigVersionVcsWorkspace as error:
+    except WorkspaceNotFoundError as error:
+        msg = "workspace"
+        raise not_found(msg) from error
+    except ConfigVersionVcsWorkspaceError as error:
         raise unprocessable(str(error), error_code=CONFIG_VERSION_VCS_WORKSPACE_CODE) from error
     return document(configuration_version_resource(item, upload_url=upload_url), status_code=201)
 
 
 @router.get("/configuration-versions/{config_version_id}")
 def read_configuration_version(
+    *,
     config_version_id: str = ConfigVersionId,
-    _: "AuthorizerClaims" = Depends(scopes(CONFIGS_READ)),
+    _: Annotated[AuthorizerClaims, Depends(scopes(CONFIGS_READ))],
 ) -> Response:
     """One config version, reconciled against its object, which the upload poll reads."""
     try:
         item = find_config_version(config_version_id)
-    except ConfigVersionNotFound as error:
-        raise not_found("configuration version") from error
+    except ConfigVersionNotFoundError as error:
+        msg = "configuration version"
+        raise not_found(msg) from error
     return document(configuration_version_resource(item))
 
 
@@ -266,15 +276,17 @@ def _workspace_or_404(workspace_id: str) -> dict[str, Any]:
     """The workspace row, or the JSON:API 404."""
     try:
         return read_workspace(workspace_id)
-    except WorkspaceNotFound as error:
-        raise not_found("workspace") from error
+    except WorkspaceNotFoundError as error:
+        msg = "workspace"
+        raise not_found(msg) from error
 
 
 @router.post("/workspaces/{workspace_id}/actions/lock")
 async def lock_workspace(
     request: Request,
+    *,
     workspace_id: str = WorkspaceId,
-    current: "AuthorizerClaims" = Depends(scopes(STATE_WRITE)),
+    current: Annotated[AuthorizerClaims, Depends(scopes(STATE_WRITE))],
 ) -> Response:
     """Lock the workspace for a local state operation, through the runs' own lockfile.
 
@@ -285,37 +297,45 @@ async def lock_workspace(
     reason = await _lock_reason(request)
     try:
         locks.lock(workspace_id, str(current.get("sub") or ""), reason)
-    except locks.LockedByRun as error:
-        raise conflict(f"Unable to lock workspace. The workspace is locked by Run {error}.") from error
-    except locks.WorkspaceLocked as error:
-        raise conflict("Unable to lock workspace. The workspace is already locked.") from error
+    except locks.LockedByRunError as error:
+        msg = f"Unable to lock workspace. The workspace is locked by Run {error}."
+        raise conflict(msg) from error
+    except locks.WorkspaceLockedError as error:
+        msg = "Unable to lock workspace. The workspace is already locked."
+        raise conflict(msg) from error
     return document(workspace_resource(item, claims_scopes(current), locked=True))
 
 
 @router.post("/workspaces/{workspace_id}/actions/unlock")
 def unlock_workspace(
+    *,
     workspace_id: str = WorkspaceId,
-    current: "AuthorizerClaims" = Depends(scopes(STATE_WRITE)),
+    current: Annotated[AuthorizerClaims, Depends(scopes(STATE_WRITE))],
 ) -> Response:
     """Unlock a workspace this caller locked. go-tfe maps the 409's wording to its errors."""
     item = _workspace_or_404(workspace_id)
     try:
         locks.unlock(workspace_id, str(current.get("sub") or ""))
-    except locks.WorkspaceNotLocked as error:
-        raise conflict("Unable to unlock workspace. The workspace is not locked.") from error
-    except locks.LockedByRun as error:
-        raise conflict("Unable to unlock workspace. The workspace is locked by Run.") from error
-    except locks.LockedByOther as error:
-        raise conflict(f"Unable to unlock workspace. The workspace is locked by User {error.holder}.") from error
-    except locks.LockChanged as error:
-        raise conflict("Unable to unlock workspace. The workspace is locked by Run.") from error
+    except locks.WorkspaceNotLockedError as error:
+        msg = "Unable to unlock workspace. The workspace is not locked."
+        raise conflict(msg) from error
+    except locks.LockedByRunError as error:
+        msg = "Unable to unlock workspace. The workspace is locked by Run."
+        raise conflict(msg) from error
+    except locks.LockedByOtherError as error:
+        msg = f"Unable to unlock workspace. The workspace is locked by User {error.holder}."
+        raise conflict(msg) from error
+    except locks.LockChangedError as error:
+        msg = "Unable to unlock workspace. The workspace is locked by Run."
+        raise conflict(msg) from error
     return document(workspace_resource(item, claims_scopes(current), locked=False))
 
 
 @router.post("/workspaces/{workspace_id}/actions/force-unlock")
 def force_unlock_workspace(
+    *,
     workspace_id: str = WorkspaceId,
-    current: "AuthorizerClaims" = Depends(scopes(STATE_WRITE)),
+    current: Annotated[AuthorizerClaims, Depends(scopes(STATE_WRITE))],
 ) -> Response:
     """Remove any lock, a crashed run's included, unless a run is still going.
 
@@ -325,10 +345,13 @@ def force_unlock_workspace(
     item = _workspace_or_404(workspace_id)
     try:
         locks.force_unlock(workspace_id)
-    except locks.WorkspaceNotLocked as error:
-        raise conflict("Unable to force-unlock workspace. The workspace is not locked.") from error
-    except locks.LockedByRun as error:
-        raise conflict(f"Unable to force-unlock workspace. Run {error} is still going.") from error
-    except locks.LockChanged as error:
-        raise conflict("Unable to force-unlock workspace. The lock changed, so it was left in place.") from error
+    except locks.WorkspaceNotLockedError as error:
+        msg = "Unable to force-unlock workspace. The workspace is not locked."
+        raise conflict(msg) from error
+    except locks.LockedByRunError as error:
+        msg = f"Unable to force-unlock workspace. Run {error} is still going."
+        raise conflict(msg) from error
+    except locks.LockChangedError as error:
+        msg = "Unable to force-unlock workspace. The lock changed, so it was left in place."
+        raise conflict(msg) from error
     return document(workspace_resource(item, claims_scopes(current), locked=False))

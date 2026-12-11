@@ -26,13 +26,15 @@ from __future__ import annotations
 
 import json
 import logging
-from typing import Any, Callable, Mapping
+from collections.abc import Callable, Mapping
+from typing import Any
 
 from fastapi import APIRouter
 from webbpulse.events import batch_item_failures, event_records, record_id, register_stream_consumer
 
-from ....common.composition.settings import Settings
-from ....common.workspaces import cleanup
+from app.common.composition.settings import Settings
+from app.common.workspaces import cleanup
+
 from . import (
     aws_connect,
     confirmations,
@@ -53,11 +55,11 @@ Handler = Callable[[Mapping[str, Any], Settings | None], None]
 LOG_EVENT = "runs.events.batch"
 """The structured `event` every batch summary is logged under."""
 
-RETRY_LATER: tuple[type[Exception], ...] = (cleanup.WorkspaceStillPresent,)
+RETRY_LATER: tuple[type[Exception], ...] = (cleanup.WorkspaceStillPresentError,)
 """Exceptions that mean "not yet" rather than a fault: retried, but logged at info."""
 
 
-class UnknownRecordKind(Exception):
+class UnknownRecordKindError(Exception):
     """The record names no consumer on this function."""
 
 
@@ -94,20 +96,21 @@ HANDLERS: dict[str, Handler] = {
     confirmations.CONFIRMATION_KIND: lambda record, settings: confirmations.handle_record(record, settings=settings),
     task_failures.TASK_FAILURE_KIND: lambda record, settings: task_failures.handle_record(record, settings=settings),
     execution_endings.KIND: lambda record, settings: execution_endings.handle_record(record, settings=settings),
-    ingest.INGEST_KIND: lambda record, settings: _ingest(record, settings),
+    ingest.INGEST_KIND: _ingest,
     cleanup.CLEANUP_KIND: lambda record, settings: cleanup.handle_record(record, settings=settings),
-    webhooks.KIND: lambda record, settings: _webhook(record, settings),
+    webhooks.KIND: _webhook,
     notifications.KIND: lambda record, settings: notifications.handle_message(record, settings=settings),
 }
 """Each `kind` this function consumes, against the consumer that owns it."""
 
 
 def route_record(record: Mapping[str, Any], *, settings: Settings | None = None) -> None:
-    """Hand one record to the consumer its `kind` names, a stream record to reports, or a
-    CloudFormation request to the connect consumer.
+    """Hand one record to the consumer its `kind` names.
+
+    A stream record goes to reports, and a CloudFormation request to the connect consumer.
 
     Raises:
-        UnknownRecordKind: The body names no consumer, so the record is retried and
+        UnknownRecordKindError: The body names no consumer, so the record is retried and
             eventually parked rather than acknowledged unhandled.
     """
     if reports.is_stream_record(record):
@@ -121,7 +124,8 @@ def route_record(record: Mapping[str, Any], *, settings: Settings | None = None)
     kind = _kind(record)
     handler = HANDLERS.get(kind)
     if handler is None:
-        raise UnknownRecordKind(f"No consumer handles a {kind or 'kindless'} record.")
+        msg = f"No consumer handles a {kind or 'kindless'} record."
+        raise UnknownRecordKindError(msg)
     handler(record, settings)
 
 
@@ -149,7 +153,7 @@ def consume_batch(event: Mapping[str, Any], *, settings: Settings | None = None)
                 },
             )
             failures.append(record_id(record))
-        except Exception:
+        except Exception:  # noqa: BLE001
             _log.exception(
                 "Handling a record failed; the event source mapping will retry it.",
                 extra={"event": f"{LOG_EVENT}.record_failed", "record_id": record_id(record)},
@@ -191,7 +195,7 @@ __all__ = [
     "LOG_EVENT",
     "RETRY_LATER",
     "Handler",
-    "UnknownRecordKind",
+    "UnknownRecordKindError",
     "build_router",
     "consume_batch",
     "route_record",

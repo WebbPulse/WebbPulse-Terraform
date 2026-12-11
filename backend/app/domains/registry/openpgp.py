@@ -16,11 +16,32 @@ from __future__ import annotations
 import base64
 import hashlib
 from dataclasses import dataclass
-from typing import Final, Iterator
+from typing import TYPE_CHECKING, Final
 
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
+
+TWO_OCTET_LENGTH_START: Final = 192
+"""The first length octet that starts a two octet length (RFC 4880 4.2.2)."""
+
+PARTIAL_LENGTH_START: Final = 224
+"""The first new format length octet that marks a partial body length."""
+
+FIVE_OCTET_LENGTH_MARKER: Final = 255
+"""The length octet that announces a four octet length after it."""
+
+INDETERMINATE_LENGTH_TYPE: Final = 3
+"""The old format length type for a packet of indeterminate length."""
+
+PACKET_VERSION: Final = 4
+"""The only key and signature packet version the verifier reads."""
+
+V4_HEADER_LENGTH: Final = 6
+"""The fixed fields at the start of a version 4 key or signature packet body."""
 
 PUBLIC_KEY_TAG: Final = 6
 PUBLIC_SUBKEY_TAG: Final = 14
@@ -37,7 +58,7 @@ HASHES: Final[dict[int, type[hashes.HashAlgorithm]]] = {
 }
 
 
-class SignatureInvalid(Exception):
+class SignatureInvalidError(Exception):
     """The signature is malformed, made by another key, or does not match the data."""
 
 
@@ -54,14 +75,15 @@ def dearmor(armored: str) -> bytes:
     """The binary packets inside an ASCII armored block.
 
     Raises:
-        SignatureInvalid: The text is not armor.
+        SignatureInvalidError: The text is not armor.
     """
     lines = [line.strip() for line in armored.strip().splitlines()]
     try:
         start = next(index for index, line in enumerate(lines) if line.startswith("-----BEGIN PGP"))
         end = next(index for index, line in enumerate(lines) if line.startswith("-----END PGP"))
     except StopIteration as error:
-        raise SignatureInvalid("the key is not ASCII armored") from error
+        msg = "the key is not ASCII armored"
+        raise SignatureInvalidError(msg) from error
     body = lines[start + 1 : end]
     while body and body[0]:
         body = body[1:]
@@ -69,41 +91,46 @@ def dearmor(armored: str) -> bytes:
     try:
         return base64.b64decode(encoded, validate=True)
     except ValueError as error:
-        raise SignatureInvalid("the armor is not base64") from error
+        msg = "the armor is not base64"
+        raise SignatureInvalidError(msg) from error
 
 
 def _packets(data: bytes) -> Iterator[tuple[int, bytes, bytes]]:
     """Each packet as `(tag, header, body)`.
 
     Raises:
-        SignatureInvalid: A header is malformed or a body is truncated.
+        SignatureInvalidError: A header is malformed or a body is truncated.
     """
     offset = 0
     while offset < len(data):
         first = data[offset]
         if not first & 0x80:
-            raise SignatureInvalid("a packet header is malformed")
+            msg = "a packet header is malformed"
+            raise SignatureInvalidError(msg)
         if first & 0x40:
             tag = first & 0x3F
             octet = data[offset + 1]
-            if octet < 192:
+            if octet < TWO_OCTET_LENGTH_START:
                 length, size = octet, 2
-            elif octet < 224:
-                length, size = ((octet - 192) << 8) + data[offset + 2] + 192, 3
-            elif octet == 255:
+            elif octet < PARTIAL_LENGTH_START:
+                length, size = ((octet - TWO_OCTET_LENGTH_START) << 8) + data[offset + 2] + TWO_OCTET_LENGTH_START, 3
+            elif octet == FIVE_OCTET_LENGTH_MARKER:
                 length, size = int.from_bytes(data[offset + 2 : offset + 6], "big"), 6
             else:
-                raise SignatureInvalid("partial body lengths are not supported")
+                msg = "partial body lengths are not supported"
+                raise SignatureInvalidError(msg)
         else:
             tag = (first >> 2) & 0x0F
             kind = first & 0x03
-            if kind == 3:
-                raise SignatureInvalid("indeterminate packet lengths are not supported")
+            if kind == INDETERMINATE_LENGTH_TYPE:
+                msg = "indeterminate packet lengths are not supported"
+                raise SignatureInvalidError(msg)
             width = 1 << kind
             length, size = int.from_bytes(data[offset + 1 : offset + 1 + width], "big"), 1 + width
         body = data[offset + size : offset + size + length]
         if len(body) != length:
-            raise SignatureInvalid("a packet is truncated")
+            msg = "a packet is truncated"
+            raise SignatureInvalidError(msg)
         yield tag, data[offset : offset + size], body
         offset += size + length
 
@@ -114,13 +141,14 @@ def _mpi(data: bytes, offset: int) -> tuple[int, int]:
     width = (bits + 7) // 8
     value = data[offset + 2 : offset + 2 + width]
     if len(value) != width:
-        raise SignatureInvalid("an integer is truncated")
+        msg = "an integer is truncated"
+        raise SignatureInvalidError(msg)
     return int.from_bytes(value, "big"), offset + 2 + width
 
 
 def _rsa_key(body: bytes) -> RsaKey | None:
     """The key a version 4 public key or subkey packet carries, or `None` when it is not RSA."""
-    if len(body) < 6 or body[0] != 4 or body[5] not in RSA_ALGORITHMS:
+    if len(body) < V4_HEADER_LENGTH or body[0] != PACKET_VERSION or body[5] not in RSA_ALGORITHMS:
         return None
     modulus, offset = _mpi(body, 6)
     exponent, offset = _mpi(body, offset)
@@ -138,7 +166,7 @@ def public_keys(armored: str) -> list[RsaKey]:
     """Every RSA key and subkey in an armored public key block.
 
     Raises:
-        SignatureInvalid: The block holds no RSA key.
+        SignatureInvalidError: The block holds no RSA key.
     """
     keys = [
         key
@@ -148,7 +176,8 @@ def public_keys(armored: str) -> list[RsaKey]:
         if key is not None
     ]
     if not keys:
-        raise SignatureInvalid("the key block holds no RSA key")
+        msg = "the key block holds no RSA key"
+        raise SignatureInvalidError(msg)
     return keys
 
 
@@ -157,14 +186,15 @@ def _subpackets(data: bytes) -> Iterator[tuple[int, bytes]]:
     offset = 0
     while offset < len(data):
         octet = data[offset]
-        if octet < 192:
+        if octet < TWO_OCTET_LENGTH_START:
             length, size = octet, 1
-        elif octet < 255:
-            length, size = ((octet - 192) << 8) + data[offset + 1] + 192, 2
+        elif octet < FIVE_OCTET_LENGTH_MARKER:
+            length, size = ((octet - TWO_OCTET_LENGTH_START) << 8) + data[offset + 1] + TWO_OCTET_LENGTH_START, 2
         else:
             length, size = int.from_bytes(data[offset + 1 : offset + 5], "big"), 5
         if length < 1:
-            raise SignatureInvalid("a subpacket is empty")
+            msg = "a subpacket is empty"
+            raise SignatureInvalidError(msg)
         value = data[offset + size : offset + size + length]
         yield value[0] & 0x7F, value[1:]
         offset += size + length
@@ -185,21 +215,25 @@ def verify_detached(data: bytes, signature: bytes, armored_key: str) -> str:
     """Check a binary detached signature over `data`, returning the signing key id.
 
     Raises:
-        SignatureInvalid: The signature is malformed, names no key in the block, or
+        SignatureInvalidError: The signature is malformed, names no key in the block, or
             does not verify.
     """
     packets = [(tag, body) for tag, _, body in _packets(signature) if tag == SIGNATURE_TAG]
     if len(packets) != 1:
-        raise SignatureInvalid("the signature file holds no single signature")
+        msg = "the signature file holds no single signature"
+        raise SignatureInvalidError(msg)
     body = packets[0][1]
-    if len(body) < 6 or body[0] != 4:
-        raise SignatureInvalid("only version 4 signatures are supported")
+    if len(body) < V4_HEADER_LENGTH or body[0] != PACKET_VERSION:
+        msg = "only version 4 signatures are supported"
+        raise SignatureInvalidError(msg)
     signature_type, algorithm, hash_algorithm = body[1], body[2], body[3]
     if signature_type != BINARY_DOCUMENT or algorithm not in RSA_ALGORITHMS:
-        raise SignatureInvalid("only RSA signatures of a binary document are supported")
+        msg = "only RSA signatures of a binary document are supported"
+        raise SignatureInvalidError(msg)
     hash_type = HASHES.get(hash_algorithm)
     if hash_type is None:
-        raise SignatureInvalid("the signature's hash algorithm is not supported")
+        msg = "the signature's hash algorithm is not supported"
+        raise SignatureInvalidError(msg)
     hashed_length = int.from_bytes(body[4:6], "big")
     hashed_end = 6 + hashed_length
     unhashed_length = int.from_bytes(body[hashed_end : hashed_end + 2], "big")
@@ -209,7 +243,8 @@ def verify_detached(data: bytes, signature: bytes, armored_key: str) -> str:
     issuers = _issuers(hashed, unhashed)
     candidates = [key for key in public_keys(armored_key) if key.key_id in issuers or key.fingerprint in issuers]
     if not candidates:
-        raise SignatureInvalid("the signature was made by a key the registry does not hold")
+        msg = "the signature was made by a key the registry does not hold"
+        raise SignatureInvalidError(msg)
     trailer = body[:hashed_end]
     signed = data + trailer + b"\x04\xff" + len(trailer).to_bytes(4, "big")
     for key in candidates:
@@ -219,7 +254,8 @@ def verify_detached(data: bytes, signature: bytes, armored_key: str) -> str:
         except (InvalidSignature, OverflowError):
             continue
         return key.key_id
-    raise SignatureInvalid("the signature does not match the data")
+    msg = "the signature does not match the data"
+    raise SignatureInvalidError(msg)
 
 
-__all__ = ["RsaKey", "SignatureInvalid", "dearmor", "public_keys", "verify_detached"]
+__all__ = ["RsaKey", "SignatureInvalidError", "dearmor", "public_keys", "verify_detached"]

@@ -9,12 +9,15 @@ version `failed`, since retrying cannot change the bytes of a tagged commit.
 
 from __future__ import annotations
 
-from pathlib import Path
+from typing import TYPE_CHECKING
 
-from ...common.github import repack as shared
-from ...common.github.repack import EXCLUDED_PARTS, MAX_MEMBERS, MAX_UNPACKED_BYTES
+from app.common.github import repack as shared
+from app.common.github.repack import EXCLUDED_PARTS, MAX_MEMBERS, MAX_UNPACKED_BYTES
 
-InvalidModuleArchive = shared.ArchiveRejected
+if TYPE_CHECKING:
+    from pathlib import Path
+
+InvalidModuleArchive = shared.ArchiveRejectedError
 """The archive is not a module the registry will serve."""
 
 
@@ -25,7 +28,8 @@ def repack(source: Path, target: Path) -> None:
         InvalidModuleArchive: The first check that failed.
     """
     if shared.repack(source, target) == 0:
-        raise InvalidModuleArchive("the repository root holds no .tf file")
+        msg = "the repository root holds no .tf file"
+        raise InvalidModuleArchive(msg)
 
 
 __all__ = ["EXCLUDED_PARTS", "MAX_MEMBERS", "MAX_UNPACKED_BYTES", "InvalidModuleArchive", "repack"]

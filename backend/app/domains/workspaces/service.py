@@ -11,43 +11,43 @@ query is what makes the ordinary case a clean 409.
 from __future__ import annotations
 
 import logging
-from typing import Any, Callable, Final, Literal
+from typing import TYPE_CHECKING, Any, Final, Literal
 
+import boto3
 from boto3.dynamodb.conditions import Attr, Key
+from botocore.config import Config
 from webbpulse.dynamodb import ConditionFailed, new_ulid, now_iso
+from webbpulse.storage import presigned_put
 
-from ...common.composition.settings import Settings, get_settings
-from ...common.core import variable_cipher
-from ...common.core.auth import (
+from app.common.composition.settings import Settings, get_settings
+from app.common.core import variable_cipher
+from app.common.core.auth import (
     RUN_API_TOKEN_SCOPES_ATTRIBUTE,
     RUN_API_TOKEN_SCOPES_VERSION,
     RUN_API_TOKEN_SCOPES_VERSION_ATTRIBUTE,
 )
-from ...common.db import repositories
-from ...common.db.tables import (
-    CONFIG_VERSIONS_BY_WORKSPACE_INDEX,
-    WORKSPACES_BY_NAME_INDEX,
-)
-from ...common.notifications import store as notification_store
-from ...common.runs.workspace_runs import (
-    RunStillActive,
+from app.common.db import repositories
+from app.common.db.tables import CONFIG_VERSIONS_BY_WORKSPACE_INDEX, WORKSPACES_BY_NAME_INDEX
+from app.common.notifications import store as notification_store
+from app.common.runs.workspace_runs import (
+    RunStillActiveError,
     delete_workspace_runs,
     latest_run_summary,
     latest_runs,
     require_no_active_run,
     workspace_run_ids,
 )
-from ...common.workspaces import aws_connect, cleanup, hcl, reads
-from ...common.workspaces import readme as config_readme
-from ...common.workspaces import vcs as workspace_vcs
-from ...common.workspaces.projects import DEFAULT_PROJECT_ID, project_of
-from ...common.workspaces.reads import (
+from app.common.workspaces import aws_connect, cleanup, hcl, reads
+from app.common.workspaces import readme as config_readme
+from app.common.workspaces import vcs as workspace_vcs
+from app.common.workspaces.projects import DEFAULT_PROJECT_ID, project_of
+from app.common.workspaces.reads import (
     CONFIG_VERSION_ID_PREFIX,
     WORKSPACE_ID_PREFIX,
-    ConfigVersionNotFound,
-    RunRoleMissing,
-    VariableNotFound,
-    WorkspaceNotFound,
+    ConfigVersionNotFoundError,
+    RunRoleMissingError,
+    VariableNotFoundError,
+    WorkspaceNotFoundError,
     config_key,
     config_object_exists,
     get_variable,
@@ -55,29 +55,33 @@ from ...common.workspaces.reads import (
     list_variables,
     resolved_variables,
 )
+
 from . import projects as project_store
 from . import state_versions, vcs_connect
 from .schemas.workspace import CLEARABLE_WORKSPACE_FIELDS
-from .vcs_connect import RepositoryNotInstalled
+from .vcs_connect import RepositoryNotInstalledError
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 _log = logging.getLogger(__name__)
 
 __all__ = [
     "CONFIG_VERSION_ID_PREFIX",
-    "WORKSPACE_ID_PREFIX",
     "CONFIG_VERSION_VCS_WORKSPACE_CODE",
-    "ConfigVersionNotFound",
-    "ConfigVersionVcsWorkspace",
-    "HclNotAllowed",
-    "ProjectNotFound",
-    "RemoteStateConsumerNotFound",
-    "RepositoryNotInstalled",
-    "RunRoleMissing",
-    "RunStillActive",
-    "VariableNotFound",
-    "WorkspaceNameTaken",
-    "WorkspaceManagesResources",
-    "WorkspaceNotFound",
+    "WORKSPACE_ID_PREFIX",
+    "ConfigVersionNotFoundError",
+    "ConfigVersionVcsWorkspaceError",
+    "HclNotAllowedError",
+    "ProjectNotFoundError",
+    "RemoteStateConsumerNotFoundError",
+    "RepositoryNotInstalledError",
+    "RunRoleMissingError",
+    "RunStillActiveError",
+    "VariableNotFoundError",
+    "WorkspaceManagesResourcesError",
+    "WorkspaceNameTakenError",
+    "WorkspaceNotFoundError",
     "config_key",
     "config_object_exists",
     "get_variable",
@@ -115,11 +119,11 @@ IAM_ROLE_NAME_MAX_LENGTH: Final = 64
 """The IAM ceiling on a role name. The derived name has to fit inside it."""
 
 
-class WorkspaceNameTaken(Exception):
+class WorkspaceNameTakenError(Exception):
     """Another workspace already holds this name."""
 
 
-class RemoteStateConsumerNotFound(Exception):
+class RemoteStateConsumerNotFoundError(Exception):
     """A remote state sharing edit named a workspace that does not exist."""
 
 
@@ -127,7 +131,7 @@ CONFIG_VERSION_VCS_WORKSPACE_CODE: Final = "CONFIG_VERSION_VCS_WORKSPACE"
 """The `error_code` of an applyable upload refused on a workspace bound to a repository."""
 
 
-class ConfigVersionVcsWorkspace(Exception):
+class ConfigVersionVcsWorkspaceError(Exception):
     """An upload that could be applied was asked of a workspace bound to a repository.
 
     Such a workspace applies only what its tracked branch holds, which ingest uploads
@@ -142,17 +146,18 @@ def _refuse_vcs_upload(workspace: dict[str, Any]) -> None:
         workspace: The stored workspace row.
 
     Raises:
-        ConfigVersionVcsWorkspace: The workspace has a `vcs_repo`.
+        ConfigVersionVcsWorkspaceError: The workspace has a `vcs_repo`.
     """
     repo = workspace.get("vcs_repo")
     if repo:
-        raise ConfigVersionVcsWorkspace(
+        msg = (
             f"This workspace applies what {repo}'s tracked branch holds, so it takes no uploaded "
             "configuration it could apply. Push to the branch, or upload a speculative configuration to plan."
         )
+        raise ConfigVersionVcsWorkspaceError(msg)
 
 
-ProjectNotFound = project_store.ProjectNotFound
+ProjectNotFoundError = project_store.ProjectNotFoundError
 """A create or move named a project that does not exist."""
 
 WorkspaceSort = Literal["name", "-name", "-latest_run", "-updated_at", "-created_at", "status"]
@@ -176,7 +181,7 @@ _SETTLED_RANK: Final = 3
 _NEVER_RAN_RANK: Final = 4
 
 
-class HclNotAllowed(Exception):
+class HclNotAllowedError(Exception):
     """An `env` variable was marked HCL, which has no meaning.
 
     A process environment variable is a string to the process, so there is nothing
@@ -250,14 +255,14 @@ def create_workspace(payload: dict[str, Any], *, settings: Settings | None = Non
     """Store a new workspace, refusing a name another workspace holds.
 
     A `vcs_repo` is resolved through the GitHub App before anything is written, so a
-    repository the App cannot see is refused with `RepositoryNotInstalled`, and a
-    `project_id` that names no project with `ProjectNotFound`.
+    repository the App cannot see is refused with `RepositoryNotInstalledError`, and a
+    `project_id` that names no project with `ProjectNotFoundError`.
     """
     resolved = settings or get_settings()
     repository = repositories.workspaces(resolved)
     name = str(payload["name"])
     if find_by_name(name, settings=resolved) is not None:
-        raise WorkspaceNameTaken(name)
+        raise WorkspaceNameTakenError(name)
     project_id = str(payload.get("project_id") or DEFAULT_PROJECT_ID)
     project_store.require_project(project_id, settings=resolved)
 
@@ -293,7 +298,7 @@ def create_workspace(payload: dict[str, Any], *, settings: Settings | None = Non
     try:
         repository.put(item, condition=Attr("workspace_id").not_exists())
     except ConditionFailed as error:
-        raise WorkspaceNameTaken(name) from error
+        raise WorkspaceNameTakenError(name) from error
     return item
 
 
@@ -400,13 +405,13 @@ def _stage_run_role(changes: dict[str, Any], existing: dict[str, Any]) -> dict[s
     return {**changes, "run_role_arn": pending, "pending_run_role_arn": None}
 
 
-def update_workspace(
+def update_workspace(  # noqa: PLR0915, PLR0912, C901
     workspace_id: str,
     changes: dict[str, Any],
     *,
     settings: Settings | None = None,
 ) -> dict[str, Any]:
-    """Apply a partial edit to one workspace, or `WorkspaceNotFound`.
+    """Apply a partial edit to one workspace, or `WorkspaceNotFoundError`.
 
     `changes` is JSON Merge Patch: a key the request body did not carry is absent
     from the mapping and is left untouched, and a key carrying an explicit null
@@ -526,9 +531,9 @@ def update_workspace(
             return_values="ALL_NEW",
         )
     except ConditionFailed as error:
-        raise WorkspaceNotFound(workspace_id) from error
+        raise WorkspaceNotFoundError(workspace_id) from error
     if updated is None:
-        raise WorkspaceNotFound(workspace_id)
+        raise WorkspaceNotFoundError(workspace_id)
     return updated
 
 
@@ -537,7 +542,7 @@ def _resolve_project_move(changes: dict[str, Any], *, settings: Settings) -> dic
 
     The default project is the absence of `project_id`, so moving into it removes the
     attribute rather than storing its id. A project that does not exist raises
-    `ProjectNotFound` before anything is written.
+    `ProjectNotFoundError` before anything is written.
     """
     target = changes["project_id"]
     if target is None or target == DEFAULT_PROJECT_ID:
@@ -552,17 +557,17 @@ def _resolve_remote_state_consumers(
     """The edit with this workspace dropped from its consumers and every other one checked.
 
     An emptied list becomes a clear. A consumer that does not exist raises
-    `RemoteStateConsumerNotFound` before anything is written.
+    `RemoteStateConsumerNotFoundError` before anything is written.
     """
     consumers = [str(item) for item in changes[REMOTE_STATE_CONSUMERS_FIELD] if item != workspace_id]
     repository = repositories.workspaces(settings)
     missing = [item for item in consumers if repository.get({"workspace_id": item}) is None]
     if missing:
-        raise RemoteStateConsumerNotFound(", ".join(missing))
+        raise RemoteStateConsumerNotFoundError(", ".join(missing))
     return {**changes, REMOTE_STATE_CONSUMERS_FIELD: consumers or None}
 
 
-def _repository_changed(requested: Any, existing: dict[str, Any]) -> bool:
+def _repository_changed(requested: object, existing: dict[str, Any]) -> bool:
     """Whether a requested `vcs_repo` has to be written.
 
     The same repository in any case is left alone once its id is recorded, so a
@@ -576,16 +581,16 @@ def _repository_changed(requested: Any, existing: dict[str, Any]) -> bool:
     return not (same and existing.get("vcs_repository_id") is not None)
 
 
-class WorkspaceManagesResources(Exception):
+class WorkspaceManagesResourcesError(Exception):
     """The workspace's current state still tracks resources, so a safe delete refuses."""
 
 
 def delete_workspace(workspace_id: str, *, force: bool = False, settings: Settings | None = None) -> None:
     """Delete one workspace with everything it owns.
 
-    Every check runs before anything is removed: `WorkspaceNotFound`, then
-    `RunStillActive` for a run that has not finished, then, unless `force`,
-    `WorkspaceManagesResources` when the current state tracks an instance.
+    Every check runs before anything is removed: `WorkspaceNotFoundError`, then
+    `RunStillActiveError` for a run that has not finished, then, unless `force`,
+    `WorkspaceManagesResourcesError` when the current state tracks an instance.
 
     The object purge (run artifacts, config tarballs, and every state version, delete
     marker and lock under the workspace's state prefix) is queued first, while the run
@@ -598,7 +603,7 @@ def delete_workspace(workspace_id: str, *, force: bool = False, settings: Settin
     get_workspace(workspace_id, settings=resolved)
     require_no_active_run(workspace_id, settings=resolved)
     if not force and state_versions.current_state_manages_resources(workspace_id, settings=resolved):
-        raise WorkspaceManagesResources(workspace_id)
+        raise WorkspaceManagesResourcesError(workspace_id)
     run_ids = workspace_run_ids(workspace_id, settings=resolved)
     queued = cleanup.enqueue(workspace_id, run_ids, settings=resolved)
     delete_workspace_runs(workspace_id, settings=resolved)
@@ -643,9 +648,9 @@ def put_variable(
     a sensitive value back.
 
     Raises:
-        WorkspaceNotFound: No such workspace.
-        HclNotAllowed: An `env` variable was marked HCL.
-        hcl.InvalidHcl: The expression cannot parse.
+        WorkspaceNotFoundError: No such workspace.
+        HclNotAllowedError: An `env` variable was marked HCL.
+        hcl.InvalidHclError: The expression cannot parse.
     """
     resolved = settings or get_settings()
     get_workspace(workspace_id, settings=resolved)
@@ -656,7 +661,7 @@ def put_variable(
     is_hcl = bool(payload.get("hcl", False))
     value = str(payload["value"])
     if is_hcl and category != "terraform":
-        raise HclNotAllowed(key)
+        raise HclNotAllowedError(key)
     if is_hcl:
         hcl.validate_name(key)
         hcl.validate(value)
@@ -683,7 +688,7 @@ def put_variable(
 
 
 def delete_variable(workspace_id: str, key: str, *, settings: Settings | None = None) -> None:
-    """Delete one variable, or `VariableNotFound`."""
+    """Delete one variable, or `VariableNotFoundError`."""
     resolved = settings or get_settings()
     get_variable(workspace_id, key, settings=resolved)
     repositories.variables(resolved).delete({"workspace_id": workspace_id, "key": key})
@@ -727,12 +732,10 @@ def create_config_version(
     `reconcile_config_version`.
 
     Raises:
-        WorkspaceNotFound: No such workspace.
-        ConfigVersionVcsWorkspace: The workspace is bound to a repository, and a v1
+        WorkspaceNotFoundError: No such workspace.
+        ConfigVersionVcsWorkspaceError: The workspace is bound to a repository, and a v1
             upload is never speculative.
     """
-    from webbpulse.storage import presigned_put
-
     resolved = settings or get_settings()
     _refuse_vcs_upload(get_workspace(workspace_id, settings=resolved))
 
@@ -777,8 +780,8 @@ def create_tfe_config_version(
     `provisional`, which `terraform plan -out` sends, is kept so it reads back as sent.
 
     Raises:
-        WorkspaceNotFound: No such workspace.
-        ConfigVersionVcsWorkspace: A non-speculative upload to a workspace bound to a
+        WorkspaceNotFoundError: No such workspace.
+        ConfigVersionVcsWorkspaceError: A non-speculative upload to a workspace bound to a
             repository.
     """
     resolved = settings or get_settings()
@@ -803,9 +806,6 @@ def create_tfe_config_version(
     if provisional:
         item["provisional"] = True
     repositories.config_versions(resolved).put(item)
-
-    import boto3
-    from botocore.config import Config
 
     client = boto3.client(
         "s3",
@@ -839,7 +839,7 @@ def _rejected_writer(settings: Settings) -> Callable[[str, str], None]:
 
 
 def find_config_version(config_version_id: str, *, settings: Settings | None = None) -> dict[str, Any]:
-    """One config version by id alone, reconciled and persisted, or `ConfigVersionNotFound`."""
+    """One config version by id alone, reconciled and persisted, or `ConfigVersionNotFoundError`."""
     resolved = settings or get_settings()
     return reads.find_config_version(
         config_version_id,
@@ -895,7 +895,7 @@ def get_config_version(
     persist: bool = True,
     settings: Settings | None = None,
 ) -> dict[str, Any]:
-    """One config version, or `ConfigVersionNotFound`.
+    """One config version, or `ConfigVersionNotFoundError`.
 
     A row belonging to another workspace reads as absent rather than as a 403, so
     nothing here confirms that an id a caller guessed exists elsewhere.

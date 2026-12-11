@@ -9,7 +9,9 @@ import fnmatch
 import json
 from typing import Any
 
+import boto3
 import pytest
+from botocore.exceptions import ClientError
 from fastapi.testclient import TestClient
 
 from app.common.composition import settings as settings_module
@@ -17,10 +19,10 @@ from app.common.core.auth import RUNNER_SCOPE
 from app.common.db import repositories
 from app.domains.runs import phase_tasks, run_options, vending
 from app.domains.runs import service as runs_service
-from tests.conftest import STATE_KMS_KEY_ARN, mint_key, runner_token
+from tests.conftest import ARTIFACTS_BUCKET, REGION, STATE_KMS_KEY_ARN, mint_key, runner_token
 
 BASE = "/api/v1/runs"
-TASK_TOKEN = "phase-task-token"
+TASK_TOKEN = "phase-task-token"  # noqa: S105
 
 
 class RecordingStepFunctions:
@@ -42,7 +44,6 @@ class RecordingStepFunctions:
 
     def send_task_heartbeat(self, **kwargs: Any) -> None:
         """Record a heartbeat, or refuse it with the configured error code."""
-        from botocore.exceptions import ClientError
 
         if self.heartbeat_error:
             raise ClientError({"Error": {"Code": self.heartbeat_error, "Message": "no"}}, "SendTaskHeartbeat")
@@ -53,8 +54,8 @@ class RecordingStepFunctions:
 def stepfunctions(monkeypatch):
     """The phase's task token resolves to a fixed one and its outcome is recorded."""
     recorder = RecordingStepFunctions()
-    monkeypatch.setattr(phase_tasks, "phase_token", lambda run, phase, *, settings: TASK_TOKEN)
-    monkeypatch.setattr(phase_tasks, "_stepfunctions", lambda settings: recorder)
+    monkeypatch.setattr(phase_tasks, "phase_token", lambda *_args, **_kwargs: TASK_TOKEN)
+    monkeypatch.setattr(phase_tasks, "_stepfunctions", lambda *_args, **_kwargs: recorder)
     return recorder
 
 
@@ -67,7 +68,6 @@ class RecordingSTS:
 
     def assume_role(self, **kwargs: Any) -> dict[str, Any]:
         """Record the request and hand back keys named after the role."""
-        from botocore.exceptions import ClientError
 
         self.requests.append(kwargs)
         if self.refuse and kwargs["RoleArn"] == self.refuse:
@@ -87,7 +87,7 @@ class RecordingSTS:
 def sts_requests(monkeypatch):
     """The AssumeRole requests the bundle route makes, answered without AWS."""
     requests: list[dict[str, Any]] = []
-    monkeypatch.setattr(vending, "_sts", lambda settings, credentials=None: RecordingSTS(requests))
+    monkeypatch.setattr(vending, "_sts", lambda *_args, **_kwargs: RecordingSTS(requests))
     return requests
 
 
@@ -106,9 +106,8 @@ def test_a_human_scope_cannot_open_the_bundle(auth_client, created_run):
     assert response.status_code == 401
 
 
-def test_another_runs_token_cannot_open_this_bundle(
-    app, auth_client, workspace, uploaded_config_version, state_machine, created_run
-):
+@pytest.mark.usefixtures("state_machine")
+def test_another_runs_token_cannot_open_this_bundle(app, auth_client, workspace, uploaded_config_version, created_run):
     """A run token is bound to its own run and no other.
 
     Without the binding check any runner token would be a master key to every
@@ -162,9 +161,8 @@ def test_the_bundle_says_whether_the_plan_destroys(runner_client, created_run):
     assert body["is_destroy"] is False
 
 
-def test_a_destroy_runs_bundle_asks_for_a_destroy_plan(
-    app, auth_client, workspace, uploaded_config_version, state_machine
-):
+@pytest.mark.usefixtures("state_machine")
+def test_a_destroy_runs_bundle_asks_for_a_destroy_plan(app, auth_client, workspace, uploaded_config_version):
     """The runner learns to plan `-destroy` from the bundle alone."""
     created = auth_client.post(
         BASE,
@@ -180,7 +178,8 @@ def test_a_destroy_runs_bundle_asks_for_a_destroy_plan(
     assert body["phase"] == "plan"
 
 
-def test_a_runs_options_reach_its_bundle(app, workspace, uploaded_config_version, state_machine):
+@pytest.mark.usefixtures("state_machine")
+def test_a_runs_options_reach_its_bundle(app, workspace, uploaded_config_version):
     """Targets, replacements, refresh flags and run variables travel from the create to the runner."""
     created = runs_service.create_run(
         {
@@ -215,6 +214,7 @@ def test_an_ordinary_bundle_carries_default_run_options(runner_client, created_r
     assert body["run_variables"] == {}
 
 
+@pytest.mark.usefixtures("state_machine")
 @pytest.mark.parametrize(
     "options",
     [
@@ -226,9 +226,9 @@ def test_an_ordinary_bundle_carries_default_run_options(runner_client, created_r
         {"run_variables": {"size": "1)\nother = (2"}},
     ],
 )
-def test_malformed_run_options_are_refused(workspace, uploaded_config_version, state_machine, options):
+def test_malformed_run_options_are_refused(workspace, uploaded_config_version, options):
     """An option that is not one clean flag value never reaches a row."""
-    with pytest.raises(run_options.InvalidRunOptions):
+    with pytest.raises(run_options.InvalidRunOptionsError):
         runs_service.create_run(
             {
                 "workspace_id": workspace["workspace_id"],
@@ -262,7 +262,7 @@ def test_the_bundle_refuses_to_serve_an_empty_kms_key(created_run, settings, mon
     would otherwise only surface as a failed init inside every run.
     """
     monkeypatch.setattr(settings, "STATE_KMS_KEY_ARN", "")
-    with pytest.raises(runs_service.StateKmsKeyMissing):
+    with pytest.raises(runs_service.StateKmsKeyMissingError):
         runs_service.run_bundle(created_run["run_id"], settings=settings)
 
 
@@ -282,7 +282,7 @@ def test_the_bundle_carries_decrypted_variables(auth_client, runner_client, crea
         json={"value": "us-west-2", "category": "terraform", "sensitive": False},
     )
     body = runner_client.get(f"{BASE}/{created_run['run_id']}/bundle").json()
-    assert body["environment_variables"]["secret_token"] == "super-secret"
+    assert body["environment_variables"]["secret_token"] == "super-secret"  # noqa: S105
     assert body["terraform_variables"]["region"] == "us-west-2"
 
 
@@ -366,9 +366,6 @@ def test_the_bundle_carries_only_the_read_direction(runner_client, created_run):
 def test_an_apply_bundle_carries_the_planned_working_directory(auth_client, runner_client, awaiting_confirmation):
     """The apply restores the working directory its plan archived, and a plan never
     reads one, so only an applying run whose plan left the archive is given its URL."""
-    import boto3
-
-    from tests.conftest import ARTIFACTS_BUCKET, REGION
 
     run_id = awaiting_confirmation["run_id"]
     auth_client.post(f"{BASE}/{run_id}/confirm")
@@ -384,9 +381,6 @@ def test_an_apply_bundle_carries_the_planned_working_directory(auth_client, runn
 
 def test_a_plan_bundle_never_carries_a_working_directory(runner_client, created_run):
     """A plan builds its working directory, even when an earlier archive is in the bucket."""
-    import boto3
-
-    from tests.conftest import ARTIFACTS_BUCKET, REGION
 
     run_id = created_run["run_id"]
     boto3.client("s3", region_name=REGION).put_object(
@@ -637,7 +631,7 @@ def test_a_run_role_that_refuses_the_vending_role_is_409(runner_client, created_
     """The refusal is the run role check's failure, which the runner reports as `AssumeRoleFailed`."""
     requests: list[dict[str, Any]] = []
     refusing = RecordingSTS(requests, refuse=workspace["run_role_arn"])
-    monkeypatch.setattr(vending, "_sts", lambda settings, credentials=None: refusing)
+    monkeypatch.setattr(vending, "_sts", lambda *_args, **_kwargs: refusing)
     response = runner_client.get(f"{BASE}/{created_run['run_id']}/bundle")
     assert response.status_code == 409
     assert response.json()["error_code"] == "RUN_ROLE_ASSUME_FAILED"
@@ -667,7 +661,6 @@ class TagRefusingSTS(RecordingSTS):
 
     def assume_role(self, **kwargs: Any) -> dict[str, Any]:
         """Refuse a tagged request for the role, answer everything else."""
-        from botocore.exceptions import ClientError
 
         if kwargs["RoleArn"] == self.refuses_tags and "Tags" in kwargs:
             self.requests.append(kwargs)
@@ -681,7 +674,7 @@ def test_a_trust_without_tag_session_is_refused_without_an_untagged_retry(
     """A role whose trust refuses session tags fails the run role check rather than taking an untagged session."""
     requests: list[dict[str, Any]] = []
     refusing = TagRefusingSTS(requests, refuses_tags=workspace["run_role_arn"])
-    monkeypatch.setattr(vending, "_sts", lambda settings, credentials=None: refusing)
+    monkeypatch.setattr(vending, "_sts", lambda *_args, **_kwargs: refusing)
     response = runner_client.get(f"{BASE}/{created_run['run_id']}/bundle")
     assert response.status_code == 409
     assert response.json()["error_code"] == "RUN_ROLE_ASSUME_FAILED"
@@ -693,7 +686,7 @@ def test_a_trust_without_tag_session_is_refused_without_an_untagged_retry(
 def test_vending_without_a_vending_role_raises(created_run, settings, monkeypatch):
     """The service refuses outright, so no code path falls back to the runner's own role."""
     monkeypatch.setattr(settings, "RUN_CREDENTIALS_ROLE_ARN", "")
-    with pytest.raises(vending.VendingUnavailable):
+    with pytest.raises(vending.VendingUnavailableError):
         runs_service.run_bundle(created_run["run_id"], settings=settings)
 
 
@@ -744,7 +737,8 @@ def test_the_runner_reports_a_plan_result(runner_client, created_run, stepfuncti
     assert json.loads(success["output"]) == {"exit_code": 0, "changes": {"add": 1, "change": 0, "destroy": 0}}
 
 
-def test_the_runner_reports_the_payload_it_actually_sends(runner_client, created_run, stepfunctions):
+@pytest.mark.usefixtures("stepfunctions")
+def test_the_runner_reports_the_payload_it_actually_sends(runner_client, created_run):
     """The runner's literal payload is accepted, null error and extra fields and all.
 
     The runner posts its own `PhaseResult`, which carries `run_id` and
@@ -768,7 +762,8 @@ def test_the_runner_reports_the_payload_it_actually_sends(runner_client, created
     assert runs_service.get_run(created_run["run_id"]).get("error", "") == ""
 
 
-def test_a_null_error_does_not_become_the_string_none(runner_client, created_run, stepfunctions):
+@pytest.mark.usefixtures("stepfunctions")
+def test_a_null_error_does_not_become_the_string_none(runner_client, created_run):
     """A failed phase reporting a null error errors on the exit code, not on "None"."""
     response = runner_client.post(
         f"{BASE}/{created_run['run_id']}/phase-result",
@@ -840,7 +835,8 @@ def test_an_explained_cause_replaces_the_bare_error_the_state_machine_wrote(crea
     assert runs_service.get_run(run_id)["error"] == "The run failed with ConfigUnpackFailed: too big"
 
 
-def test_other_named_failures_leave_the_run_error_to_the_state_machine(runner_client, created_run, stepfunctions):
+@pytest.mark.usefixtures("stepfunctions")
+def test_other_named_failures_leave_the_run_error_to_the_state_machine(runner_client, created_run):
     """A name outside the explained set records nothing on the run."""
     response = runner_client.post(
         f"{BASE}/{created_run['run_id']}/phase-result",
@@ -863,8 +859,9 @@ def test_an_error_name_is_a_bare_identifier(runner_client, created_run, stepfunc
 def test_a_phase_result_whose_task_cannot_be_resolved_is_409(runner_client, created_run, monkeypatch):
     """With no live runner task behind the token, nothing is recorded and nothing is sent."""
 
-    def unresolved(run, phase, *, settings):
-        raise phase_tasks.PhaseTaskUnresolved("no runner task")
+    def unresolved(*_args, **_kwargs):
+        msg = "no runner task"
+        raise phase_tasks.PhaseTaskUnresolvedError(msg)
 
     monkeypatch.setattr(phase_tasks, "phase_token", unresolved)
     response = runner_client.post(
@@ -876,7 +873,8 @@ def test_a_phase_result_whose_task_cannot_be_resolved_is_409(runner_client, crea
     assert runs_service.get_run(created_run["run_id"])["status"] == "planning"
 
 
-def test_a_phase_result_for_the_wrong_phase_is_409(runner_client, created_run, stepfunctions):
+@pytest.mark.usefixtures("stepfunctions")
+def test_a_phase_result_for_the_wrong_phase_is_409(runner_client, created_run):
     """An apply result on a planning run is refused at the route."""
     response = runner_client.post(
         f"{BASE}/{created_run['run_id']}/phase-result",
@@ -959,8 +957,9 @@ def test_a_heartbeat_on_an_ended_task_is_409(runner_client, created_run, stepfun
 def test_a_heartbeat_whose_task_cannot_be_resolved_is_409(runner_client, created_run, monkeypatch):
     """With no live runner task behind the token there is nothing to keep alive."""
 
-    def unresolved(run, phase, *, settings):
-        raise phase_tasks.PhaseTaskUnresolved("no runner task")
+    def unresolved(*_args, **_kwargs):
+        msg = "no runner task"
+        raise phase_tasks.PhaseTaskUnresolvedError(msg)
 
     monkeypatch.setattr(phase_tasks, "phase_token", unresolved)
     response = runner_client.post(f"{BASE}/{created_run['run_id']}/heartbeat", json={"phase": "plan"})
@@ -988,7 +987,8 @@ def test_a_heartbeat_takes_only_a_phase(runner_client, created_run, stepfunction
     assert stepfunctions.heartbeats == []
 
 
-def test_a_credential_refresh_needs_the_run_token(client, auth_client, created_run, stepfunctions, sts_requests):
+@pytest.mark.usefixtures("stepfunctions")
+def test_a_credential_refresh_needs_the_run_token(client, auth_client, created_run, sts_requests):
     """Neither a stranger nor a person can mint a phase's keys; only the run's own token can."""
     for caller in (client, auth_client):
         response = caller.post(f"{BASE}/{created_run['run_id']}/credentials", json={"phase": "plan"})
@@ -996,7 +996,7 @@ def test_a_credential_refresh_needs_the_run_token(client, auth_client, created_r
     assert sts_requests == []
 
 
-def test_a_refresh_vends_the_phase_again(runner_client, created_run, workspace, stepfunctions, sts_requests, settings):
+def test_a_refresh_vends_the_phase_again(runner_client, created_run, workspace, stepfunctions, sts_requests, settings):  # noqa: PLR0917, PLR0913
     """A plan runner gets fresh run role and state keys under the plan's own session policies."""
     response = runner_client.post(f"{BASE}/{created_run['run_id']}/credentials", json={"phase": "plan"})
 
@@ -1018,9 +1018,8 @@ def test_a_refresh_vends_the_phase_again(runner_client, created_run, workspace, 
     assert stepfunctions.heartbeats == stepfunctions.successes == stepfunctions.failures == []
 
 
-def test_an_apply_refresh_keeps_the_apply_session(
-    auth_client, runner_client, awaiting_confirmation, stepfunctions, sts_requests
-):
+@pytest.mark.usefixtures("stepfunctions")
+def test_an_apply_refresh_keeps_the_apply_session(auth_client, runner_client, awaiting_confirmation, sts_requests):
     """An applying run's refresh carries no session policy on the run role and may write state."""
     run_id = awaiting_confirmation["run_id"]
     auth_client.post(f"{BASE}/{run_id}/confirm")
@@ -1034,7 +1033,8 @@ def test_an_apply_refresh_keeps_the_apply_session(
     assert "WorkspaceStateWrites" in sids
 
 
-def test_a_refresh_for_another_phase_is_409(runner_client, created_run, stepfunctions, sts_requests):
+@pytest.mark.usefixtures("stepfunctions")
+def test_a_refresh_for_another_phase_is_409(runner_client, created_run, sts_requests):
     """A plan runner cannot ask for the apply phase's unrestricted keys."""
     response = runner_client.post(f"{BASE}/{created_run['run_id']}/credentials", json={"phase": "apply"})
 
@@ -1043,7 +1043,8 @@ def test_a_refresh_for_another_phase_is_409(runner_client, created_run, stepfunc
     assert sts_requests == []
 
 
-def test_a_refresh_after_the_run_settled_is_refused(runner_client, created_run, stepfunctions, sts_requests):
+@pytest.mark.usefixtures("stepfunctions")
+def test_a_refresh_after_the_run_settled_is_refused(runner_client, created_run, sts_requests):
     """Settling revokes the token and leaves the phase, so nothing is vended afterwards."""
     runs_service.finish_run(created_run["run_id"], "cancelled")
     response = runner_client.post(f"{BASE}/{created_run['run_id']}/credentials", json={"phase": "plan"})
@@ -1055,8 +1056,9 @@ def test_a_refresh_after_the_run_settled_is_refused(runner_client, created_run, 
 def test_a_refresh_whose_task_cannot_be_resolved_is_409(runner_client, created_run, sts_requests, monkeypatch):
     """A token outliving its runner task cannot keep drawing keys."""
 
-    def unresolved(run, phase, *, settings):
-        raise phase_tasks.PhaseTaskUnresolved("no runner task")
+    def unresolved(*_args, **_kwargs):
+        msg = "no runner task"
+        raise phase_tasks.PhaseTaskUnresolvedError(msg)
 
     monkeypatch.setattr(phase_tasks, "phase_token", unresolved)
     response = runner_client.post(f"{BASE}/{created_run['run_id']}/credentials", json={"phase": "plan"})
@@ -1066,10 +1068,11 @@ def test_a_refresh_whose_task_cannot_be_resolved_is_409(runner_client, created_r
     assert sts_requests == []
 
 
-def test_a_refresh_the_run_role_refuses_is_409(runner_client, created_run, workspace, stepfunctions, monkeypatch):
+@pytest.mark.usefixtures("stepfunctions")
+def test_a_refresh_the_run_role_refuses_is_409(runner_client, created_run, workspace, monkeypatch):
     """A run role that stopped trusting the vending role answers the bundle's own code, with no keys."""
     refusing = RecordingSTS([], refuse=workspace["run_role_arn"])
-    monkeypatch.setattr(vending, "_sts", lambda settings, credentials=None: refusing)
+    monkeypatch.setattr(vending, "_sts", lambda *_args, **_kwargs: refusing)
     response = runner_client.post(f"{BASE}/{created_run['run_id']}/credentials", json={"phase": "plan"})
 
     assert response.status_code == 409
@@ -1077,7 +1080,8 @@ def test_a_refresh_the_run_role_refuses_is_409(runner_client, created_run, works
     assert "secret" not in response.text
 
 
-def test_a_refresh_takes_only_a_phase(runner_client, created_run, stepfunctions, sts_requests):
+@pytest.mark.usefixtures("stepfunctions")
+def test_a_refresh_takes_only_a_phase(runner_client, created_run, sts_requests):
     """Anything beyond the phase is refused, so the caller cannot steer the session."""
     response = runner_client.post(
         f"{BASE}/{created_run['run_id']}/credentials", json={"phase": "plan", "duration_seconds": 43200}
@@ -1087,9 +1091,10 @@ def test_a_refresh_takes_only_a_phase(runner_client, created_run, stepfunctions,
     assert sts_requests == []
 
 
+@pytest.mark.usefixtures("stepfunctions")
 @pytest.mark.parametrize(("configured", "vended"), [(3600, 3600), (900, 900), (60, 900), (43200, 3600)])
-def test_the_session_length_is_configurable_within_sts_limits(
-    runner_client, created_run, stepfunctions, sts_requests, monkeypatch, configured, vended
+def test_the_session_length_is_configurable_within_sts_limits(  # noqa: PLR0917, PLR0913
+    runner_client, created_run, sts_requests, monkeypatch, configured, vended
 ):
     """Every vended session honours the setting, clamped to what a chained AssumeRole accepts."""
     monkeypatch.setenv("RUN_CREDENTIALS_DURATION_SECONDS", str(configured))

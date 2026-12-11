@@ -12,11 +12,16 @@ from __future__ import annotations
 
 import threading
 import time
-from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any, Final
+from typing import TYPE_CHECKING, Final
 
+import boto3
 from webbpulse.integrations.github import GitHubAppSettings, GitHubNotConfigured, load_github_app_settings
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+    from mypy_boto3_secretsmanager.client import SecretsManagerClient
 
 TTL_SECONDS: Final = 60.0
 
@@ -34,10 +39,8 @@ _cache: dict[str, _Entry] = {}
 _lock = threading.Lock()
 
 
-def _secrets_client(region_name: str | None) -> Any:
+def _secrets_client(region_name: str | None) -> SecretsManagerClient:
     """A fresh Secrets Manager client, which is what makes the package skip its cache."""
-    import boto3
-
     return boto3.client("secretsmanager", region_name=region_name)
 
 

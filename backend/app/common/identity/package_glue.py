@@ -22,6 +22,8 @@ from app.common.core.auth import ADMIN, ALL_SCOPES, STATE_DOWNLOAD, STATE_READ_O
 
 if TYPE_CHECKING:  # pragma: no cover
     from fastapi import APIRouter
+    from webbpulse.identity import IdentitySettings
+    from webbpulse.identity.consent_page import ConsentTheme
 
     from app.common.composition.settings import Settings
 
@@ -59,9 +61,9 @@ SESSION_ABSOLUTE_TTL: Final = timedelta(days=7)
 person signs in again however active they were. Matches the access gate's session."""
 
 
-def consent_theme() -> Any:
+def consent_theme() -> ConsentTheme:
     """The device and consent pages' look, matching the SPA's dark default palette and type."""
-    from webbpulse.identity.consent_page import ConsentPalette, ConsentTheme
+    from webbpulse.identity.consent_page import ConsentPalette, ConsentTheme  # noqa: PLC0415
 
     return ConsentTheme(
         light=ConsentPalette(
@@ -98,7 +100,7 @@ def consent_theme() -> Any:
     )
 
 
-def build_identity_settings(settings: "Settings") -> Any:
+def build_identity_settings(settings: Settings) -> IdentitySettings:
     """`IdentitySettings` for this product: the `IDENTITY_*` environment plus the fixed facts.
 
     Device login's client, scopes and sign-in page are product facts rather than
@@ -107,9 +109,9 @@ def build_identity_settings(settings: "Settings") -> Any:
     attributes allowlist. The WebAuthn origin defaults to the SPA's origin. Raises
     `ValidationError` on a bad environment.
     """
-    from webbpulse.identity import IdentitySettings
+    from webbpulse.identity import IdentitySettings  # noqa: PLC0415
 
-    from app.common.identity.identity_hooks import REGISTRATION_ATTRIBUTES
+    from app.common.identity.identity_hooks import REGISTRATION_ATTRIBUTES  # noqa: PLC0415
 
     overrides: dict[str, Any] = {
         "refresh_token_ttl": SESSION_IDLE_TTL,
@@ -128,10 +130,10 @@ def build_identity_settings(settings: "Settings") -> Any:
         )
         if frontend:
             overrides["device_login_url"] = f"{frontend}{SIGN_IN_PATH}"
-    return IdentitySettings(**overrides)  # pyright: ignore[reportCallIssue]
+    return IdentitySettings(**overrides)
 
 
-def build_router(settings: "Settings") -> "APIRouter":
+def build_router(settings: Settings) -> APIRouter:
     """The identity router, mounted by the caller with no prefix of its own.
 
     Which route groups mount depends on what is supplied: credentials mount the flow
@@ -147,8 +149,8 @@ def build_router(settings: "Settings") -> "APIRouter":
     stores sit on `IdentityStores` so the purge removes a deleted user's device grants.
     The grants store records each new grant in the audit trail.
     """
-    from webbpulse.dynamodb import Repository
-    from webbpulse.identity import (
+    from webbpulse.dynamodb import Repository  # noqa: PLC0415
+    from webbpulse.identity import (  # noqa: PLC0415
         CREDENTIALS_TABLE,
         DEVICE_CODES_TABLE,
         DEVICE_GRANTS_TABLE,
@@ -177,11 +179,11 @@ def build_router(settings: "Settings") -> "APIRouter":
         build_identity_router,
         signing_client,
     )
-    from webbpulse.identity.api_keys import API_KEYS_TABLE, DynamoApiKeyStore
+    from webbpulse.identity.api_keys import API_KEYS_TABLE, DynamoApiKeyStore  # noqa: PLC0415
 
-    from app.common.db.identity_tables import identity_table_prefix
-    from app.common.identity.audited_device_grants import AuditedDeviceGrantStore
-    from app.common.identity.identity_hooks import ControlPlaneIdentityHooks
+    from app.common.db.identity_tables import identity_table_prefix  # noqa: PLC0415
+    from app.common.identity.audited_device_grants import AuditedDeviceGrantStore  # noqa: PLC0415
+    from app.common.identity.identity_hooks import ControlPlaneIdentityHooks  # noqa: PLC0415
 
     prefix = identity_table_prefix(settings)
 

@@ -15,11 +15,17 @@ Nothing here prints a password, a seed, a code, a ticket or a token.
 from __future__ import annotations
 
 import time
-from collections.abc import Iterator
+import warnings
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import pytest
+from webbpulse.e2e.ephemeral import create_ephemeral_user, describe_delete_failure
+from webbpulse.e2e.identity import login, logout
+from webbpulse.identity import totp
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
 IDENTITY_PREFIX = "/api/auth"
 LOGIN_PATH = f"{IDENTITY_PREFIX}/login"
@@ -66,7 +72,6 @@ def _next_step(totp: Any, last_step: int) -> int:
 
 def _next_code(user: EnrolledUser) -> str:
     """A code for the next unburned step, recording that step as used."""
-    from webbpulse.identity import totp
 
     user.last_step = _next_step(totp, user.last_step)
     return str(totp.generate_code(user.seed, step=user.last_step))
@@ -87,10 +92,6 @@ def enrolled_user(
     """A user of this module's own, enrolled and activated through the identity routes, then signed out."""
     if e2e_env.read_only or not admin_mint_token:
         pytest.skip("enrolling a factor needs a writable environment and an admin token to create a user")
-
-    from webbpulse.e2e.ephemeral import create_ephemeral_user, describe_delete_failure
-    from webbpulse.e2e.identity import login, logout
-    from webbpulse.identity import totp
 
     user = create_ephemeral_user(
         anon,
@@ -124,8 +125,6 @@ def enrolled_user(
     finally:
         failure = describe_delete_failure(anon, user, admin_token=admin_mint_token)
         if failure:
-            import warnings
-
             warnings.warn(f"the TOTP sign-in user was not deleted: {failure}", stacklevel=1)
 
 

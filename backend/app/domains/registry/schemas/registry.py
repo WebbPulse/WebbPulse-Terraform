@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Literal, Optional
+from typing import Literal
 
 from pydantic import BaseModel, Field
 
@@ -23,8 +23,8 @@ class ModuleCreate(BaseModel):
 
     vcs_repo: str = Field(min_length=3, max_length=200, pattern=r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
     """The repository as `owner/name`."""
-    name: Optional[str] = Field(default=None, min_length=1, max_length=64)
-    provider: Optional[str] = Field(default=None, min_length=1, max_length=64)
+    name: str | None = Field(default=None, min_length=1, max_length=64)
+    provider: str | None = Field(default=None, min_length=1, max_length=64)
     import_tags: bool = True
     """Import the repository's existing `vX.Y.Z` and `X.Y.Z` tags; false leaves them for a resync."""
 
@@ -34,14 +34,14 @@ class ModuleVersion(BaseModel):
 
     version: str
     status: VersionStatus
-    error: Optional[str] = None
+    error: str | None = None
     repository: str
-    tag: Optional[str] = None
+    tag: str | None = None
     sha: str
     actor: str
     created_at: str
-    published_at: Optional[str] = None
-    size_bytes: Optional[int] = None
+    published_at: str | None = None
+    size_bytes: int | None = None
 
 
 class Module(BaseModel):
@@ -52,9 +52,9 @@ class Module(BaseModel):
     provider: str
     source: str
     """The address a module block's `source` names, without the registry host."""
-    vcs_repo: Optional[str] = None
+    vcs_repo: str | None = None
     """The connected repository; `None` for a module with versions but no connection."""
-    created_at: Optional[str] = None
+    created_at: str | None = None
     versions: list[ModuleVersion]
 
 
@@ -62,9 +62,9 @@ class ModuleInput(BaseModel):
     """One input variable, as a module page lists it."""
 
     name: str
-    type: Optional[str] = None
-    description: Optional[str] = None
-    default: Optional[str] = None
+    type: str | None = None
+    description: str | None = None
+    default: str | None = None
     """The default rendered as HCL; `None` when the input is required."""
     required: bool
     sensitive: bool = False
@@ -74,7 +74,7 @@ class ModuleOutput(BaseModel):
     """One output value."""
 
     name: str
-    description: Optional[str] = None
+    description: str | None = None
     sensitive: bool = False
 
 
@@ -82,8 +82,8 @@ class ModuleProvider(BaseModel):
     """One provider requirement from `required_providers`."""
 
     name: str
-    source: Optional[str] = None
-    version: Optional[str] = None
+    source: str | None = None
+    version: str | None = None
 
 
 class ModuleResource(BaseModel):
@@ -98,7 +98,7 @@ class Submodule(BaseModel):
 
     name: str
     path: str
-    readme: Optional[str] = None
+    readme: str | None = None
     inputs: list[ModuleInput]
     outputs: list[ModuleOutput]
     providers: list[ModuleProvider]
@@ -108,7 +108,7 @@ class Submodule(BaseModel):
 class ModuleDocs(BaseModel):
     """What a published version documents, read from its tarball when it published."""
 
-    readme: Optional[str] = None
+    readme: str | None = None
     inputs: list[ModuleInput]
     outputs: list[ModuleOutput]
     providers: list[ModuleProvider]
@@ -125,10 +125,10 @@ class ModuleVersionDetail(BaseModel):
     name: str
     provider: str
     source: str
-    vcs_repo: Optional[str] = None
-    created_at: Optional[str] = None
+    vcs_repo: str | None = None
+    created_at: str | None = None
     version: ModuleVersion
-    docs: Optional[ModuleDocs] = None
+    docs: ModuleDocs | None = None
     """`None` for a version not published, or whose documentation could not be read."""
 
 
