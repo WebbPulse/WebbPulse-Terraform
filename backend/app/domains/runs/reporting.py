@@ -20,7 +20,9 @@ through the App on the first report.
 
 Every ingested push and pull request gets the aggregate, so it can be a required
 check. An upload no bound workspace runs on concludes it `success` as "No runs
-needed". A workspace the upload matched but could not run, for a missing or
+needed", except a pull request stacked on another open pull request, which
+concludes it `neutral` naming the base chain, so a stack never shows a green check
+with no plan behind it. A workspace the upload matched but could not run, for a missing or
 malformed run role, concludes it `failure` naming the workspace and the reason,
 and every run started from that upload carries the skip in `vcs.skipped` so later
 reports keep the failure.
@@ -47,7 +49,7 @@ import time
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import Any, Final
+from typing import Any, Final, Literal, TypedDict
 
 import httpx
 from boto3.dynamodb.conditions import Attr, Key
@@ -804,6 +806,90 @@ DROPPED_TITLE: Final = "Pull request not planned"
 """What a workspace that plans every pull request shows when a delivery could not be planned."""
 
 
+STACKED_TITLE: Final = "Stacked pull request not planned"
+"""What the aggregate shows on a pull request whose base is another open pull request's branch."""
+STACKED_UNKNOWN_TITLE: Final = "Pull request not planned"
+"""What the aggregate shows when GitHub could not say whether the base is another pull request's branch."""
+
+StackOutcome = Literal["tracked", "untracked", "too_deep", "unreadable"]
+"""Where a pull request's base chain ended: at a branch a bound workspace plans pull
+requests into, at one none does, past the walk's bound or in a loop, or at a read
+GitHub refused."""
+
+
+class StackLink(TypedDict):
+    """One open pull request below another in a stack, by number and head branch."""
+
+    number: int
+    branch: str
+
+
+class PullRequestStack(TypedDict):
+    """The base chain of a pull request no bound workspace plans, as the upload records it."""
+
+    below: list[StackLink]
+    ends_at: str
+    outcome: StackOutcome
+
+
+STACK_ENDINGS: Final[dict[StackOutcome, str]] = {
+    "tracked": (
+        "The chain ends at `{branch}`, which a bound workspace plans, so this pull request "
+        "plans once it is retargeted onto `{branch}`, as merging the pull requests below it does."
+    ),
+    "untracked": "The chain ends at `{branch}`, which no bound workspace plans either.",
+    "too_deep": "The chain is longer than the walk follows, or loops back on itself, after `{branch}`.",
+    "unreadable": "GitHub could not say whether `{branch}` is another open pull request's branch.",
+}
+
+
+def stacked_output(stack: PullRequestStack) -> CheckRunOutput:
+    """The aggregate's output for a pull request whose base no bound workspace plans.
+
+    Args:
+        stack: The base chain the upload recorded.
+
+    Returns:
+        A title and a summary naming each pull request below this one and where the chain ends.
+    """
+    title = STACKED_TITLE if stack["below"] else STACKED_UNKNOWN_TITLE
+    lines = [
+        (
+            "No plan ran for this pull request: no workspace bound to this repository plans "
+            "pull requests into its base branch, so this check gates nothing."
+        )
+    ]
+    if stack["below"]:
+        hops = " → ".join(f"#{int(link['number'])} (`{link['branch']}`)" for link in stack["below"])
+        lines.append(f"Stacked on {hops}.")
+    lines.append(STACK_ENDINGS[stack["outcome"]].format(branch=stack["ends_at"]))
+    return CheckRunOutput(title=title, summary="\n\n".join(lines))
+
+
+def recorded_stack(upload: Mapping[str, Any]) -> PullRequestStack | None:
+    """The base chain an upload recorded, or `None` when it recorded none or an unreadable one.
+
+    Args:
+        upload: The ingest record.
+
+    Returns:
+        The recorded stack, re-read into its typed shape.
+    """
+    stack = upload.get("stack")
+    if not isinstance(stack, Mapping):
+        return None
+    outcome: StackOutcome | None = next((known for known in STACK_ENDINGS if known == stack.get("outcome")), None)
+    below = stack.get("below")
+    if outcome is None or not isinstance(below, list):
+        return None
+    links: list[StackLink] = [
+        {"number": int(link["number"]), "branch": str(link["branch"])}
+        for link in below
+        if isinstance(link, Mapping) and "number" in link and "branch" in link
+    ]
+    return PullRequestStack(below=links, ends_at=str(stack.get("ends_at") or ""), outcome=outcome)
+
+
 def upload_as_run(upload: Mapping[str, Any]) -> dict[str, Any]:
     """The run shaped view of an upload that `verified_commit` reads."""
     is_pr = str(upload.get("event")) == PULL_REQUEST_EVENT
@@ -825,10 +911,26 @@ def publish_upload(
 ) -> str:
     """Report an upload that started no run: a failing check per skipped workspace and the aggregate.
 
+    A pull request whose upload recorded a base chain gets a neutral aggregate naming
+    it instead of "No runs needed".
+
     Returns the commit the reports landed on.
     """
     run = upload_as_run(upload)
     sha = verified_commit(reader, run)
+    stack = recorded_stack(upload)
+    if stack is not None and not skipped and run["source"] == SOURCE_PR:
+        output = stacked_output(stack)
+        upsert_check_run(
+            reader,
+            sha,
+            CHECK_NAME,
+            CheckState("completed", "neutral", output.title),
+            output,
+            details_url=None,
+            external_id=None,
+        )
+        return sha
     _publish_failures(reader, sha, skipped, title=SKIPPED_TITLE, settings=settings)
     if skipped and run["source"] == SOURCE_PR:
         publish_comment(reader, run, settings=settings, head=sha, skipped=skipped)
@@ -1046,8 +1148,13 @@ def report_run(run_id: str, *, image: Mapping[str, Any] | None = None, settings:
 __all__ = [
     "CHECK_NAME",
     "COMMENT_MARKER",
+    "STACKED_TITLE",
+    "STACKED_UNKNOWN_TITLE",
     "CheckState",
     "GitHubReader",
+    "PullRequestStack",
+    "StackLink",
+    "StackOutcome",
     "UnverifiedCommitError",
     "aggregate_state",
     "app_reader",
@@ -1064,12 +1171,14 @@ __all__ = [
     "pull_request_runs",
     "record_message",
     "record_pull_request",
+    "recorded_stack",
     "report_dropped",
     "report_run",
     "report_upload",
     "retire_check_run",
     "run_url",
     "skipped_workspaces",
+    "stacked_output",
     "superseded_on_commit",
     "upload_as_run",
     "verified_commit",
