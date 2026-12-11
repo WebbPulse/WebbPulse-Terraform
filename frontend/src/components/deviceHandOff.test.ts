@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { deviceHandOff } from './returnPath';
+import { deviceHandOff } from './deviceHandOff';
 
 const IDENTITY = 'https://api.terraform.example';
 const PAGE = 'https://terraform.example';

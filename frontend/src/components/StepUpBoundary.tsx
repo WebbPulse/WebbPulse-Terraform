@@ -3,12 +3,18 @@
 import { Dialog } from '@webbpulse/ui';
 import { useEffect, useState, type ReactNode } from 'react';
 import { passkeysSupported } from '@webbpulse/auth';
-import { useStepUp, type StepUpFailure } from '@webbpulse/auth/react';
+import {
+  useStepUp,
+  useStepUpDialog,
+  type StepUpDialogState,
+  type StepUpFactor,
+} from '@webbpulse/auth/react';
 
 import { api as defaultApi, type TerraformApi } from '../api';
 import { Button } from './Button';
 import { Field, INPUT_CLASS } from './Field';
 import { SegmentedControl, type Segment } from './SegmentedControl';
+import { STEP_UP_FACTOR_KEY, confirmationWindow } from './stepUp';
 
 /** Props for {@link StepUpBoundary}. */
 export interface StepUpBoundaryProps {
@@ -34,6 +40,10 @@ export function StepUpBoundary({
 }: StepUpBoundaryProps): React.ReactElement {
   const gate = useStepUp();
   const { withStepUp } = gate;
+  const dialog = useStepUpDialog(gate, {
+    rememberFactorKey: STEP_UP_FACTOR_KEY,
+    defaultFactor: 'code',
+  });
 
   useEffect(() => api.setStepUpGate(withStepUp), [api, withStepUp]);
 
@@ -42,106 +52,48 @@ export function StepUpBoundary({
       {children}
       {gate.open ? (
         <ConfirmIdentityDialog
+          dialog={dialog}
           maxAge={gate.maxAge}
-          error={stepUpErrorMessage(gate.error)}
-          busy={gate.pending}
-          onSubmit={(method, value) =>
-            gate.submit(
-              method === 'code' ? { code: value } : { password: value }
-            )
-          }
-          onPasskey={
-            passkeysSupported() ? () => gate.submit({ passkey: true }) : null
-          }
-          onCancel={gate.cancel}
+          passkey={passkeysSupported()}
         />
       ) : null}
     </>
   );
 }
 
-/** The sentence for a failed confirmation, or null when there is nothing to say. */
-export function stepUpErrorMessage(error: StepUpFailure | null): string | null {
-  if (error === null) {
-    return null;
-  }
-  if ('reason' in error && error.reason === 'cancelled') {
-    return null;
-  }
-  return error.message;
-}
-
-/** How long a confirmation lasts, in words, from the challenge's `max_age`. */
-export function confirmationWindow(maxAge: number | null): string {
-  if (maxAge === null || maxAge <= 0) {
-    return 'a few minutes';
-  }
-  const minutes = Math.max(1, Math.round(maxAge / 60));
-  return minutes === 1 ? '1 minute' : `${String(minutes)} minutes`;
-}
-
-/** The typed ways to confirm, besides a passkey. */
-export type StepUpFactor = 'code' | 'password';
-
 const FACTORS: readonly Segment<StepUpFactor>[] = [
   { id: 'code', label: 'Authenticator code' },
   { id: 'password', label: 'Password' },
 ];
 
-/** The localStorage key the last typed factor is remembered under, per browser. */
-export const STEP_UP_FACTOR_KEY = 'webbpulse-terraform.step-up-factor';
-
-/** The typed factor this browser last confirmed with, defaulting to the authenticator. */
-export function rememberedFactor(): StepUpFactor {
-  try {
-    const stored = globalThis.localStorage.getItem(STEP_UP_FACTOR_KEY);
-    return stored === 'password' ? 'password' : 'code';
-  } catch {
-    return 'code';
-  }
-}
-
-/** Remembers the typed factor that just worked, ignoring a browser that refuses storage. */
-function rememberFactor(factor: StepUpFactor): void {
-  try {
-    globalThis.localStorage.setItem(STEP_UP_FACTOR_KEY, factor);
-  } catch {
-    return;
-  }
-}
-
 /** Props for {@link ConfirmIdentityDialog}. */
 export interface ConfirmIdentityDialogProps {
+  /** The state and callbacks from `useStepUpDialog`. */
+  dialog: StepUpDialogState;
+  /** The challenge's `max_age` in seconds, or null when it named none. */
   maxAge: number | null;
-  error: string | null;
-  busy: boolean;
-  /** Confirms with a typed factor, resolving true once the call is on its way again. */
-  onSubmit: (factor: StepUpFactor, value: string) => Promise<boolean>;
-  /** Confirms with a passkey instead, or null where this browser cannot. */
-  onPasskey?: (() => Promise<boolean>) | null;
-  onCancel: () => void;
+  /** Whether this browser can confirm with a passkey. */
+  passkey: boolean;
 }
 
 /**
  * The prompt itself: a passkey first where the browser has one, then an authenticator
  * or recovery code, or the password, with a cancel and a confirm.
+ *
+ * @param props - The dialog state, the confirmation window and passkey support.
+ * @returns The dialog.
  */
 export function ConfirmIdentityDialog({
+  dialog,
   maxAge,
-  error,
-  busy,
-  onSubmit,
-  onPasskey = null,
-  onCancel,
+  passkey,
 }: ConfirmIdentityDialogProps): React.ReactElement {
-  const [factor, setFactor] = useState<StepUpFactor>(rememberedFactor);
+  const { factor, busy, message } = dialog;
   const [value, setValue] = useState('');
 
   const submit = async (): Promise<void> => {
-    const ok = await onSubmit(factor, value.trim());
-    if (ok) {
-      rememberFactor(factor);
-    } else {
+    const ok = await dialog.submit(value);
+    if (!ok) {
       setValue('');
     }
   };
@@ -155,7 +107,7 @@ export function ConfirmIdentityDialog({
       onOpenChange={(next) => {
         if (!next) {
           if (!busy) {
-            onCancel();
+            dialog.cancel();
           }
         }
       }}
@@ -163,13 +115,13 @@ export function ConfirmIdentityDialog({
       description={`This action needs a recent sign-in. You will not be asked again for ${confirmationWindow(maxAge)}.`}
     >
       <div className="space-y-4">
-        {onPasskey === null ? null : (
+        {passkey ? (
           <>
             <Button
               variant="primary"
               className="w-full"
               disabled={busy}
-              onClick={() => void onPasskey()}
+              onClick={() => void dialog.submitPasskey()}
             >
               Use a passkey
             </Button>
@@ -182,13 +134,13 @@ export function ConfirmIdentityDialog({
               <span className="h-px flex-1 bg-line" />
             </div>
           </>
-        )}
+        ) : null}
         <SegmentedControl
           label="Confirm with"
           segments={FACTORS}
           value={factor}
           onChange={(next) => {
-            setFactor(next);
+            dialog.setFactor(next);
             setValue('');
           }}
         />
@@ -209,7 +161,7 @@ export function ConfirmIdentityDialog({
                 ? 'The 6 digit code from your authenticator app, or a recovery code.'
                 : undefined
             }
-            error={error}
+            error={message}
           >
             {(control) => (
               <input
@@ -220,7 +172,7 @@ export function ConfirmIdentityDialog({
                 autoComplete={isCode ? 'one-time-code' : 'current-password'}
                 inputMode={isCode ? 'numeric' : undefined}
                 spellCheck={false}
-                autoFocus={onPasskey === null}
+                autoFocus={!passkey}
                 required
                 value={value}
                 onChange={(event) => {
@@ -231,17 +183,17 @@ export function ConfirmIdentityDialog({
             )}
           </Field>
           <div className="flex items-center justify-end gap-2 pt-1">
-            <Button variant="ghost" disabled={busy} onClick={onCancel}>
+            <Button variant="ghost" disabled={busy} onClick={dialog.cancel}>
               Cancel
             </Button>
             <Button
               type="submit"
-              variant={onPasskey === null ? 'primary' : 'secondary'}
+              variant={passkey ? 'secondary' : 'primary'}
               busy={busy}
               busyLabel={
                 isCode ? 'Checking your code' : 'Confirming your password'
               }
-              disabled={value.trim() === ''}
+              disabled={value.trim() === '' || dialog.lockedUntil !== null}
             >
               {isCode ? 'Confirm code' : 'Confirm password'}
             </Button>

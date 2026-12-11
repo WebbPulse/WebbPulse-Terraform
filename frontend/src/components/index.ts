@@ -58,10 +58,10 @@ export {
 } from './plan';
 export {
   RequireAuth,
-  useDeviceHandOff,
   RequireGuest,
   type RequireAuthProps,
 } from './RequireAuth';
+export { useDeviceHandOff } from './deviceHandOff';
 export { RelativeTime, type RelativeTimeProps } from './RelativeTime';
 export {
   RouteErrorBoundary,
@@ -93,11 +93,10 @@ export {
 export {
   ConfirmIdentityDialog,
   StepUpBoundary,
-  confirmationWindow,
   type ConfirmIdentityDialogProps,
   type StepUpBoundaryProps,
-  type StepUpFactor,
 } from './StepUpBoundary';
+export { STEP_UP_FACTOR_KEY, confirmationWindow } from './stepUp';
 export { StateBadge, type StateBadgeProps } from './StateBadge';
 export { Table, Td, Th, Tr, type TableProps, type TrProps } from './Table';
 export { useNow } from './useNow';

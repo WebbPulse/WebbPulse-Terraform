@@ -1,23 +1,10 @@
-/** Where sign-in sends a visitor back to. */
+/** The `wp-tf login` device approval hand-off a sign-in URL can carry. */
 
-import { identityReturnUrl, safeReturnPath } from '@webbpulse/auth';
-import type { Location } from 'react-router-dom';
+import { identityReturnUrl } from '@webbpulse/auth';
+import { useMemo } from 'react';
+import { useLocation } from 'react-router-dom';
 
-/** The router state that carries where an anonymous visitor was headed. */
-export interface ReturnState {
-  from?: Pick<Location, 'pathname' | 'search'>;
-}
-
-/**
- * Where to send a visitor once signed in: the page they were sent away from,
- * such as a `terraform login` approval with its query, or the workspaces list.
- * Only an in-app path other than the sign-in page is honoured.
- */
-export function returnPath(state: unknown): string {
-  const from = (state as ReturnState | null)?.from;
-  const path = `${from?.pathname ?? ''}${from?.search ?? ''}`;
-  return safeReturnPath(path, '/workspaces', { excludePaths: ['/sign-in'] });
-}
+import { API_BASE_URL, identityOriginFrom } from '../api';
 
 /** Where the identity service serves the `wp-tf login` approval page. */
 export const DEVICE_APPROVAL_PATH = '/api/auth/device';
@@ -37,6 +24,11 @@ export interface DeviceHandOff {
  * `prompt=login` when its session is too old to approve. Only the approval
  * page on the identity origin is honoured, with its query and nothing else,
  * so the parameter cannot be used to bounce a visitor anywhere else.
+ *
+ * @param search - The page's query string.
+ * @param identityOrigin - The origin the approval page must sit on.
+ * @param pageOrigin - The SPA's own origin.
+ * @returns The hand-off, or null when the URL carries none.
  */
 export function deviceHandOff(
   search: string,
@@ -56,4 +48,18 @@ export function deviceHandOff(
     returnTo,
     reauthenticate: params.get('prompt') === 'login',
   };
+}
+
+/**
+ * The `wp-tf login` approval hand-off in the current URL, or null. Memoised on
+ * the query string, so effects keyed on it run once per hand-off.
+ *
+ * @returns The hand-off, or null.
+ */
+export function useDeviceHandOff(): DeviceHandOff | null {
+  const { search } = useLocation();
+  return useMemo(
+    () => deviceHandOff(search, identityOriginFrom(API_BASE_URL)),
+    [search]
+  );
 }

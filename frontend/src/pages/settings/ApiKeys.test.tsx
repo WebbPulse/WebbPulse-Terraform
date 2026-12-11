@@ -18,8 +18,9 @@ import {
 
 vi.mock('../../api/client', () => apiClientModuleMock());
 
-const { ApiKeys, expiryBody, expiryFrom, keyStatus, scopesFromToken } =
-  await import('./ApiKeys');
+const { ApiKeys } = await import('./ApiKeys');
+const { expiryBody, expiryFrom, keyStatus, scopesFromToken } =
+  await import('./apiKeyModel');
 
 /** A stored key, active unless overridden. */
 function aKey(overrides: Partial<ApiKey> = {}): ApiKey {

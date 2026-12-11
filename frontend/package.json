@@ -27,7 +27,7 @@
     "@webbpulse/config": ">=0.14.0 <1",
     "@webbpulse/discovery": ">=0.13.20 <1",
     "@webbpulse/qrcode": ">=0.13.0 <1",
-    "@webbpulse/ui": "0.2.0",
+    "@webbpulse/ui": "0.3.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "react-markdown": "^10.1.0",

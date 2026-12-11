@@ -1,7 +1,7 @@
 /** The routed application, inside the one `AuthProvider` the API client shares. */
 
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
-import { AuthProvider, type AnyAuthClient } from '@webbpulse/auth/react';
+import { AuthProvider } from '@webbpulse/auth/react';
 
 import { api } from './api';
 import {
@@ -123,7 +123,7 @@ export function AppRoutes(): React.ReactElement {
 export function App(): React.ReactElement {
   return (
     <BrowserRouter useTransitions={false}>
-      <AuthProvider client={api.getAuthClient() as unknown as AnyAuthClient}>
+      <AuthProvider client={api.getAuthClient()}>
         <StepUpBoundary>
           <AppRoutes />
         </StepUpBoundary>
