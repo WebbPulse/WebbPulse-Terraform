@@ -48,6 +48,7 @@ from ...common.runs import session_policy
 from ...common.runs.workspace_runs import TERMINAL_RUN_STATUSES
 from ...common.workspaces import aws_connect, run_role_check
 from ...common.workspaces import reads as workspace_reads
+from ...common.workspaces import vcs as workspace_vcs
 from ...common.workspaces.projects import project_of, project_workspace_ids
 from . import api_credentials, registry_credentials, run_options, vending
 from .schemas.run import Phase
@@ -557,14 +558,44 @@ def _vcs_block(config_version: Mapping[str, Any]) -> Mapping[str, Any]:
     return {}
 
 
+def _other_repository(vcs: Mapping[str, Any], workspace: Mapping[str, Any]) -> str | None:
+    """The repository a VCS config version came from when it is not the workspace's, else `None`.
+
+    The GitHub repository id decides when both the version and the workspace record
+    one, so a renamed repository still matches and a new one taking over the old
+    name does not. Otherwise the names are compared, ignoring case. A version that
+    records no repository at all is not refused here: rows ingested before ingest
+    wrote one would otherwise all stop applying.
+
+    Args:
+        vcs: The config version's commit block.
+        workspace: The workspace the run is for.
+
+    Returns:
+        The version's repository name, or its id when it records no name, when it
+        differs from the workspace's binding; `None` when it matches or records none.
+    """
+    repository_id = str(vcs.get("repository_id") or "")
+    repository = str(vcs.get("repo") or "")
+    bound_id = str(workspace.get("vcs_repository_id") or "")
+    if repository_id and bound_id:
+        return None if repository_id == bound_id else repository or repository_id
+    if not repository:
+        return None
+    if workspace_vcs.repo_key(repository) == workspace_vcs.repo_key(str(workspace.get("vcs_repo") or "")):
+        return None
+    return repository
+
+
 def apply_refusal(config_version: Mapping[str, Any], workspace: Mapping[str, Any]) -> str | None:
     """Why a run that could apply may not use this config version, or `None` when it may.
 
-    Only code that reached the workspace's tracked branch may apply. A speculative
-    config version, one ingested from a pull request, one ingested from a push to
-    any other branch, and one uploaded through the API to a workspace bound to a
-    repository can only be planned, whatever the caller asks for and through
-    whichever API it asks.
+    Only code that reached the workspace's tracked branch of the workspace's own
+    repository may apply. A speculative config version, one ingested from a pull
+    request, one ingested from another repository or from a push to any other
+    branch, and one uploaded through the API to a workspace bound to a repository
+    can only be planned, whatever the caller asks for and through whichever API it
+    asks.
 
     Args:
         config_version: The stored config version row the run names.
@@ -582,13 +613,25 @@ def apply_refusal(config_version: Mapping[str, Any], workspace: Mapping[str, Any
             f"That configuration version came from pull request #{pr_number}, so a run on it can only plan. "
             "Merge the pull request to apply it."
         )
-    if str(config_version.get("source", "")) not in VCS_CONFIG_SOURCES and not vcs:
+    source = str(config_version.get("source", ""))
+    if source == workspace_reads.CONFIG_SOURCE_VCS_PR:
+        return (
+            "That configuration version came from a pull request, so a run on it can only plan. "
+            "Merge the pull request to apply it."
+        )
+    if source not in VCS_CONFIG_SOURCES and not vcs:
         if workspace.get("vcs_repo"):
             return (
                 "That configuration version was uploaded, and this workspace applies only what its "
                 "repository's tracked branch holds, so a run on it can only plan."
             )
         return None
+    repository = _other_repository(vcs, workspace)
+    if repository is not None:
+        return (
+            f"That configuration version came from repository {repository}, not the workspace's repository "
+            f"{workspace.get('vcs_repo') or '(none)'}, so a run on it can only plan."
+        )
     branch = str(vcs.get("branch") or "")
     tracked = str(workspace.get("tracked_branch") or "")
     if branch and branch == tracked:

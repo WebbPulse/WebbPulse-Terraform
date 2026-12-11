@@ -29,6 +29,7 @@ V1_RUNS = "/api/v1/runs"
 V2 = "/api/v2"
 JSON_API = "application/vnd.api+json"
 REPO = "WebbPulse/WebbPulse-Platform"
+OTHER_REPO = "WebbPulse/WebbPulse-Organization"
 TASK_TOKEN = "plan-only-confirm-task-token"
 
 
@@ -49,6 +50,7 @@ def _config_version(
     branch: str | None = None,
     pr_number: int | None = None,
     speculative: bool | None = None,
+    repo: str = REPO,
 ) -> str:
     """Store an uploaded config version row the way ingest or an upload leaves it, and return its id."""
     config_version_id = f"cv-01M9F5FQWF4RREEHBPSTYANH{suffix}"
@@ -63,7 +65,7 @@ def _config_version(
     }
     if source != "api":
         item["vcs"] = {
-            "repo": REPO,
+            "repo": repo,
             "sha": "a" * 40,
             "branch": branch,
             "pr_number": pr_number,
@@ -209,6 +211,34 @@ def test_both_apis_apply_a_push_to_the_tracked_branch(auth_client, vcs_workspace
     assert v2.json()["data"]["attributes"]["plan-only"] is False
 
 
+def test_both_apis_refuse_to_apply_a_pull_request_version_missing_its_number(auth_client, vcs_workspace, state_machine):
+    """A `vcs_pr` row is refused on its source alone, even without `speculative` or a pull request number."""
+    workspace_id = vcs_workspace["workspace_id"]
+    config_version_id = _config_version(workspace_id, "R1", source="vcs_pr", branch="main", speculative=False)
+
+    v1 = _refused_v1(_v1(auth_client, workspace_id, config_version_id, plan_only=False))
+    v2 = _refused_v2(_v2(auth_client, workspace_id, config_version_id, **{"auto-apply": True}))
+
+    assert "pull request" in v1
+    assert "pull request" in v2
+    assert _runs_on(workspace_id) == []
+
+
+def test_both_apis_refuse_to_apply_a_push_from_another_repository(auth_client, vcs_workspace, state_machine):
+    """A tracked branch push from a repository the workspace no longer binds only plans."""
+    workspace_id = vcs_workspace["workspace_id"]
+    config_version_id = _config_version(
+        workspace_id, "R2", source="vcs_push", branch="main", speculative=False, repo=OTHER_REPO
+    )
+
+    v1 = _refused_v1(_v1(auth_client, workspace_id, config_version_id, plan_only=False))
+    v2 = _refused_v2(_v2(auth_client, workspace_id, config_version_id, **{"auto-apply": True}))
+
+    assert f"repository {OTHER_REPO}" in v1
+    assert f"repository {OTHER_REPO}" in v2
+    assert _runs_on(workspace_id) == []
+
+
 def test_a_role_check_on_a_pull_request_config_version_is_plan_only_and_allowed(vcs_workspace, state_machine):
     """A run role check is always plan only, so the refusal never reaches it."""
     workspace_id = vcs_workspace["workspace_id"]
@@ -244,6 +274,38 @@ def test_a_role_check_on_a_pull_request_config_version_is_plan_only_and_allowed(
         ({}, {"vcs_repo": REPO, "tracked_branch": "main"}, True),
         ({"source": "aws_connect"}, {"vcs_repo": REPO, "tracked_branch": "main"}, True),
         ({"source": "vcs_push", "vcs": {"branch": "main"}}, {"vcs_repo": REPO, "tracked_branch": "main"}, False),
+        (
+            {"source": "vcs_pr", "vcs": {"repo": REPO, "branch": "main"}},
+            {"vcs_repo": REPO, "tracked_branch": "main"},
+            True,
+        ),
+        ({"source": "vcs_pr"}, {"tracked_branch": "main"}, True),
+        (
+            {"source": "vcs_push", "vcs": {"repo": OTHER_REPO, "branch": "main"}},
+            {"vcs_repo": REPO, "tracked_branch": "main"},
+            True,
+        ),
+        ({"source": "vcs_push", "vcs": {"repo": REPO, "branch": "main"}}, {"tracked_branch": "main"}, True),
+        (
+            {"source": "vcs_push", "vcs": {"repo": REPO.upper(), "branch": "main"}},
+            {"vcs_repo": REPO, "tracked_branch": "main"},
+            False,
+        ),
+        (
+            {"source": "vcs_push", "vcs": {"repo": REPO, "repository_id": "2", "branch": "main"}},
+            {"vcs_repo": REPO, "vcs_repository_id": "1", "tracked_branch": "main"},
+            True,
+        ),
+        (
+            {"source": "vcs_push", "vcs": {"repo": OTHER_REPO, "repository_id": "1", "branch": "main"}},
+            {"vcs_repo": REPO, "vcs_repository_id": "1", "tracked_branch": "main"},
+            False,
+        ),
+        (
+            {"source": "vcs_push", "vcs": {"repo": OTHER_REPO, "repository_id": "1", "branch": "main"}},
+            {"vcs_repo": REPO, "tracked_branch": "main"},
+            True,
+        ),
     ],
 )
 def test_apply_refusal(config_version: dict[str, Any], workspace: dict[str, Any], refused: bool) -> None:
