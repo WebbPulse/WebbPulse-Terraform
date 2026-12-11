@@ -286,6 +286,70 @@ def test_the_bundle_carries_decrypted_variables(auth_client, runner_client, crea
     assert body["terraform_variables"]["region"] == "us-west-2"
 
 
+def _put_variable(auth_client, workspace_id: str, key: str, **body: Any) -> None:
+    """Store one workspace variable through the API."""
+    response = auth_client.put(f"/api/v1/workspaces/{workspace_id}/variables/{key}", json=body)
+    assert response.status_code in (200, 201), response.text
+
+
+def test_the_bundle_flags_exactly_the_sensitive_variables(auth_client, runner_client, created_run, workspace):
+    """Sensitive keys are listed by category, HCL ones under terraform, and plain values are left unflagged."""
+    workspace_id = workspace["workspace_id"]
+    _put_variable(auth_client, workspace_id, "db_password", value="hunter22", category="terraform", sensitive=True)
+    _put_variable(
+        auth_client, workspace_id, "secrets", value='{ a = "one" }', category="terraform", hcl=True, sensitive=True
+    )
+    _put_variable(auth_client, workspace_id, "GITHUB_TOKEN", value="ghs_example", category="env", sensitive=True)
+    _put_variable(auth_client, workspace_id, "environment", value="staging", category="terraform", sensitive=False)
+    _put_variable(auth_client, workspace_id, "tags", value='{ env = "staging" }', category="terraform", hcl=True)
+    _put_variable(auth_client, workspace_id, "TF_LOG", value="full", category="env", sensitive=False)
+
+    body = runner_client.get(f"{BASE}/{created_run['run_id']}/bundle").json()
+
+    assert body["sensitive_variables"] == {"terraform": ["db_password", "secrets"], "env": ["GITHUB_TOKEN"]}
+    assert body["terraform_variables"]["environment"] == "staging"
+    assert body["hcl_variables"]["secrets"] == '{ a = "one" }'
+
+
+def test_the_bundle_flags_a_variable_made_sensitive_after_it_was_plain(
+    auth_client, runner_client, created_run, workspace
+):
+    """The flag is read with the value, so a variable turned sensitive is flagged on the next bundle."""
+    workspace_id = workspace["workspace_id"]
+    _put_variable(auth_client, workspace_id, "api_key_id", value="abcd1234", category="terraform", sensitive=False)
+    before = runner_client.get(f"{BASE}/{created_run['run_id']}/bundle").json()["sensitive_variables"]
+    _put_variable(auth_client, workspace_id, "api_key_id", value="abcd1234", category="terraform", sensitive=True)
+
+    after = runner_client.get(f"{BASE}/{created_run['run_id']}/bundle").json()["sensitive_variables"]
+
+    assert before == {"terraform": [], "env": []}
+    assert after == {"terraform": ["api_key_id"], "env": []}
+
+
+def test_every_bundled_variable_is_flagged_unless_stored_plain(auth_client, runner_client, created_run, workspace):
+    """No key reaches the runner unflagged without a plain row behind it, so nothing unknown is unmasked."""
+    workspace_id = workspace["workspace_id"]
+    _put_variable(auth_client, workspace_id, "region", value="us-west-2", category="terraform", sensitive=False)
+    _put_variable(auth_client, workspace_id, "sealed", value="s3cr3t-value", category="terraform", sensitive=True)
+    _put_variable(auth_client, workspace_id, "SEALED_ENV", value="s3cr3t-env", category="env", sensitive=True)
+    _put_variable(
+        auth_client, workspace_id, "sealed_hcl", value='["x"]', category="terraform", hcl=True, sensitive=True
+    )
+
+    body = runner_client.get(f"{BASE}/{created_run['run_id']}/bundle").json()
+    listed = {
+        item["key"]: item for item in auth_client.get(f"/api/v1/workspaces/{workspace_id}/variables").json()["items"]
+    }
+    flags = body["sensitive_variables"]
+
+    for key in [*body["terraform_variables"], *body["hcl_variables"]]:
+        assert (key in flags["terraform"]) is bool(listed[key]["sensitive"])
+    for key in body["environment_variables"]:
+        assert (key in flags["env"]) is bool(listed[key]["sensitive"])
+    assert set(flags["terraform"]) == {"sealed", "sealed_hcl"}
+    assert flags["env"] == ["SEALED_ENV"]
+
+
 def test_the_bundle_carries_only_the_read_direction(runner_client, created_run):
     """The bundle mints the plan download and no upload.
 

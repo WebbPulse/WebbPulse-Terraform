@@ -2133,7 +2133,8 @@ def run_bundle(run_id: str, *, settings: Settings | None = None) -> dict[str, An
     )
 
     phase = _phase_for_status(str(run.get("status", "")))
-    variables = workspace_reads.resolved_variables(workspace_id, settings=resolved)
+    resolved_variables = workspace_reads.resolve_variables(workspace_id, settings=resolved)
+    variables = resolved_variables.values
     region = resolved.AWS_REGION_NAME
     endpoint = resolved.s3_endpoint_url
     workspace_state_key = state_key(workspace_id)
@@ -2183,6 +2184,7 @@ def run_bundle(run_id: str, *, settings: Settings | None = None) -> dict[str, An
         "terraform_variables": variables["terraform"],
         "hcl_variables": variables["hcl"],
         "environment_variables": variables["env"],
+        "sensitive_variables": resolved_variables.sensitive,
         "artifacts": _artifacts(run_id, phase, settings=resolved),
         "registry": registry_credentials.issue(run, settings=resolved),
         "api": api_credentials.issue(run, workspace, settings=resolved),

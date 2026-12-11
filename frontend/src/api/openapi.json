@@ -3799,6 +3799,9 @@
             "title": "Run Variables",
             "type": "object"
           },
+          "sensitive_variables": {
+            "$ref": "#/components/schemas/SensitiveVariables"
+          },
           "target_addrs": {
             "default": [],
             "items": {
@@ -3847,6 +3850,7 @@
           "aws_credentials",
           "terraform_variables",
           "environment_variables",
+          "sensitive_variables",
           "artifacts"
         ],
         "title": "RunBundle",
@@ -4779,6 +4783,31 @@
           "headers"
         ],
         "title": "RunnerTokenRequest",
+        "type": "object"
+      },
+      "SensitiveVariables": {
+        "description": "The keys of the workspace variables whose values the runner masks in its logs.\n\n`terraform` covers both `terraform_variables` and `hcl_variables`. A key in\nneither list is shown unless its name looks like a credential.",
+        "properties": {
+          "env": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Env",
+            "type": "array"
+          },
+          "terraform": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Terraform",
+            "type": "array"
+          }
+        },
+        "required": [
+          "terraform",
+          "env"
+        ],
+        "title": "SensitiveVariables",
         "type": "object"
       },
       "StateVersion": {

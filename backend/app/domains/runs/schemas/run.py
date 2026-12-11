@@ -434,6 +434,17 @@ class ArtifactUpload(BaseModel):
     expires_in: int
 
 
+class SensitiveVariables(BaseModel):
+    """The keys of the workspace variables whose values the runner masks in its logs.
+
+    `terraform` covers both `terraform_variables` and `hcl_variables`. A key in
+    neither list is shown unless its name looks like a credential.
+    """
+
+    terraform: list[str]
+    env: list[str]
+
+
 class RunBundle(BaseModel):
     """Everything the runner needs for one phase of one run.
 
@@ -469,6 +480,9 @@ class RunBundle(BaseModel):
     """Terraform variables whose values are HCL expressions, which the runner
     writes to a native tfvars file for the engine to parse."""
     environment_variables: dict[str, str]
+    sensitive_variables: SensitiveVariables
+    """Which workspace variables are sensitive, read from the same rows as their
+    values. A runner given a bundle without it masks every variable value."""
     artifacts: Artifacts
     registry: Optional[RegistryCredentials] = None
     """The private registry credential for `terraform init`, absent where no registry

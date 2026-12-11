@@ -3455,6 +3455,7 @@ export interface components {
             run_variables?: {
                 [key: string]: string;
             };
+            sensitive_variables: components["schemas"]["SensitiveVariables"];
             /**
              * Target Addrs
              * @default []
@@ -3876,6 +3877,19 @@ export interface components {
             headers: {
                 [key: string]: string;
             };
+        };
+        /**
+         * SensitiveVariables
+         * @description The keys of the workspace variables whose values the runner masks in its logs.
+         *
+         *     `terraform` covers both `terraform_variables` and `hcl_variables`. A key in
+         *     neither list is shown unless its name looks like a credential.
+         */
+        SensitiveVariables: {
+            /** Env */
+            env: string[];
+            /** Terraform */
+            terraform: string[];
         };
         /**
          * StateVersion
