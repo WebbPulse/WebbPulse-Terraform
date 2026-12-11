@@ -41,4 +41,8 @@ external_run_role_arns = [
   "arn:aws:iam::105223175157:role/Omnissiah-staging-Terraform-Plan",
   "arn:aws:iam::007773500034:role/WebbPulse-Mail-Terraform",
   "arn:aws:iam::007773500034:role/WebbPulse-Mail-Terraform-Plan",
+  "arn:aws:iam::860922940110:role/Watchlamp-Terraform",
+  "arn:aws:iam::860922940110:role/Watchlamp-Terraform-Plan",
+  "arn:aws:iam::774098480052:role/Watchlamp-staging-Terraform",
+  "arn:aws:iam::774098480052:role/Watchlamp-staging-Terraform-Plan",
 ]
