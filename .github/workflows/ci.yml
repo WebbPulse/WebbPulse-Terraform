@@ -18,6 +18,7 @@ jobs:
   changes:
     name: Detect changed paths
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     outputs:
       backend: ${{ steps.filter.outputs.backend }}
       frontend: ${{ steps.filter.outputs.frontend }}
@@ -62,6 +63,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.backend == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     permissions:
       contents: read
     outputs:
@@ -144,6 +146,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.api-contract == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: read
       id-token: write
@@ -244,6 +247,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.runner == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     permissions:
       contents: read
     steps:
@@ -279,6 +283,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.terraform == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - name: Check out the repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -370,6 +375,14 @@ jobs:
     with:
       tooling-ref: e754c2053e5b6411c0ab7faf47aa1f2dfb898dff
 
+  workflow-lint:
+    name: Workflow lint
+    permissions:
+      contents: read
+    uses: WebbPulse/.github/.github/workflows/workflow-lint.yml@e754c2053e5b6411c0ab7faf47aa1f2dfb898dff # v3.54.0
+    with:
+      tooling-ref: e754c2053e5b6411c0ab7faf47aa1f2dfb898dff
+
   all-checks-passed:
     name: all-checks-passed
     runs-on: ubuntu-latest
@@ -386,6 +399,7 @@ jobs:
       - e2e-local
       - dependency-pins
       - standards
+      - workflow-lint
     if: always()
     steps:
       - name: Fail unless every upstream job passed, and every job whose area changed ran
