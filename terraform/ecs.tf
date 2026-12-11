@@ -15,7 +15,7 @@ locals {
     {
       sid       = "ReadWriteProviderMirror"
       actions   = ["s3:GetObject", "s3:PutObject"]
-      resources = ["${module.provider_mirror.bucket_arn}/providers/*"]
+      resources = ["${module.provider_mirror.bucket_arn}/providers/*", "${module.provider_mirror.bucket_arn}/engines/*"]
     },
     {
       sid       = "ListProviderMirror"

@@ -148,7 +148,7 @@ variable "runner_task_memory" {
 }
 
 variable "provider_mirror_retention_days" {
-  description = "Days before a provider package in the runner's provider mirror expires; the next run that installs it keeps it again"
+  description = "Days before a provider package or pinned engine release in the runner's provider mirror expires; the next run that installs it keeps it again"
   type        = number
   default     = 90
 
