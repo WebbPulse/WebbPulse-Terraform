@@ -15,7 +15,7 @@ value moved to another row, another key or another purpose fails to authenticate
 from __future__ import annotations
 
 import base64
-from typing import Any, Final
+from typing import TYPE_CHECKING, Any, Final
 
 from pydantic import SecretStr
 from webbpulse.identity.crypto import (
@@ -27,7 +27,10 @@ from webbpulse.identity.crypto import (
 )
 from webbpulse.security import derive_key as _hkdf
 
-from ..composition.settings import Settings, get_settings
+from app.common.composition.settings import Settings, get_settings
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
 
 VARIABLE_PURPOSE: Final = "terraform-variable"
 """The `purpose` half of the encryption context, so a sealed variable value can
@@ -43,7 +46,7 @@ CIPHERTEXT_FIELDS: Final = ("secret_ciphertext", "secret_nonce", "wrapped_data_k
 """The stored attributes a sealed value occupies. None is a secret on its own."""
 
 
-class MasterKeyUnavailable(Exception):
+class MasterKeyUnavailableError(Exception):
     """No usable `variables_master_key` for this environment.
 
     Raised rather than falling back to a plaintext write, because a sensitive
@@ -56,17 +59,20 @@ def _master_key(settings: Settings) -> bytes:
     """The decoded HKDF master key, or a named failure."""
     configured = settings.variables_master_key()
     if not configured:
-        raise MasterKeyUnavailable(
+        msg = (
             "No variables_master_key is configured. Set VARIABLES_MASTER_KEY or add the "
             "entry to the APP_SECRETS_ARN secret; a sensitive variable is never stored in "
             "the clear."
         )
+        raise MasterKeyUnavailableError(msg)
     try:
         raw = base64.b64decode(configured.encode("ascii"), validate=True)
     except Exception as error:
-        raise MasterKeyUnavailable(f"variables_master_key is not valid base64: {error}") from error
+        msg = f"variables_master_key is not valid base64: {error}"
+        raise MasterKeyUnavailableError(msg) from error
     if len(raw) != MASTER_KEY_BYTES:
-        raise MasterKeyUnavailable(f"variables_master_key decodes to {len(raw)} bytes, expected {MASTER_KEY_BYTES}.")
+        msg = f"variables_master_key decodes to {len(raw)} bytes, expected {MASTER_KEY_BYTES}."
+        raise MasterKeyUnavailableError(msg)
     return raw
 
 
@@ -74,7 +80,7 @@ def envelope(purpose: str = VARIABLE_PURPOSE, settings: Settings | None = None) 
     """The envelope sealing this environment's secrets of one purpose.
 
     The master key is checked here, so a missing or malformed one is this module's
-    `MasterKeyUnavailable` before anything is sealed or opened.
+    `MasterKeyUnavailableError` before anything is sealed or opened.
 
     Args:
         purpose: The kind of secret, bound into every derived key.
@@ -84,7 +90,7 @@ def envelope(purpose: str = VARIABLE_PURPOSE, settings: Settings | None = None) 
         An envelope that reads and writes the stored `secret-hkdf-v1` format.
 
     Raises:
-        MasterKeyUnavailable: No usable master key is configured.
+        MasterKeyUnavailableError: No usable master key is configured.
     """
     resolved = settings or get_settings()
     _master_key(resolved)
@@ -101,7 +107,7 @@ def derive_key(purpose: str, settings: Settings | None = None) -> bytes:
     `webbpulse.security.derive_key` is unchanged.
 
     Raises:
-        MasterKeyUnavailable: No usable master key is configured.
+        MasterKeyUnavailableError: No usable master key is configured.
     """
     master = _master_key(settings or get_settings())
     return _hkdf(master, f"{DERIVED_KEY_INFO_PREFIX}{purpose}", length=DERIVED_KEY_BYTES)
@@ -120,7 +126,7 @@ def seal(value: str, *, workspace_id: str, key: str, settings: Settings | None =
     return sealed.as_item()
 
 
-def open_sealed(item: Any, *, workspace_id: str, key: str, settings: Settings | None = None) -> str:
+def open_sealed(item: Mapping[str, Any], *, workspace_id: str, key: str, settings: Settings | None = None) -> str:
     """Open one sealed value from its stored row.
 
     Raises:
@@ -129,7 +135,8 @@ def open_sealed(item: Any, *, workspace_id: str, key: str, settings: Settings | 
     """
     sealed = SealedSecret.from_item(item)
     if sealed is None:
-        raise EnvelopeDecryptionFailed("the stored variable carries no usable ciphertext")
+        msg = "the stored variable carries no usable ciphertext"
+        raise EnvelopeDecryptionFailed(msg)
     plaintext = envelope(VARIABLE_PURPOSE, settings).open(sealed, context=_context_subject(workspace_id, key))
     return plaintext.decode("utf-8")
 
@@ -140,7 +147,7 @@ __all__ = [
     "DERIVED_KEY_INFO_PREFIX",
     "VARIABLE_PURPOSE",
     "EnvelopeDecryptionFailed",
-    "MasterKeyUnavailable",
+    "MasterKeyUnavailableError",
     "derive_key",
     "envelope",
     "open_sealed",

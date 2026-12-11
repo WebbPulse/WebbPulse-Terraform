@@ -19,7 +19,8 @@ from webbpulse.events import BATCH_FAILURES_KEY, FAILURE_ITEM_KEY, events_path
 from app.common.composition import settings as settings_module
 from app.common.composition.wiring import build_domain_app
 from app.common.db import repositories
-from app.common.workspaces import aws_connect
+from app.common.workspaces import aws_connect, run_role_check
+from app.domains.runs import service
 from app.domains.runs.consumers import aws_connect as consumer
 from app.domains.workspaces import quick_setup
 from tests.conftest import RUN_ROLE_NAME_PREFIX, WORKSPACE_PAYLOAD
@@ -92,7 +93,7 @@ def _plan_role(workspace_id: str, account: str = ACCOUNT) -> str:
     return f"arn:aws:iam::{account}:role/{RUN_ROLE_NAME_PREFIX}plan/plan-{workspace_id.removeprefix('ws-')}"
 
 
-def _request(
+def _request(  # noqa: PLR0913
     kind: str,
     workspace_id: str,
     token: str,
@@ -181,7 +182,8 @@ def test_quick_setup_without_an_account_reports_back(auth_client):
     assert auth_client.get(f"/api/v1/workspaces/{workspace_id}").json()["run_role_arn"] in (None, "")
 
 
-def test_template_carries_the_connection_resource(settings):
+@pytest.mark.usefixtures("settings")
+def test_template_carries_the_connection_resource():
     """With a topic configured the template reports back to it through a custom resource."""
     template = quick_setup.template_body(settings_module.get_settings())
     resource = template["Resources"]["Connection"]
@@ -201,7 +203,8 @@ def test_template_without_a_topic_has_no_connection(monkeypatch):
     assert "ConnectToken" not in template["Parameters"]
 
 
-def test_create_connects_and_starts_the_verification_run(auth_client, answers, state_machine):
+@pytest.mark.usefixtures("state_machine")
+def test_create_connects_and_starts_the_verification_run(auth_client, answers):
     """A valid create takes the role at once, consumes the token and verifies with a plan only run."""
     workspace_id = _workspace(auth_client)["workspace_id"]
     token = _token(auth_client, workspace_id)
@@ -229,7 +232,8 @@ def test_create_connects_and_starts_the_verification_run(auth_client, answers, s
     assert ACCOUNT in run["message"]
 
 
-def test_create_beside_a_working_role_stages_it(auth_client, answers, state_machine):
+@pytest.mark.usefixtures("state_machine")
+def test_create_beside_a_working_role_stages_it(auth_client, answers):
     """A workspace already running as another role keeps it until the check run proves the new one."""
     workspace_id = _workspace(auth_client, with_role=True)["workspace_id"]
     token = _token(auth_client, workspace_id)
@@ -245,7 +249,8 @@ def test_create_beside_a_working_role_stages_it(auth_client, answers, state_mach
     assert run["run_role_check"] is True
 
 
-def test_create_with_no_config_uses_a_starter(auth_client, answers, state_machine):
+@pytest.mark.usefixtures("answers", "state_machine")
+def test_create_with_no_config_uses_a_starter(auth_client):
     """A workspace with no upload still verifies, from a starter config the consumer writes."""
     workspace_id = _workspace(auth_client)["workspace_id"]
     token = _token(auth_client, workspace_id)
@@ -260,7 +265,8 @@ def test_create_with_no_config_uses_a_starter(auth_client, answers, state_machin
     assert config["source"] == "aws_connect"
 
 
-def test_create_uses_the_latest_upload(auth_client, answers, state_machine, uploaded_config_version, workspace):
+@pytest.mark.usefixtures("answers", "state_machine")
+def test_create_uses_the_latest_upload(auth_client, uploaded_config_version, workspace):
     """A workspace with an upload verifies against it rather than a starter."""
     workspace_id = workspace["workspace_id"]
     token = _token(auth_client, workspace_id)
@@ -271,7 +277,8 @@ def test_create_uses_the_latest_upload(auth_client, answers, state_machine, uplo
     assert run["config_version_id"] == uploaded_config_version["config_version_id"]
 
 
-def test_a_retried_create_answers_again_without_reconnecting(auth_client, answers, state_machine):
+@pytest.mark.usefixtures("state_machine")
+def test_a_retried_create_answers_again_without_reconnecting(auth_client, answers):
     """The same request delivered twice answers SUCCESS with the same id and starts one run."""
     workspace_id = _workspace(auth_client)["workspace_id"]
     token = _token(auth_client, workspace_id)
@@ -287,7 +294,8 @@ def test_a_retried_create_answers_again_without_reconnecting(auth_client, answer
     assert _row(workspace_id)["aws_connection"]["run_id"] == run_id
 
 
-def test_a_used_token_cannot_connect_another_stack(auth_client, answers, state_machine):
+@pytest.mark.usefixtures("state_machine")
+def test_a_used_token_cannot_connect_another_stack(auth_client, answers):
     """The token is single use: a second stack carrying it is refused and rolls back."""
     workspace_id = _workspace(auth_client)["workspace_id"]
     token = _token(auth_client, workspace_id)
@@ -381,7 +389,8 @@ def _connected(auth_client, answers) -> tuple[str, str, str]:
     return workspace_id, token, answers["sent"][-1]["body"]["PhysicalResourceId"]
 
 
-def test_delete_disconnects_the_stack_that_connected(auth_client, answers, state_machine):
+@pytest.mark.usefixtures("state_machine")
+def test_delete_disconnects_the_stack_that_connected(auth_client, answers):
     """Deleting the connecting stack forgets its role and reads disconnected."""
     workspace_id, token, physical_id = _connected(auth_client, answers)
 
@@ -393,7 +402,8 @@ def test_delete_disconnects_the_stack_that_connected(auth_client, answers, state
     assert row["aws_connection"]["status"] == "disconnected"
 
 
-def test_delete_after_the_role_changed_keeps_the_new_role(auth_client, answers, state_machine):
+@pytest.mark.usefixtures("state_machine")
+def test_delete_after_the_role_changed_keeps_the_new_role(auth_client, answers):
     """A person who moved the workspace to another role does not lose it when the old stack goes."""
     workspace_id, token, physical_id = _connected(auth_client, answers)
     replacement = WORKSPACE_PAYLOAD["run_role_arn"]
@@ -407,7 +417,8 @@ def test_delete_after_the_role_changed_keeps_the_new_role(auth_client, answers, 
     assert _row(workspace_id)["run_role_arn"] == replacement
 
 
-def test_delete_of_an_unrelated_stack_changes_nothing(auth_client, answers, state_machine):
+@pytest.mark.usefixtures("state_machine")
+def test_delete_of_an_unrelated_stack_changes_nothing(auth_client, answers):
     """A physical id this workspace never answered is a no-op SUCCESS."""
     workspace_id, token, _ = _connected(auth_client, answers)
 
@@ -424,7 +435,8 @@ def test_delete_of_a_refused_create_answers_success(auth_client, answers):
     assert answers["sent"][0]["body"]["Status"] == "SUCCESS"
 
 
-def test_an_unchanged_update_keeps_the_connection(auth_client, answers, state_machine):
+@pytest.mark.usefixtures("state_machine")
+def test_an_unchanged_update_keeps_the_connection(auth_client, answers):
     """A stack update that leaves the connection as recorded answers SUCCESS with the same id."""
     workspace_id, token, physical_id = _connected(auth_client, answers)
     properties = _request("Create", workspace_id, token)["ResourceProperties"]
@@ -438,7 +450,8 @@ def test_an_unchanged_update_keeps_the_connection(auth_client, answers, state_ma
     assert answer["PhysicalResourceId"] == physical_id
 
 
-def test_an_update_to_another_account_is_refused(auth_client, answers, state_machine):
+@pytest.mark.usefixtures("state_machine")
+def test_an_update_to_another_account_is_refused(auth_client, answers):
     """The same token cannot carry the connection to a role in another account."""
     workspace_id, token, physical_id = _connected(auth_client, answers)
     old = _request("Create", workspace_id, token)["ResourceProperties"]
@@ -459,7 +472,8 @@ def test_an_update_to_another_account_is_refused(auth_client, answers, state_mac
     assert _row(workspace_id)["run_role_arn"] == _role(workspace_id)
 
 
-def test_an_update_to_another_workspace_is_refused(auth_client, answers, state_machine):
+@pytest.mark.usefixtures("state_machine")
+def test_an_update_to_another_workspace_is_refused(auth_client, answers):
     """A connected stack cannot be pointed at a different workspace."""
     workspace_id, token, physical_id = _connected(auth_client, answers)
     other_id = _workspace(auth_client, name="other")["workspace_id"]
@@ -474,7 +488,8 @@ def test_an_update_to_another_workspace_is_refused(auth_client, answers, state_m
     assert _row(other_id)["aws_connection"]["status"] == "waiting"
 
 
-def test_an_update_with_a_fresh_token_reconnects(auth_client, answers, state_machine):
+@pytest.mark.usefixtures("state_machine")
+def test_an_update_with_a_fresh_token_reconnects(auth_client, answers):
     """A new link applied as an update to the same stack connects again under the same id."""
     workspace_id, token, physical_id = _connected(auth_client, answers)
     old = _request("Create", workspace_id, token)["ResourceProperties"]
@@ -489,7 +504,8 @@ def test_an_update_with_a_fresh_token_reconnects(auth_client, answers, state_mac
     assert _row(workspace_id)["pending_run_role_arn"] == _role(workspace_id)
 
 
-def test_a_stack_with_the_current_trust_needs_no_reconnect(auth_client, answers, state_machine):
+@pytest.mark.usefixtures("answers", "state_machine")
+def test_a_stack_with_the_current_trust_needs_no_reconnect(auth_client):
     """A create from the current template records its trust version and shows no reconnect."""
     workspace_id = _workspace(auth_client)["workspace_id"]
     _handle(_request("Create", workspace_id, _token(auth_client, workspace_id)))
@@ -498,7 +514,8 @@ def test_a_stack_with_the_current_trust_needs_no_reconnect(auth_client, answers,
     assert auth_client.get(f"/api/v1/workspaces/{workspace_id}").json()["run_role_reconnect_required"] is False
 
 
-def test_a_stack_from_an_older_template_requires_a_reconnect(auth_client, answers, state_machine):
+@pytest.mark.usefixtures("answers", "state_machine")
+def test_a_stack_from_an_older_template_requires_a_reconnect(auth_client):
     """A stack whose trust predates the vending role still trusts the runner task roles, so it must be updated."""
     workspace_id = _workspace(auth_client)["workspace_id"]
     _handle(_request("Create", workspace_id, _token(auth_client, workspace_id), trust_version=None))
@@ -506,7 +523,8 @@ def test_a_stack_from_an_older_template_requires_a_reconnect(auth_client, answer
     assert auth_client.get(f"/api/v1/workspaces/{workspace_id}").json()["run_role_reconnect_required"] is True
 
 
-def test_updating_an_old_stack_to_the_current_template_clears_the_reconnect(auth_client, answers, state_machine):
+@pytest.mark.usefixtures("state_machine")
+def test_updating_an_old_stack_to_the_current_template_clears_the_reconnect(auth_client, answers):
     """An in place update with the current template records the new trust version."""
     workspace_id = _workspace(auth_client)["workspace_id"]
     token = _token(auth_client, workspace_id)
@@ -573,18 +591,19 @@ def test_a_refused_answer_raises_for_a_retry(auth_client, answers):
     """A bucket that refuses the PUT raises, so SQS redelivers the request."""
     workspace_id = _workspace(auth_client)["workspace_id"]
     answers["reply"]["status"] = 403
-    with pytest.raises(consumer.ResponseFailed):
+    with pytest.raises(consumer.ResponseFailedError):
         _handle(_request("Create", workspace_id, "wct_bad"))
 
 
 @pytest.fixture
-def events_client(settings):
+def events_client(settings):  # noqa: ARG001
     """A client over the runs function, where the consumer route lives."""
     with TestClient(build_domain_app("runs", settings=settings_module.get_settings())) as client:
         yield client
 
 
-def test_the_event_route_dispatches_connect_requests(auth_client, answers, state_machine, events_client):
+@pytest.mark.usefixtures("state_machine")
+def test_the_event_route_dispatches_connect_requests(auth_client, answers, events_client):
     """A raw CloudFormation request on the shared route reaches this consumer."""
     workspace_id = _workspace(auth_client)["workspace_id"]
     token = _token(auth_client, workspace_id)
@@ -627,7 +646,6 @@ def _verifying(auth_client, *, with_role: bool = False) -> tuple[str, str]:
 
 def _plan_succeeds(run_id: str) -> None:
     """Report a clean plan for a plan only run, which the API ends `planned_and_finished`."""
-    from app.domains.runs import service
 
     service.record_phase_result(
         run_id, {"phase": "plan", "exit_code": 0, "changes": {"add": 0, "change": 0, "destroy": 0}, "error": ""}
@@ -636,7 +654,6 @@ def _plan_succeeds(run_id: str) -> None:
 
 def _state_machine_errors(run_id: str, error: str) -> None:
     """End a run the way `MarkErrored` does, then settle it as the stream would."""
-    from app.domains.runs import service
 
     repositories.runs(settings_module.get_settings()).update(
         {"run_id": run_id},
@@ -647,7 +664,8 @@ def _state_machine_errors(run_id: str, error: str) -> None:
     assert service.settle_run(run_id) is not None
 
 
-def test_a_reported_stack_is_pending_verification(auth_client, answers, state_machine):
+@pytest.mark.usefixtures("answers", "state_machine")
+def test_a_reported_stack_is_pending_verification(auth_client):
     """Reporting back only says the role exists, so the connection waits on its run."""
     workspace_id, _run_id = _verifying(auth_client)
     connection = auth_client.get(f"/api/v1/workspaces/{workspace_id}").json()["aws_connection"]
@@ -656,7 +674,8 @@ def test_a_reported_stack_is_pending_verification(auth_client, answers, state_ma
     assert connection["verification_error"] is None
 
 
-def test_a_clean_verification_run_verifies_the_connection(auth_client, answers, state_machine):
+@pytest.mark.usefixtures("answers", "state_machine")
+def test_a_clean_verification_run_verifies_the_connection(auth_client):
     """The run finishing its plan is what shows the connection verified."""
     workspace_id, run_id = _verifying(auth_client)
     _plan_succeeds(run_id)
@@ -666,7 +685,8 @@ def test_a_clean_verification_run_verifies_the_connection(auth_client, answers, 
     assert connection["run_id"] == run_id
 
 
-def test_a_verification_run_that_errors_fails_the_connection(auth_client, answers, state_machine):
+@pytest.mark.usefixtures("answers", "state_machine")
+def test_a_verification_run_that_errors_fails_the_connection(auth_client):
     """A run that assumed the role but could not initialise shows failed, with why and which run."""
     workspace_id, run_id = _verifying(auth_client)
     _state_machine_errors(run_id, "The run failed with InitFailed.")
@@ -677,13 +697,14 @@ def test_a_verification_run_that_errors_fails_the_connection(auth_client, answer
     assert connection["run_id"] == run_id
 
 
-def test_a_verification_run_that_never_starts_fails_the_connection(auth_client, answers, state_machine, monkeypatch):
+@pytest.mark.usefixtures("state_machine")
+def test_a_verification_run_that_never_starts_fails_the_connection(auth_client, answers, monkeypatch):
     """The stack still succeeds, and the connection says the run did not start."""
-    from app.domains.runs import service
 
     def refused(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
         """Fail the way a throttled table would."""
-        raise RuntimeError("throttled")
+        msg = "throttled"
+        raise RuntimeError(msg)
 
     monkeypatch.setattr(service, "create_run", refused)
     workspace_id = _workspace(auth_client)["workspace_id"]
@@ -695,7 +716,8 @@ def test_a_verification_run_that_never_starts_fails_the_connection(auth_client, 
     assert connection["verification_error"] == consumer.VERIFY_START_FAILED_MESSAGE
 
 
-def test_a_later_clean_run_on_the_role_settles_a_failed_verification(auth_client, answers, state_machine):
+@pytest.mark.usefixtures("answers", "state_machine")
+def test_a_later_clean_run_on_the_role_settles_a_failed_verification(auth_client):
     """Fixing the cause and running again verifies the connection without reconnecting."""
     workspace_id, run_id = _verifying(auth_client)
     _state_machine_errors(run_id, "The run failed with InitFailed.")
@@ -710,7 +732,8 @@ def test_a_later_clean_run_on_the_role_settles_a_failed_verification(auth_client
     assert "verification_error" not in connection
 
 
-def test_a_later_failure_never_unverifies_a_connection(auth_client, answers, state_machine):
+@pytest.mark.usefixtures("answers", "state_machine")
+def test_a_later_failure_never_unverifies_a_connection(auth_client):
     """Once verified, an unrelated run failing is that run's problem, not the connection's."""
     workspace_id, run_id = _verifying(auth_client)
     _plan_succeeds(run_id)
@@ -724,7 +747,8 @@ def test_a_later_failure_never_unverifies_a_connection(auth_client, answers, sta
     assert connection["run_id"] == run_id
 
 
-def test_cancelling_the_verification_run_fails_the_verification(auth_client, answers, state_machine):
+@pytest.mark.usefixtures("answers", "state_machine")
+def test_cancelling_the_verification_run_fails_the_verification(auth_client):
     """A cancelled verification proves nothing, and says so rather than staying pending."""
     workspace_id, run_id = _verifying(auth_client)
     assert auth_client.post(f"/api/v1/runs/{run_id}/cancel").status_code == 200
@@ -733,9 +757,9 @@ def test_cancelling_the_verification_run_fails_the_verification(auth_client, ans
     assert "cancelled" in connection["verification_error"]
 
 
-def test_a_staged_role_whose_verification_run_errors_is_not_switched_to(auth_client, answers, state_machine):
+@pytest.mark.usefixtures("answers", "state_machine")
+def test_a_staged_role_whose_verification_run_errors_is_not_switched_to(auth_client):
     """Assuming the role is not enough: a verification that fails after AssumeRole keeps the working role."""
-    from app.common.workspaces import run_role_check
 
     workspace_id, run_id = _verifying(auth_client, with_role=True)
     _state_machine_errors(run_id, "The run failed with InitFailed.")
@@ -752,7 +776,8 @@ def test_a_staged_role_whose_verification_run_errors_is_not_switched_to(auth_cli
     assert pending["run_id"] == run_id
 
 
-def test_a_staged_role_whose_verification_run_finishes_is_switched_to(auth_client, answers, state_machine):
+@pytest.mark.usefixtures("answers", "state_machine")
+def test_a_staged_role_whose_verification_run_finishes_is_switched_to(auth_client):
     """The same run ending cleanly switches the workspace over and verifies the connection."""
     workspace_id, run_id = _verifying(auth_client, with_role=True)
     _plan_succeeds(run_id)
@@ -787,7 +812,8 @@ def test_template_offers_a_read_only_plan_role(settings):
     assert reported == {"Fn::If": ["CreatePlanRole", {"Fn::GetAtt": ["PlanRole", "Arn"]}, ""]}
 
 
-def test_create_with_a_plan_role_records_it(auth_client, answers, state_machine):
+@pytest.mark.usefixtures("state_machine")
+def test_create_with_a_plan_role_records_it(auth_client, answers):
     """A stack that reports a plan role connects it beside the run role, and runs stamp it."""
     workspace_id = _workspace(auth_client)["workspace_id"]
     token = _token(auth_client, workspace_id)
@@ -823,7 +849,8 @@ def test_a_plan_role_that_is_not_the_workspaces_is_refused(auth_client, answers,
     assert "plan_role_arn" not in _row(workspace_id)
 
 
-def test_a_staged_plan_role_moves_over_with_its_run_role(auth_client, answers, state_machine):
+@pytest.mark.usefixtures("answers", "state_machine")
+def test_a_staged_plan_role_moves_over_with_its_run_role(auth_client):
     """Beside a working role the plan role waits too, and switches over when the verification finishes."""
     workspace_id = _workspace(auth_client, with_role=True)["workspace_id"]
     token = _token(auth_client, workspace_id)
@@ -840,7 +867,8 @@ def test_a_staged_plan_role_moves_over_with_its_run_role(auth_client, answers, s
     assert row["plan_role_arn"] == _plan_role(workspace_id)
 
 
-def test_an_update_adds_and_removes_the_plan_role(auth_client, answers, state_machine):
+@pytest.mark.usefixtures("state_machine")
+def test_an_update_adds_and_removes_the_plan_role(auth_client, answers):
     """Updating the stack to create or drop the plan role follows it on the workspace."""
     workspace_id, token, physical_id = _connected(auth_client, answers)
     old = _request("Create", workspace_id, token)["ResourceProperties"]
@@ -875,7 +903,8 @@ def test_an_update_adds_and_removes_the_plan_role(auth_client, answers, state_ma
     assert not row["aws_connection"].get("plan_role_arn")
 
 
-def test_deleting_the_stack_forgets_its_plan_role(auth_client, answers, state_machine):
+@pytest.mark.usefixtures("state_machine")
+def test_deleting_the_stack_forgets_its_plan_role(auth_client, answers):
     """The plan role goes with the stack that created it."""
     workspace_id = _workspace(auth_client)["workspace_id"]
     token = _token(auth_client, workspace_id)
@@ -887,7 +916,8 @@ def test_deleting_the_stack_forgets_its_plan_role(auth_client, answers, state_ma
     assert "plan_role_arn" not in _row(workspace_id)
 
 
-def test_choosing_another_role_by_hand_drops_the_stack_plan_role(auth_client, answers, state_machine):
+@pytest.mark.usefixtures("answers", "state_machine")
+def test_choosing_another_role_by_hand_drops_the_stack_plan_role(auth_client):
     """A hand picked run role does not keep planning with the old stack's plan role."""
     workspace_id = _workspace(auth_client)["workspace_id"]
     token = _token(auth_client, workspace_id)

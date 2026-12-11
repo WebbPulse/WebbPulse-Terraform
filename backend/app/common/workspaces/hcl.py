@@ -1,4 +1,4 @@
-"""Write time checking of an HCL variable value, and how it reaches the engine.
+r"""Write time checking of an HCL variable value, and how it reaches the engine.
 
 No HCL parser is installed in this environment and none is added for this: the
 backend ships as a Lambda image and a parser would be a dependency carried by
@@ -40,7 +40,11 @@ _HEREDOC_START: Final = re.compile(r"<<-?([^\r\n<]+)\r?\n")
 up to the line end that holds no `<`, a superset that never starts a heredoc
 later in the line than the engine would."""
 
-_GO_SPACE: Final = "\t\n\v\f\r \x85\xa0                　"
+_GO_SPACE: Final = (
+    "\t\n\v\f\r \x85\xa0\u1680"
+    "\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a"
+    "\u2028\u2029\u202f\u205f\u3000"
+)
 """Exactly the characters Go's `bytes.TrimSpace` removes, which is how the engine
 compares a heredoc line to its marker. Python's `str.strip()` also removes
 U+001C to U+001F, which would end a heredoc a line before the engine does."""
@@ -48,7 +52,7 @@ U+001C to U+001F, which would end a heredoc a line before the engine does."""
 _VARIABLE_NAME: Final = re.compile(r"[A-Za-z_][A-Za-z0-9_-]*")
 
 
-class InvalidHcl(ValueError):
+class InvalidHclError(ValueError):
     """The value cannot be an HCL expression, whatever it would mean.
 
     The message is written for the person who typed the value and names nothing
@@ -60,10 +64,11 @@ class InvalidHcl(ValueError):
 def validate_name(key: str) -> None:
     """Refuse a key that cannot be written unquoted as a native tfvars attribute name."""
     if not _VARIABLE_NAME.fullmatch(key):
-        raise InvalidHcl("An HCL variable name must contain only letters, digits, underscores or hyphens.")
+        msg = "An HCL variable name must contain only letters, digits, underscores or hyphens."
+        raise InvalidHclError(msg)
 
 
-def validate(value: str) -> None:
+def validate(value: str) -> None:  # noqa: PLR0912, C901
     """Refuse a value that cannot parse as a single HCL expression.
 
     Scans once, stepping over strings, heredocs and comments the way the engine's
@@ -72,14 +77,16 @@ def validate(value: str) -> None:
     impossible and anything that could end its own assignment.
 
     Raises:
-        InvalidHcl: The expression is empty, overlong, has an unterminated string,
+        InvalidHclError: The expression is empty, overlong, has an unterminated string,
             heredoc, comment or interpolation, has unbalanced brackets, nests too
             deeply, or holds a top level `=`.
     """
     if len(value) > MAX_HCL_LENGTH:
-        raise InvalidHcl("The HCL expression is too long.")
+        msg = "The HCL expression is too long."
+        raise InvalidHclError(msg)
     if not value.strip():
-        raise InvalidHcl("An HCL expression cannot be empty.")
+        msg = "An HCL expression cannot be empty."
+        raise InvalidHclError(msg)
 
     stack: list[str] = []
     index = 0
@@ -101,7 +108,8 @@ def validate(value: str) -> None:
             and (index == 0 or value[index - 1] not in "=!<>")
             and not value.startswith("==", index)
         ):
-            raise InvalidHcl("An HCL value must be one expression, not an assignment.")
+            msg = "An HCL value must be one expression, not an assignment."
+            raise InvalidHclError(msg)
 
         heredoc = _HEREDOC_START.match(value, index)
         if heredoc is not None:
@@ -116,20 +124,24 @@ def validate(value: str) -> None:
             stack.append(character)
         elif character in _CLOSERS:
             if not stack or stack[-1] != _CLOSERS[character]:
-                raise InvalidHcl("The HCL expression has unbalanced brackets.")
+                msg = "The HCL expression has unbalanced brackets."
+                raise InvalidHclError(msg)
             stack.pop()
         index += 1
 
     if stack:
-        raise InvalidHcl("The HCL expression has unbalanced brackets.")
+        msg = "The HCL expression has unbalanced brackets."
+        raise InvalidHclError(msg)
     if not has_expression:
-        raise InvalidHcl("An HCL expression cannot contain only comments.")
+        msg = "An HCL expression cannot contain only comments."
+        raise InvalidHclError(msg)
 
 
 def _check_depth(depth: int) -> None:
     """Refuse nesting deep enough to threaten the interpreter's stack."""
     if depth > MAX_TEMPLATE_DEPTH:
-        raise InvalidHcl("The HCL expression has too many nested templates.")
+        msg = "The HCL expression has too many nested templates."
+        raise InvalidHclError(msg)
 
 
 def _skip_comment(value: str, index: int) -> int | None:
@@ -144,7 +156,8 @@ def _skip_comment(value: str, index: int) -> int | None:
     if value.startswith("/*", index):
         end = value.find("*/", index + 2)
         if end == -1:
-            raise InvalidHcl("The HCL expression has an unterminated comment.")
+            msg = "The HCL expression has an unterminated comment."
+            raise InvalidHclError(msg)
         return end + 2
     return None
 
@@ -162,10 +175,12 @@ def _skip_quoted(value: str, index: int, depth: int) -> int:
     while index < length:
         character = value[index]
         if character in "\r\n":
-            raise InvalidHcl("A quoted HCL string cannot span lines. Use a heredoc instead.")
+            msg = "A quoted HCL string cannot span lines. Use a heredoc instead."
+            raise InvalidHclError(msg)
         if character == "\\":
             if index + 1 >= length or value[index + 1] in "\r\n":
-                raise InvalidHcl("The HCL expression has an unterminated string.")
+                msg = "The HCL expression has an unterminated string."
+                raise InvalidHclError(msg)
             index += 2
             continue
         if value.startswith("$${", index) or value.startswith("%%{", index):
@@ -177,7 +192,8 @@ def _skip_quoted(value: str, index: int, depth: int) -> int:
         if character == '"':
             return index + 1
         index += 1
-    raise InvalidHcl("The HCL expression has an unterminated string.")
+    msg = "The HCL expression has an unterminated string."
+    raise InvalidHclError(msg)
 
 
 def _skip_interpolation(value: str, index: int, depth: int) -> int:
@@ -209,7 +225,8 @@ def _skip_interpolation(value: str, index: int, depth: int) -> int:
             if braces == 0:
                 return index + 1
         index += 1
-    raise InvalidHcl("The HCL expression has an unterminated interpolation.")
+    msg = "The HCL expression has an unterminated interpolation."
+    raise InvalidHclError(msg)
 
 
 def _skip_heredoc(value: str, index: int, marker: str, depth: int) -> int:
@@ -240,7 +257,8 @@ def _skip_heredoc(value: str, index: int, marker: str, depth: int) -> int:
         index += 1
     if at_line_start and value[line_start:].strip(_GO_SPACE) == marker:
         return length
-    raise InvalidHcl("The HCL expression has an unterminated heredoc.")
+    msg = "The HCL expression has an unterminated heredoc."
+    raise InvalidHclError(msg)
 
 
-__all__ = ["MAX_HCL_LENGTH", "MAX_TEMPLATE_DEPTH", "InvalidHcl", "validate", "validate_name"]
+__all__ = ["MAX_HCL_LENGTH", "MAX_TEMPLATE_DEPTH", "InvalidHclError", "validate", "validate_name"]

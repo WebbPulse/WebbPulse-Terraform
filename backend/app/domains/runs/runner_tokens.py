@@ -22,16 +22,29 @@ from __future__ import annotations
 
 import logging
 import re
-from datetime import datetime, timezone
-from typing import Any, Final, Mapping
+from datetime import UTC, datetime
+from http import HTTPStatus
+from typing import TYPE_CHECKING, Any, Final
 
+import boto3
+import urllib3
 from boto3.dynamodb.conditions import Attr
 from webbpulse.dynamodb import ConditionFailed
+from webbpulse.identity import api_keys
 
-from ...common.composition.settings import Settings, get_settings
-from ...common.core.auth import RUN_TOKEN_TENANT, RUNNER_SCOPE, api_key_store, revoke_run_key
-from ...common.db import repositories
+from app.common.composition.settings import Settings, get_settings
+from app.common.core.auth import RUN_TOKEN_TENANT, RUNNER_SCOPE, api_key_store, revoke_run_key
+from app.common.db import repositories
+
 from . import service
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
+
+    from mypy_boto3_ecs.client import ECSClient
+
+ARN_FIELD_COUNT: Final = 6
+"""The colon separated fields of an ARN: arn, partition, service, region, account and resource."""
 
 RUN_ID_HEADER: Final = "x-webbpulse-run-id"
 """The header that binds a signed identity request to one run."""
@@ -59,7 +72,7 @@ _ARN = re.compile(r"<Arn>([^<]+)</Arn>")
 _log = logging.getLogger(__name__)
 
 
-class ExchangeRefused(Exception):
+class ExchangeRefusedError(Exception):
     """The request did not prove a runner task of this run. Always answered as a 401."""
 
 
@@ -72,17 +85,17 @@ def _forwarded(run_id: str, headers: Mapping[str, str]) -> dict[str, str]:
     """The headers to replay, after checking they bind this run and sign that binding."""
     lowered = {name.lower(): value for name, value in headers.items() if name.lower() in FORWARDED_HEADERS}
     if lowered.get(RUN_ID_HEADER) != run_id:
-        raise ExchangeRefused("the signed request names another run")
+        msg = "the signed request names another run"
+        raise ExchangeRefusedError(msg)
     match = _SIGNED_HEADERS.search(lowered.get("authorization", ""))
     if match is None or RUN_ID_HEADER not in match.group(1).split(";"):
-        raise ExchangeRefused("the run id header is not signed")
+        msg = "the run id header is not signed"
+        raise ExchangeRefusedError(msg)
     return lowered
 
 
 def caller_arn(run_id: str, headers: Mapping[str, str], *, settings: Settings) -> str:
     """Replay the signed `GetCallerIdentity` to STS and return the caller's ARN."""
-    import urllib3
-
     forwarded = _forwarded(run_id, headers)
     response = urllib3.PoolManager(retries=False, timeout=urllib3.Timeout(total=10.0)).request(
         "POST",
@@ -90,11 +103,13 @@ def caller_arn(run_id: str, headers: Mapping[str, str], *, settings: Settings) -
         body=STS_BODY.encode(),
         headers=forwarded,
     )
-    if response.status != 200:
-        raise ExchangeRefused(f"STS answered {response.status}")
+    if response.status != HTTPStatus.OK:
+        msg = f"STS answered {response.status}"
+        raise ExchangeRefusedError(msg)
     match = _ARN.search(response.data.decode("utf-8", "replace"))
     if match is None:
-        raise ExchangeRefused("STS named no caller")
+        msg = "STS named no caller"
+        raise ExchangeRefusedError(msg)
     return match.group(1)
 
 
@@ -102,40 +117,46 @@ def runner_task_id(arn: str, *, settings: Settings) -> str:
     """The task id in a runner task role session ARN, refusing any other caller."""
     match = _ASSUMED_ROLE.match(arn)
     if match is None:
-        raise ExchangeRefused("the caller is not an assumed role session of a task")
+        msg = "the caller is not an assumed role session of a task"
+        raise ExchangeRefusedError(msg)
     account, role_name, task_id = match.groups()
     allowed = {
-        (role.split(":")[4], role.rsplit("/", 1)[-1]) for role in settings.runner_task_role_arns if role.count(":") >= 5
+        (role.split(":")[4], role.rsplit("/", 1)[-1])
+        for role in settings.runner_task_role_arns
+        if role.count(":") >= ARN_FIELD_COUNT - 1
     }
     if (account, role_name) not in allowed:
-        raise ExchangeRefused("the caller is not a runner task role")
+        msg = "the caller is not a runner task role"
+        raise ExchangeRefusedError(msg)
     return task_id
 
 
-def _ecs(settings: Settings) -> Any:
+def _ecs(settings: Settings) -> ECSClient:
     """An ECS client. Imported late so nothing connects at import."""
-    import boto3
-
     return boto3.client("ecs", region_name=settings.AWS_REGION_NAME or None)
 
 
 def task_environment(task_id: str, run_id: str, *, settings: Settings) -> dict[str, str]:
     """The environment overrides of a running runner task, when it was started for this run."""
     if not settings.RUNNER_CLUSTER_ARN:
-        raise ExchangeRefused("no runner cluster is configured")
+        msg = "no runner cluster is configured"
+        raise ExchangeRefusedError(msg)
     described = _ecs(settings).describe_tasks(cluster=settings.RUNNER_CLUSTER_ARN, tasks=[task_id])
     tasks = described.get("tasks") or []
     if len(tasks) != 1:
-        raise ExchangeRefused("the task is not on the runner cluster")
+        msg = "the task is not on the runner cluster"
+        raise ExchangeRefusedError(msg)
     task = tasks[0]
     if task.get("lastStatus") == "STOPPED" or task.get("desiredStatus") == "STOPPED":
-        raise ExchangeRefused("the task has stopped")
+        msg = "the task has stopped"
+        raise ExchangeRefusedError(msg)
     environment: dict[str, str] = {}
     for override in (task.get("overrides") or {}).get("containerOverrides") or []:
         for entry in override.get("environment") or []:
             environment[str(entry.get("name", ""))] = str(entry.get("value", ""))
     if environment.get("RUN_ID") != run_id:
-        raise ExchangeRefused("the task was started for another run")
+        msg = "the task was started for another run"
+        raise ExchangeRefusedError(msg)
     return environment
 
 
@@ -143,7 +164,8 @@ def task_phase(task_id: str, run_id: str, *, settings: Settings) -> str:
     """The phase a running runner task was started for, when it was started for this run."""
     phase = task_environment(task_id, run_id, settings=settings).get("PHASE", "")
     if phase not in PHASE_STATUS:
-        raise ExchangeRefused("the task names no phase")
+        msg = "the task names no phase"
+        raise ExchangeRefusedError(msg)
     return phase
 
 
@@ -154,17 +176,20 @@ def phase_task_token(run: Mapping[str, Any], phase: str, *, settings: Settings) 
     caller, so a runner can only ever resolve the token its own phase waits on.
 
     Raises:
-        ExchangeRefused: No task exchanged for this run, or it no longer matches.
+        ExchangeRefusedError: No task exchanged for this run, or it no longer matches.
     """
     task_id = str(run.get(RUNNER_TASK_ATTRIBUTE, "") or "")
     if not task_id:
-        raise ExchangeRefused("no runner task has exchanged for this run")
+        msg = "no runner task has exchanged for this run"
+        raise ExchangeRefusedError(msg)
     environment = task_environment(task_id, str(run["run_id"]), settings=settings)
     if environment.get("PHASE") != phase:
-        raise ExchangeRefused("the task was started for another phase")
+        msg = "the task was started for another phase"
+        raise ExchangeRefusedError(msg)
     token = environment.get("TASK_TOKEN", "")
     if not token:
-        raise ExchangeRefused("the task carries no task token")
+        msg = "the task carries no task token"
+        raise ExchangeRefusedError(msg)
     return token
 
 
@@ -175,7 +200,7 @@ def exchange(run_id: str, headers: Mapping[str, str], *, settings: Settings | No
     """
     try:
         return _exchange(run_id, headers, settings=settings or get_settings())
-    except ExchangeRefused as error:
+    except ExchangeRefusedError as error:
         _log.warning(
             "A runner token exchange was refused.",
             extra={"event": "runs.runner_token.refused", "run_id": run_id, "reason": str(error)},
@@ -191,26 +216,26 @@ def _exchange(run_id: str, headers: Mapping[str, str], *, settings: Settings) ->
     hash it replaced is read from the write itself, so two exchanges racing each
     other still revoke every token but the last.
     """
-    from webbpulse.identity.api_keys import mint
-
     resolved = settings
     task_id = runner_task_id(caller_arn(run_id, headers, settings=resolved), settings=resolved)
     phase = task_phase(task_id, run_id, settings=resolved)
     try:
         run = service.get_run(run_id, settings=resolved)
-    except service.RunNotFound as error:
-        raise ExchangeRefused("no such run") from error
+    except service.RunNotFoundError as error:
+        msg = "no such run"
+        raise ExchangeRefusedError(msg) from error
     expected = PHASE_STATUS[phase]
     if run.get("status") != expected:
-        raise ExchangeRefused("the run is not in the task's phase")
+        msg = "the run is not in the task's phase"
+        raise ExchangeRefusedError(msg)
 
     store = api_key_store(resolved)
-    minted = mint(
+    minted = api_keys.mint(
         user_id=run_id,
         tenant_id=RUN_TOKEN_TENANT,
         scopes=(RUNNER_SCOPE,),
         name=f"run token {run_id} {phase}",
-        expires_at=datetime.now(timezone.utc) + service.RUN_TOKEN_TTL,
+        expires_at=datetime.now(UTC) + service.RUN_TOKEN_TTL,
         store=store,
     )
     try:
@@ -223,7 +248,8 @@ def _exchange(run_id: str, headers: Mapping[str, str], *, settings: Settings) ->
         )
     except ConditionFailed as error:
         revoke_run_key(minted.record.key_hash, settings=resolved)
-        raise ExchangeRefused("the run left the task's phase") from error
+        msg = "the run left the task's phase"
+        raise ExchangeRefusedError(msg) from error
     previous = str((old or {}).get("run_token_hash", "") or "")
     if previous and previous != minted.record.key_hash:
         revoke_run_key(previous, settings=resolved)
@@ -235,12 +261,12 @@ def _exchange(run_id: str, headers: Mapping[str, str], *, settings: Settings) ->
 
 
 __all__ = [
-    "ExchangeRefused",
     "FORWARDED_HEADERS",
     "PHASE_STATUS",
     "RUNNER_TASK_ATTRIBUTE",
     "RUN_ID_HEADER",
     "STS_BODY",
+    "ExchangeRefusedError",
     "caller_arn",
     "exchange",
     "phase_task_token",

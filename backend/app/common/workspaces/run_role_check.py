@@ -39,11 +39,12 @@ from typing import Any, Final, Literal
 from boto3.dynamodb.conditions import Attr, Key
 from webbpulse.dynamodb import ConditionFailed, now_iso
 
-from ..composition.settings import Settings, get_settings
-from ..db import repositories
-from ..db.tables import RUNS_BY_WORKSPACE_INDEX, SEMAPHORE_RUN_ID
+from app.common.composition.settings import Settings, get_settings
+from app.common.db import repositories
+from app.common.db.tables import RUNS_BY_WORKSPACE_INDEX, SEMAPHORE_RUN_ID
+
 from . import aws_connect
-from .reads import RunRoleMissing, get_workspace
+from .reads import RunRoleMissingError, get_workspace
 
 RunRoleCheckStatus = Literal["connected", "failed", "unverified"]
 """What the runner's record says about one run role."""
@@ -206,14 +207,14 @@ def probe_run_role(workspace_id: str, *, settings: Settings | None = None) -> di
     finished its plan on it counts as connected.
 
     Raises:
-        WorkspaceNotFound: No such workspace.
-        RunRoleMissing: The workspace carries no run role ARN.
+        WorkspaceNotFoundError: No such workspace.
+        RunRoleMissingError: The workspace carries no run role ARN.
     """
     resolved = settings or get_settings()
     workspace = get_workspace(workspace_id, settings=resolved)
     role_arn = str(workspace.get("run_role_arn", "") or "")
     if not role_arn:
-        raise RunRoleMissing(workspace_id)
+        raise RunRoleMissingError(workspace_id)
     outcome = _outcome(workspace_id, role_arn, unverified=RUN_ROLE_UNVERIFIED_MESSAGE, settings=resolved)
     pending_arn = str(workspace.get("pending_run_role_arn", "") or "")
     pending = None
@@ -241,8 +242,8 @@ def check_run_role(workspace_id: str, *, settings: Settings | None = None) -> di
     both cleared otherwise, so a stale success cannot outlive a broken trust policy.
 
     Raises:
-        WorkspaceNotFound: No such workspace.
-        RunRoleMissing: The workspace carries no run role ARN.
+        WorkspaceNotFoundError: No such workspace.
+        RunRoleMissingError: The workspace carries no run role ARN.
     """
     resolved = settings or get_settings()
     outcome = probe_run_role(workspace_id, settings=resolved)

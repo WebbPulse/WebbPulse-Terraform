@@ -13,18 +13,19 @@ configuration, and a registry module connecting to the repository its tags publi
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING
 
 from webbpulse.integrations.github import GitHubAppClient, GitHubNotConfigured, GitHubNotFound
 
-from ..composition.settings import Settings
 from .loader import github_app_settings
 
 if TYPE_CHECKING:  # pragma: no cover
     import httpx
 
+    from app.common.composition.settings import Settings
 
-class RepositoryNotInstalled(Exception):
+
+class RepositoryNotInstalledError(Exception):
     """The environment's GitHub App is not installed on the repository."""
 
 
@@ -35,18 +36,18 @@ class ResolvedRepository:
     full_name: str
     repository_id: str
     installation_id: str
-    default_branch: Optional[str]
+    default_branch: str | None
 
 
 def resolve_repository(
     repository: str, *, settings: Settings, client: httpx.Client | None = None
-) -> Optional[ResolvedRepository]:
+) -> ResolvedRepository | None:
     """The repository as the App sees it, or `None` when the environment has no App.
 
     `client` is the HTTP client the App's calls go through; `None` lets the App
     client build its own.
 
-    Raises `RepositoryNotInstalled` when no installation of the App covers it, and
+    Raises `RepositoryNotInstalledError` when no installation of the App covers it, and
     lets any other `GitHubError` through for the caller to report as unavailable.
     """
     try:
@@ -59,7 +60,7 @@ def resolve_repository(
             installation_id = app.repository_installation(repository)
             listed = app.list_installation_repositories(installation_id)
     except GitHubNotFound as error:
-        raise RepositoryNotInstalled(repository) from error
+        raise RepositoryNotInstalledError(repository) from error
     for item in listed:
         full_name = str(item.get("full_name") or "")
         repository_id = item.get("id")
@@ -71,7 +72,7 @@ def resolve_repository(
                 installation_id=str(installation_id),
                 default_branch=str(default_branch) if default_branch else None,
             )
-    raise RepositoryNotInstalled(repository)
+    raise RepositoryNotInstalledError(repository)
 
 
-__all__ = ["RepositoryNotInstalled", "ResolvedRepository", "resolve_repository"]
+__all__ = ["RepositoryNotInstalledError", "ResolvedRepository", "resolve_repository"]

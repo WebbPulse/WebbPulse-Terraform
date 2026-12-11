@@ -2,6 +2,8 @@
 
 from typing import Any
 
+import pytest
+
 from app.domains.runs import service as runs_service
 
 
@@ -23,11 +25,10 @@ class LaggingRepository:
         return getattr(self._inner, name)
 
 
-def test_a_new_run_starts_even_when_a_replica_lags(
-    auth_client, workspace, uploaded_config_version, state_machine, monkeypatch
-):
+@pytest.mark.usefixtures("state_machine")
+def test_a_new_run_starts_even_when_a_replica_lags(auth_client, workspace, uploaded_config_version, monkeypatch):
     """The start reads the row it was just given strongly, so the create returns 201, not 500."""
-    original = getattr(runs_service, "_runs")
+    original = runs_service._runs
     lagging: list[LaggingRepository] = []
 
     def runs(settings: Any) -> LaggingRepository:

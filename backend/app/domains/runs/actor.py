@@ -8,15 +8,18 @@ it with the row. A key and a person are told apart by the `actor_kind` claim
 
 from __future__ import annotations
 
-from typing import Any, Mapping, Optional
+from typing import TYPE_CHECKING, Any
 
 from webbpulse.identity.api_keys import ACTOR_API_KEY, ACTOR_CLAIM
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
 
 _NAME_CLAIMS = ("display_name", "name", "email")
 """Claims tried in order for a name to render, best first."""
 
 
-def _first_string(claims: Mapping[str, Any], names: tuple[str, ...]) -> Optional[str]:
+def _first_string(claims: Mapping[str, Any], names: tuple[str, ...]) -> str | None:
     """The first of `names` holding a non-empty string, or `None`."""
     for name in names:
         value = claims.get(name)
@@ -25,7 +28,7 @@ def _first_string(claims: Mapping[str, Any], names: tuple[str, ...]) -> Optional
     return None
 
 
-def actor_from_claims(claims: Optional[Mapping[str, Any]]) -> Optional[dict[str, Any]]:
+def actor_from_claims(claims: Mapping[str, Any] | None) -> dict[str, Any] | None:
     """The actor to record on a run created by this request, or `None`.
 
     `None` when the claims name no subject: an unknown actor is stored as unknown

@@ -13,12 +13,16 @@ worth holding the shard for a moment.
 
 from __future__ import annotations
 
-from typing import Any, Mapping
+from typing import TYPE_CHECKING, Any
 
 from webbpulse.events import deserialize_image
 
-from ....common.composition.settings import Settings
-from .. import service
+from app.domains.runs import service
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
+
+    from app.common.composition.settings import Settings
 
 
 def settleable_run_id(record: Mapping[str, Any]) -> str | None:

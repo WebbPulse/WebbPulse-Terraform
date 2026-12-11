@@ -30,7 +30,7 @@ V2 = "/api/v2"
 JSON_API = "application/vnd.api+json"
 REPO = "WebbPulse/WebbPulse-Platform"
 OTHER_REPO = "WebbPulse/WebbPulse-Organization"
-TASK_TOKEN = "plan-only-confirm-task-token"
+TASK_TOKEN = "plan-only-confirm-task-token"  # noqa: S105
 
 
 @pytest.fixture
@@ -42,7 +42,7 @@ def vcs_workspace(auth_client) -> dict[str, Any]:
     return response.json()
 
 
-def _config_version(
+def _config_version(  # noqa: PLR0913
     workspace_id: str,
     suffix: str,
     *,
@@ -126,7 +126,8 @@ def _runs_on(workspace_id: str) -> list[dict[str, Any]]:
     return runs_service.list_runs(workspace_id)
 
 
-def test_v2_refuses_an_auto_apply_run_on_a_pull_request_config_version(auth_client, vcs_workspace, state_machine):
+@pytest.mark.usefixtures("state_machine")
+def test_v2_refuses_an_auto_apply_run_on_a_pull_request_config_version(auth_client, vcs_workspace):
     """The incident: an auto-applying run on PR #121's configuration version is refused and nothing is stored."""
     workspace_id = vcs_workspace["workspace_id"]
     config_version_id = _config_version(workspace_id, "D3", pr_number=121)
@@ -137,7 +138,8 @@ def test_v2_refuses_an_auto_apply_run_on_a_pull_request_config_version(auth_clie
     assert _runs_on(workspace_id) == []
 
 
-def test_v1_refuses_an_apply_capable_run_on_a_pull_request_config_version(auth_client, vcs_workspace, state_machine):
+@pytest.mark.usefixtures("state_machine")
+def test_v1_refuses_an_apply_capable_run_on_a_pull_request_config_version(auth_client, vcs_workspace):
     """v1 takes `plan_only` from the body, and `false` on a pull request's version is refused."""
     workspace_id = vcs_workspace["workspace_id"]
     config_version_id = _config_version(workspace_id, "D3", pr_number=121)
@@ -146,7 +148,8 @@ def test_v1_refuses_an_apply_capable_run_on_a_pull_request_config_version(auth_c
     assert _runs_on(workspace_id) == []
 
 
-def test_both_apis_still_plan_a_pull_request_config_version(auth_client, vcs_workspace, state_machine):
+@pytest.mark.usefixtures("state_machine")
+def test_both_apis_still_plan_a_pull_request_config_version(auth_client, vcs_workspace):
     """A plan only run on a pull request's version is what a PR plan is, and it is still allowed."""
     workspace_id = vcs_workspace["workspace_id"]
     config_version_id = _config_version(workspace_id, "D3", pr_number=121)
@@ -161,7 +164,8 @@ def test_both_apis_still_plan_a_pull_request_config_version(auth_client, vcs_wor
     assert all(run["auto_apply"] is False for run in _runs_on(workspace_id))
 
 
-def test_v1_refuses_an_apply_capable_run_on_a_speculative_config_version(auth_client, workspace, state_machine):
+@pytest.mark.usefixtures("state_machine")
+def test_v1_refuses_an_apply_capable_run_on_a_speculative_config_version(auth_client, workspace):
     """A speculative version can only be planned, even on a workspace with no repository."""
     workspace_id = workspace["workspace_id"]
     config_version_id = _config_version(workspace_id, "S1", source="api", speculative=True)
@@ -170,7 +174,8 @@ def test_v1_refuses_an_apply_capable_run_on_a_speculative_config_version(auth_cl
     assert _runs_on(workspace_id) == []
 
 
-def test_v2_runs_a_speculative_config_version_plan_only(auth_client, workspace, state_machine):
+@pytest.mark.usefixtures("state_machine")
+def test_v2_runs_a_speculative_config_version_plan_only(auth_client, workspace):
     """v2 already makes a speculative version's run plan only, so the CLI's `terraform plan` is unchanged."""
     workspace_id = workspace["workspace_id"]
     config_version_id = _config_version(workspace_id, "S1", source="api", speculative=True)
@@ -181,10 +186,9 @@ def test_v2_runs_a_speculative_config_version_plan_only(auth_client, workspace, 
     assert response.json()["data"]["attributes"]["plan-only"] is True
 
 
+@pytest.mark.usefixtures("state_machine")
 @pytest.mark.parametrize("branch", ["feature/unmerged", "staging", None])
-def test_both_apis_refuse_an_apply_capable_run_on_an_untracked_branch(
-    auth_client, vcs_workspace, state_machine, branch
-):
+def test_both_apis_refuse_an_apply_capable_run_on_an_untracked_branch(auth_client, vcs_workspace, branch):
     """A push to any branch but the tracked one, or a VCS version naming no branch, only plans."""
     workspace_id = vcs_workspace["workspace_id"]
     config_version_id = _config_version(workspace_id, "B1", branch=branch)
@@ -197,7 +201,8 @@ def test_both_apis_refuse_an_apply_capable_run_on_an_untracked_branch(
     assert _runs_on(workspace_id) == []
 
 
-def test_both_apis_apply_a_push_to_the_tracked_branch(auth_client, vcs_workspace, state_machine):
+@pytest.mark.usefixtures("state_machine")
+def test_both_apis_apply_a_push_to_the_tracked_branch(auth_client, vcs_workspace):
     """A configuration version from the tracked branch is merged code, so it may apply over either API."""
     workspace_id = vcs_workspace["workspace_id"]
     config_version_id = _config_version(workspace_id, "M1", branch="main", speculative=False)
@@ -211,7 +216,8 @@ def test_both_apis_apply_a_push_to_the_tracked_branch(auth_client, vcs_workspace
     assert v2.json()["data"]["attributes"]["plan-only"] is False
 
 
-def test_both_apis_refuse_to_apply_a_pull_request_version_missing_its_number(auth_client, vcs_workspace, state_machine):
+@pytest.mark.usefixtures("state_machine")
+def test_both_apis_refuse_to_apply_a_pull_request_version_missing_its_number(auth_client, vcs_workspace):
     """A `vcs_pr` row is refused on its source alone, even without `speculative` or a pull request number."""
     workspace_id = vcs_workspace["workspace_id"]
     config_version_id = _config_version(workspace_id, "R1", source="vcs_pr", branch="main", speculative=False)
@@ -224,7 +230,8 @@ def test_both_apis_refuse_to_apply_a_pull_request_version_missing_its_number(aut
     assert _runs_on(workspace_id) == []
 
 
-def test_both_apis_refuse_to_apply_a_push_from_another_repository(auth_client, vcs_workspace, state_machine):
+@pytest.mark.usefixtures("state_machine")
+def test_both_apis_refuse_to_apply_a_push_from_another_repository(auth_client, vcs_workspace):
     """A tracked branch push from a repository the workspace no longer binds only plans."""
     workspace_id = vcs_workspace["workspace_id"]
     config_version_id = _config_version(
@@ -239,7 +246,8 @@ def test_both_apis_refuse_to_apply_a_push_from_another_repository(auth_client, v
     assert _runs_on(workspace_id) == []
 
 
-def test_a_role_check_on_a_pull_request_config_version_is_plan_only_and_allowed(vcs_workspace, state_machine):
+@pytest.mark.usefixtures("state_machine")
+def test_a_role_check_on_a_pull_request_config_version_is_plan_only_and_allowed(vcs_workspace):
     """A run role check is always plan only, so the refusal never reaches it."""
     workspace_id = vcs_workspace["workspace_id"]
     config_version_id = _config_version(workspace_id, "D3", pr_number=121)
@@ -308,7 +316,7 @@ def test_a_role_check_on_a_pull_request_config_version_is_plan_only_and_allowed(
         ),
     ],
 )
-def test_apply_refusal(config_version: dict[str, Any], workspace: dict[str, Any], refused: bool) -> None:
+def test_apply_refusal(config_version: dict[str, Any], workspace: dict[str, Any], *, refused: bool) -> None:
     """Which config versions an apply-capable run may name."""
     assert (runs_service.apply_refusal(config_version, workspace) is not None) is refused
 
@@ -368,9 +376,8 @@ def test_both_apis_still_take_uploads_on_a_workspace_with_no_repository(auth_cli
     assert v2.status_code == 201, v2.text
 
 
-def test_both_apis_refuse_to_apply_an_upload_already_on_a_workspace_bound_to_a_repository(
-    auth_client, vcs_workspace, state_machine
-):
+@pytest.mark.usefixtures("state_machine")
+def test_both_apis_refuse_to_apply_an_upload_already_on_a_workspace_bound_to_a_repository(auth_client, vcs_workspace):
     """A version uploaded before the refusal, or before the repository was bound, still only plans."""
     workspace_id = vcs_workspace["workspace_id"]
     config_version_id = _config_version(workspace_id, "U1", source="api", speculative=False)
@@ -481,7 +488,7 @@ class _RecordedConfirmations:
 @pytest.fixture
 def sent(monkeypatch) -> _RecordedConfirmations:
     """The confirmations sent to Step Functions, recorded instead of sent."""
-    recorder = _RecordedConfirmations(runs_service._stepfunctions)  # pyright: ignore[reportPrivateUsage]
+    recorder = _RecordedConfirmations(runs_service._stepfunctions)
     monkeypatch.setattr(runs_service, "_stepfunctions", recorder.bind)
     return recorder
 
@@ -511,9 +518,8 @@ def _deliver_token(run_id: str) -> None:
     confirmations.handle_record({"messageId": f"msg-{run_id}", "body": json.dumps(body)})
 
 
-def test_auto_apply_holds_a_run_whose_config_version_may_only_be_planned(
-    auth_client, vcs_workspace, state_machine, sent
-):
+@pytest.mark.usefixtures("state_machine")
+def test_auto_apply_holds_a_run_whose_config_version_may_only_be_planned(auth_client, vcs_workspace, sent):
     """A run created before the create check, on a pull request's version, never auto-applies."""
     run_id = _awaiting_run_on_a_pull_request(auth_client, vcs_workspace["workspace_id"])
 
@@ -526,9 +532,8 @@ def test_auto_apply_holds_a_run_whose_config_version_may_only_be_planned(
     assert sent.tokens == []
 
 
-def test_both_apis_refuse_to_confirm_a_run_whose_config_version_may_only_be_planned(
-    auth_client, vcs_workspace, state_machine, sent
-):
+@pytest.mark.usefixtures("state_machine")
+def test_both_apis_refuse_to_confirm_a_run_whose_config_version_may_only_be_planned(auth_client, vcs_workspace, sent):
     """A person confirming the held run gets the same 422 the create check gives, over v1 and v2."""
     workspace_id = vcs_workspace["workspace_id"]
     patched = auth_client.patch(f"/api/v1/workspaces/{workspace_id}", json={"auto_apply": False})
@@ -547,7 +552,8 @@ def test_both_apis_refuse_to_confirm_a_run_whose_config_version_may_only_be_plan
     assert sent.tokens == []
 
 
-def test_confirming_a_run_on_the_tracked_branch_still_applies(auth_client, vcs_workspace, state_machine, sent):
+@pytest.mark.usefixtures("state_machine")
+def test_confirming_a_run_on_the_tracked_branch_still_applies(auth_client, vcs_workspace, sent):
     """The re-check passes merged code through, so a person's confirmation still applies it."""
     workspace_id = vcs_workspace["workspace_id"]
     patched = auth_client.patch(f"/api/v1/workspaces/{workspace_id}", json={"auto_apply": False})

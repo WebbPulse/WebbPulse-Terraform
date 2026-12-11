@@ -11,16 +11,25 @@ import importlib.util
 import os
 import sys
 from pathlib import Path
-from typing import Any, Iterator
+from typing import TYPE_CHECKING, Any
 
+import boto3
 import pytest
+from webbpulse.dynamodb import Repository
+from webbpulse.identity import CREDENTIALS_TABLE, TABLES, DynamoCredentialStore
+from webbpulse.identity.flows import PASSWORD_CREDENTIAL_TYPE
+from webbpulse.security import needs_rehash, verify_password
 
 from app.common.composition import settings as settings_module
+from app.common.db.identity_tables import identity_table_prefix
 from app.common.db.users import UserRepository
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
 EMAIL = "someone@webbpulse.com"
 
-PASSWORD = "a-sufficiently-long-password"
+PASSWORD = "a-sufficiently-long-password"  # noqa: S105
 
 SCRIPT_PATH = Path(__file__).resolve().parents[3] / "scripts" / "create_user.py"
 
@@ -29,7 +38,8 @@ SCRIPT_PATH = Path(__file__).resolve().parents[3] / "scripts" / "create_user.py"
 def script() -> Any:
     """The script loaded as a module, so `main` is called rather than subprocessed."""
     spec = importlib.util.spec_from_file_location("create_user_under_test", SCRIPT_PATH)
-    assert spec is not None and spec.loader is not None
+    assert spec is not None
+    assert spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module
     spec.loader.exec_module(module)
@@ -49,8 +59,6 @@ def restored_environ() -> Iterator[None]:
 
 def _create_identity_tables(prefix: str) -> None:
     """The identity module's tables under `prefix`, created once per moto session."""
-    import boto3
-    from webbpulse.identity import TABLES
 
     client = boto3.client("dynamodb", region_name="us-west-2")
     existing = set(client.list_tables()["TableNames"])
@@ -113,13 +121,6 @@ def test_it_writes_a_password_credential(script: Any, staging_environment: None)
     """
     del staging_environment
     assert script.main(["--environment", "staging", EMAIL]) == 0
-
-    from webbpulse.dynamodb import Repository
-    from webbpulse.identity import CREDENTIALS_TABLE, DynamoCredentialStore
-    from webbpulse.identity.flows import PASSWORD_CREDENTIAL_TYPE
-    from webbpulse.security import needs_rehash, verify_password
-
-    from app.common.db.identity_tables import identity_table_prefix
 
     settings = settings_module.get_settings()
     stored = UserRepository().get_by_email(EMAIL)
@@ -227,7 +228,7 @@ def test_the_password_is_read_at_a_hidden_prompt(
     del staging_environment
     monkeypatch.delenv("CONTROL_PLANE_USER_PASSWORD", raising=False)
     monkeypatch.setattr(script.sys.stdin, "isatty", lambda: True)
-    monkeypatch.setattr(script.getpass, "getpass", lambda prompt="": PASSWORD)
+    monkeypatch.setattr(script.getpass, "getpass", lambda *_args, **_kwargs: PASSWORD)
     assert script.main(["--environment", "staging", EMAIL]) == 0
     assert UserRepository().get_by_email(EMAIL) is not None
 
@@ -240,6 +241,6 @@ def test_two_different_typed_passwords_write_nothing(
     monkeypatch.delenv("CONTROL_PLANE_USER_PASSWORD", raising=False)
     monkeypatch.setattr(script.sys.stdin, "isatty", lambda: True)
     answers = iter([PASSWORD, PASSWORD + "x"])
-    monkeypatch.setattr(script.getpass, "getpass", lambda prompt="": next(answers))
+    monkeypatch.setattr(script.getpass, "getpass", lambda *_args, **_kwargs: next(answers))
     assert script.main(["--environment", "staging", EMAIL]) == 1
     assert UserRepository().get_by_email(EMAIL) is None

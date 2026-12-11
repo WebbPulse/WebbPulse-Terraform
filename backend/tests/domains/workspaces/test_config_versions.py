@@ -1,6 +1,16 @@
 """The config version routes and the presigned upload they hand back."""
 
+import io
+import tarfile
+from urllib.parse import parse_qs, urlparse
+
+import boto3
+import pytest
+
+from app.common.db import repositories
+from app.common.workspaces import readme
 from app.domains.workspaces import service as workspaces_service
+from tests.conftest import ARTIFACTS_BUCKET, REGION
 
 BASE = "/api/v1/workspaces"
 
@@ -40,7 +50,6 @@ def test_the_presigned_put_signs_the_type_and_the_length(auth_client, workspace)
     virtual-host endpoint answers from us-east-1 regardless of the bucket's
     region and so rejects a correctly signed request for the wrong reason.
     """
-    from urllib.parse import parse_qs, urlparse
 
     body = auth_client.post(configs_url(workspace["workspace_id"]), json={"size_bytes": 11}).json()
     query = parse_qs(urlparse(body["upload_url"]).query)
@@ -88,7 +97,8 @@ def test_get_is_404_for_an_absent_config_version(auth_client, workspace):
     assert response.status_code == 404
 
 
-def test_another_workspaces_config_version_reads_as_absent(auth_client, workspace, uploaded_config_version):
+@pytest.mark.usefixtures("workspace")
+def test_another_workspaces_config_version_reads_as_absent(auth_client, uploaded_config_version):
     """A version belonging to another workspace is a 404, not a 403.
 
     A 403 would confirm the id exists, which tells a caller about a workspace it
@@ -140,9 +150,6 @@ def test_marking_uploaded_moves_the_status(auth_client, workspace):
 
 def _put_config_object(key: str) -> None:
     """Land a tarball at `key`, the way a client's presigned PUT would."""
-    import boto3
-
-    from tests.conftest import ARTIFACTS_BUCKET, REGION
 
     boto3.client("s3", region_name=REGION).put_object(
         Bucket=ARTIFACTS_BUCKET, Key=key, Body=b"tarball", ContentType="application/gzip"
@@ -251,12 +258,6 @@ def test_reconcile_without_persist_leaves_an_absent_object_pending(auth_client, 
 
 def _put_tarball(key: str, files: dict[str, str]) -> None:
     """Land a gzipped tarball holding `files` at `key`."""
-    import io
-    import tarfile
-
-    import boto3
-
-    from tests.conftest import ARTIFACTS_BUCKET, REGION
 
     buffer = io.BytesIO()
     with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
@@ -272,7 +273,6 @@ def _put_tarball(key: str, files: dict[str, str]) -> None:
 
 def _stored(config_version_id: str) -> dict:
     """The raw config version row."""
-    from app.common.db import repositories
 
     return (
         repositories.config_versions(workspaces_service.get_settings()).get({"config_version_id": config_version_id})
@@ -282,7 +282,6 @@ def _stored(config_version_id: str) -> dict:
 
 def test_get_reads_an_uploaded_versions_readme_once(auth_client, workspace, monkeypatch):
     """An API upload's README is read on its first view and stored on the row."""
-    from app.common.workspaces import readme
 
     workspace_id = workspace["workspace_id"]
     version = auth_client.post(configs_url(workspace_id), json={"size_bytes": 1024}).json()["config_version"]
@@ -294,8 +293,9 @@ def test_get_reads_an_uploaded_versions_readme_once(auth_client, workspace, monk
     assert body["vcs"] is None
     assert _stored(version["config_version_id"])["readme_scanned"] is True
 
-    def refuse(*args, **kwargs):
-        raise AssertionError("the tarball was streamed again")
+    def refuse(*_args, **_kwargs):
+        msg = "the tarball was streamed again"
+        raise AssertionError(msg)
 
     monkeypatch.setattr(readme, "read_config_readme", refuse)
     again = auth_client.get(configs_url(workspace_id, version["config_version_id"])).json()

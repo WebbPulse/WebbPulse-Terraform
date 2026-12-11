@@ -91,5 +91,5 @@ def test_no_master_key_is_the_named_failure(monkeypatch: pytest.MonkeyPatch) -> 
     """Without a master key sealing raises this module's error, never a plaintext write."""
     monkeypatch.setenv("VARIABLES_MASTER_KEY", "")
     monkeypatch.delenv("APP_SECRETS_ARN", raising=False)
-    with pytest.raises(variable_cipher.MasterKeyUnavailable):
+    with pytest.raises(variable_cipher.MasterKeyUnavailableError):
         variable_cipher.seal("value", workspace_id="ws", key="k", settings=Settings())

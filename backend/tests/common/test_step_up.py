@@ -12,9 +12,8 @@ covered by their domains' tests.
 
 from __future__ import annotations
 
-from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import pytest
 from fastapi.testclient import TestClient
@@ -23,12 +22,15 @@ from webbpulse.identity.scopes import STEP_UP_REQUIRED_ERROR_CODE
 from app.common.core.auth import ALL_SCOPES, STEP_UP_MAX_AGE_SECONDS
 from tests.conftest import WORKSPACE_PAYLOAD, mint_key, person_headers, seed_user
 
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
 PERSON = "user-step-up"
 NEW_ROLE = "arn:aws:iam::870550636948:role/webbpulse-terraform-test-other"
 MISSING_KEY_ID = "0" * 64
 PLAN_ROLE = "arn:aws:iam::870550636948:role/webbpulse-terraform-test-plan"
 READER = "arn:aws:iam::488386929690:role/WebbPulse-Terraform-Route53-Reader"
-PLAN_SECRET = "arn:aws:secretsmanager:us-west-2:870550636948:secret:example-prod/app-*"
+PLAN_SECRET = "arn:aws:secretsmanager:us-west-2:870550636948:secret:example-prod/app-*"  # noqa: S105
 
 
 @dataclass(frozen=True)

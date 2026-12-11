@@ -7,12 +7,16 @@ registry but must never install it, whatever the environment says.
 
 from __future__ import annotations
 
-import pytest
+from typing import TYPE_CHECKING
+
 from webbpulse.identity import LOCAL_ENVIRONMENT, LocalAuthorizerMiddleware
 
 from app.common.composition import api
 from app.common.composition import app as root_a
 from app.common.composition import settings as settings_module
+
+if TYPE_CHECKING:
+    import pytest
 
 
 def _has_local_authorizer(built: object) -> bool:

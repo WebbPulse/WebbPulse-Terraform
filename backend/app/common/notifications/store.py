@@ -10,17 +10,22 @@ the scheme and host only, and whether a token is set.
 from __future__ import annotations
 
 import ipaddress
-from typing import Any, Final, Literal, Mapping
+from collections.abc import Iterable, Mapping
+from typing import Any, Final, Literal
 from urllib.parse import urlsplit
 
 from boto3.dynamodb.conditions import Attr, Key
-from webbpulse.dynamodb import ConditionFailed, new_ulid, now_iso
+from webbpulse.dynamodb import ConditionFailed, Repository, new_ulid, now_iso
 from webbpulse.identity.crypto import EnvelopeDecryptionFailed, SealedSecret
 
-from ..composition.settings import Settings, get_settings
-from ..core import variable_cipher
-from ..db import repositories
+from app.common.composition.settings import Settings, get_settings
+from app.common.core import variable_cipher
+from app.common.db import repositories
+
 from .triggers import ALL_TRIGGERS
+
+MAX_PORT: Final = 65535
+"""The highest TCP port a webhook URL may name."""
 
 DestinationType = Literal["slack", "discord", "generic"]
 """Where a configuration delivers. HCP's email and Microsoft Teams destinations are not offered."""
@@ -32,11 +37,11 @@ NOTIFICATION_ID_PREFIX: Final = "nc-"
 URL_PURPOSE: Final = "notification-webhook-url"
 """The encryption context purpose a webhook URL is sealed under, so it never opens as a variable."""
 
-TOKEN_PURPOSE: Final = "notification-webhook-token"
+TOKEN_PURPOSE: Final = "notification-webhook-token"  # noqa: S105
 """The purpose a generic webhook's signing token is sealed under."""
 
 URL_ATTRIBUTE: Final = "url_sealed"
-TOKEN_ATTRIBUTE: Final = "token_sealed"
+TOKEN_ATTRIBUTE: Final = "token_sealed"  # noqa: S105
 
 MAX_CONFIGURATIONS_PER_WORKSPACE: Final = 50
 """A generous abuse limit. Every run transition fans out one queued delivery per
@@ -57,19 +62,19 @@ DISCORD_PREFIXES: Final = (
 LAST_DELIVERY_ATTRIBUTE: Final = "last_delivery"
 
 
-class NotificationNotFound(Exception):
+class NotificationNotFoundError(Exception):
     """No configuration with this id on this workspace."""
 
 
-class TooManyConfigurations(Exception):
+class TooManyConfigurationsError(Exception):
     """The workspace already holds `MAX_CONFIGURATIONS_PER_WORKSPACE` configurations."""
 
 
-class InvalidConfiguration(ValueError):
+class InvalidConfigurationError(ValueError):
     """A configuration the API refuses, with a message safe to return: it never quotes the URL."""
 
 
-def _repository(settings: Settings):
+def _repository(settings: Settings) -> Repository:
     """The configurations table."""
     return repositories.notification_configurations(settings)
 
@@ -87,11 +92,12 @@ def _seal(value: str, *, purpose: str, workspace_id: str, notification_id: str, 
     return sealed.as_item()
 
 
-def _open(stored: Any, *, purpose: str, workspace_id: str, notification_id: str, settings: Settings) -> str:
+def _open(stored: object, *, purpose: str, workspace_id: str, notification_id: str, settings: Settings) -> str:
     """Open one sealed secret, raising `EnvelopeDecryptionFailed` when it does not authenticate."""
     sealed = SealedSecret.from_item(stored) if isinstance(stored, Mapping) else None
     if sealed is None:
-        raise EnvelopeDecryptionFailed("the configuration carries no usable ciphertext")
+        msg = "the configuration carries no usable ciphertext"
+        raise EnvelopeDecryptionFailed(msg)
     plaintext = variable_cipher.envelope(purpose, settings).open(
         sealed, context=_subject(workspace_id, notification_id)
     )
@@ -108,8 +114,8 @@ def mask_url(url: str) -> str:
     return f"{parts.scheme}://{host}{port}/****"
 
 
-def validate_url(destination_type: str, url: str) -> str:
-    """The URL trimmed, or `InvalidConfiguration` naming what is wrong without quoting it.
+def validate_url(destination_type: str, url: str) -> str:  # noqa: C901
+    """The URL trimmed, or `InvalidConfigurationError` naming what is wrong without quoting it.
 
     Every destination needs HTTPS. Slack and Discord URLs must be their own incoming
     webhook endpoints, which also keeps those destinations from being pointed anywhere
@@ -118,43 +124,54 @@ def validate_url(destination_type: str, url: str) -> str:
     """
     trimmed = url.strip()
     if not trimmed or len(trimmed) > MAX_URL_LENGTH:
-        raise InvalidConfiguration(f"The URL must be 1 to {MAX_URL_LENGTH} characters.")
+        msg = f"The URL must be 1 to {MAX_URL_LENGTH} characters."
+        raise InvalidConfigurationError(msg)
     try:
         parts = urlsplit(trimmed)
         port = parts.port
     except ValueError as error:
-        raise InvalidConfiguration("The URL is not a valid URL.") from error
+        msg = "The URL is not a valid URL."
+        raise InvalidConfigurationError(msg) from error
     if parts.scheme != "https" or not parts.hostname:
-        raise InvalidConfiguration("The URL must be an https:// URL with a host.")
+        msg = "The URL must be an https:// URL with a host."
+        raise InvalidConfigurationError(msg)
     if parts.username is not None or parts.password is not None:
-        raise InvalidConfiguration("The URL must not carry a user name or password.")
+        msg = "The URL must not carry a user name or password."
+        raise InvalidConfigurationError(msg)
     if any(character.isspace() for character in trimmed):
-        raise InvalidConfiguration("The URL must not contain spaces.")
+        msg = "The URL must not contain spaces."
+        raise InvalidConfigurationError(msg)
     if destination_type == "slack" and not trimmed.startswith(SLACK_PREFIXES):
-        raise InvalidConfiguration("A Slack URL must be an incoming webhook URL on https://hooks.slack.com/.")
+        msg = "A Slack URL must be an incoming webhook URL on https://hooks.slack.com/."
+        raise InvalidConfigurationError(msg)
     if destination_type == "discord" and not trimmed.startswith(DISCORD_PREFIXES):
-        raise InvalidConfiguration("A Discord URL must be a channel webhook URL on https://discord.com/api/webhooks/.")
-    if port is not None and not 1 <= port <= 65535:
-        raise InvalidConfiguration("The URL's port is out of range.")
+        msg = "A Discord URL must be a channel webhook URL on https://discord.com/api/webhooks/."
+        raise InvalidConfigurationError(msg)
+    if port is not None and not 1 <= port <= MAX_PORT:
+        msg = "The URL's port is out of range."
+        raise InvalidConfigurationError(msg)
     try:
         literal = ipaddress.ip_address(parts.hostname)
     except ValueError:
         literal = None
     if literal is not None and not literal.is_global:
-        raise InvalidConfiguration("The URL must not point at a private, loopback or link-local address.")
+        msg = "The URL must not point at a private, loopback or link-local address."
+        raise InvalidConfigurationError(msg)
     if parts.hostname.lower() in {"localhost", "localhost.localdomain"} or parts.hostname.lower().endswith(
         (".localhost", ".internal", ".local")
     ):
-        raise InvalidConfiguration("The URL must point at a public host.")
+        msg = "The URL must point at a public host."
+        raise InvalidConfigurationError(msg)
     return trimmed
 
 
-def validate_triggers(triggers: Any) -> list[str]:
-    """The triggers deduplicated in run order, or `InvalidConfiguration` for an unknown one."""
+def validate_triggers(triggers: Iterable[str] | None) -> list[str]:
+    """The triggers deduplicated in run order, or `InvalidConfigurationError` for an unknown one."""
     requested = list(triggers or [])
     unknown = sorted({str(trigger) for trigger in requested} - set(ALL_TRIGGERS))
     if unknown:
-        raise InvalidConfiguration(f"Unknown trigger(s): {', '.join(unknown)}. Use any of {', '.join(ALL_TRIGGERS)}.")
+        msg = f"Unknown trigger(s): {', '.join(unknown)}. Use any of {', '.join(ALL_TRIGGERS)}."
+        raise InvalidConfigurationError(msg)
     chosen = set(requested)
     return [trigger for trigger in ALL_TRIGGERS if trigger in chosen]
 
@@ -164,17 +181,20 @@ def _validate_token(destination_type: str, token: str | None) -> str | None:
     if token is None or token == "":
         return None
     if destination_type != "generic":
-        raise InvalidConfiguration("Only a generic webhook takes a token.")
+        msg = "Only a generic webhook takes a token."
+        raise InvalidConfigurationError(msg)
     if len(token) > MAX_TOKEN_LENGTH:
-        raise InvalidConfiguration(f"The token must be at most {MAX_TOKEN_LENGTH} characters.")
+        msg = f"The token must be at most {MAX_TOKEN_LENGTH} characters."
+        raise InvalidConfigurationError(msg)
     return token
 
 
-def _validate_name(name: Any) -> str:
+def _validate_name(name: object) -> str:
     """A trimmed display name."""
     trimmed = str(name or "").strip()
     if not trimmed or len(trimmed) > MAX_NAME_LENGTH:
-        raise InvalidConfiguration(f"The name must be 1 to {MAX_NAME_LENGTH} characters.")
+        msg = f"The name must be 1 to {MAX_NAME_LENGTH} characters."
+        raise InvalidConfigurationError(msg)
     return trimmed
 
 
@@ -185,11 +205,11 @@ def list_configurations(workspace_id: str, *, settings: Settings | None = None) 
 
 
 def get_configuration(workspace_id: str, notification_id: str, *, settings: Settings | None = None) -> dict[str, Any]:
-    """One configuration, or `NotificationNotFound`."""
+    """One configuration, or `NotificationNotFoundError`."""
     resolved = settings or get_settings()
     item = _repository(resolved).get({"workspace_id": workspace_id, "notification_id": notification_id})
     if item is None:
-        raise NotificationNotFound(notification_id)
+        raise NotificationNotFoundError(notification_id)
     return item
 
 
@@ -199,20 +219,21 @@ def create_configuration(
     """Store a new configuration with its URL and token sealed.
 
     Raises:
-        InvalidConfiguration: A field the API refuses.
-        TooManyConfigurations: The workspace is at its limit.
-        MasterKeyUnavailable: No key to seal the URL with; nothing is stored in the clear.
+        InvalidConfigurationError: A field the API refuses.
+        TooManyConfigurationsError: The workspace is at its limit.
+        MasterKeyUnavailableError: No key to seal the URL with; nothing is stored in the clear.
     """
     resolved = settings or get_settings()
     destination_type = str(payload.get("destination_type", ""))
     if destination_type not in DESTINATION_TYPES:
-        raise InvalidConfiguration(f"destination_type must be one of {', '.join(DESTINATION_TYPES)}.")
+        msg = f"destination_type must be one of {', '.join(DESTINATION_TYPES)}."
+        raise InvalidConfigurationError(msg)
     name = _validate_name(payload.get("name"))
     url = validate_url(destination_type, str(payload.get("url") or ""))
     token = _validate_token(destination_type, payload.get("token"))
     triggers = validate_triggers(payload.get("triggers"))
     if len(list_configurations(workspace_id, settings=resolved)) >= MAX_CONFIGURATIONS_PER_WORKSPACE:
-        raise TooManyConfigurations(workspace_id)
+        raise TooManyConfigurationsError(workspace_id)
     notification_id = f"{NOTIFICATION_ID_PREFIX}{new_ulid()}"
     timestamp = now_iso()
     item: dict[str, Any] = {
@@ -237,7 +258,7 @@ def create_configuration(
     return item
 
 
-def update_configuration(
+def update_configuration(  # noqa: C901
     workspace_id: str,
     notification_id: str,
     changes: Mapping[str, Any],
@@ -254,9 +275,11 @@ def update_configuration(
     existing = get_configuration(workspace_id, notification_id, settings=resolved)
     destination_type = str(changes.get("destination_type") or existing["destination_type"])
     if destination_type not in DESTINATION_TYPES:
-        raise InvalidConfiguration(f"destination_type must be one of {', '.join(DESTINATION_TYPES)}.")
+        msg = f"destination_type must be one of {', '.join(DESTINATION_TYPES)}."
+        raise InvalidConfigurationError(msg)
     if destination_type != existing["destination_type"] and not changes.get("url"):
-        raise InvalidConfiguration("Changing the destination type needs a new URL.")
+        msg = "Changing the destination type needs a new URL."
+        raise InvalidConfigurationError(msg)
     attributes: dict[str, Any] = {"destination_type": destination_type, "updated_at": now_iso()}
     removals: list[str] = []
     if "name" in changes:
@@ -302,12 +325,12 @@ def update_configuration(
             return_values="ALL_NEW",
         )
     except ConditionFailed as error:
-        raise NotificationNotFound(notification_id) from error
+        raise NotificationNotFoundError(notification_id) from error
     return dict(updated or {})
 
 
 def delete_configuration(workspace_id: str, notification_id: str, *, settings: Settings | None = None) -> None:
-    """Delete one configuration, or `NotificationNotFound`."""
+    """Delete one configuration, or `NotificationNotFoundError`."""
     resolved = settings or get_settings()
     try:
         _repository(resolved).delete(
@@ -315,7 +338,7 @@ def delete_configuration(workspace_id: str, notification_id: str, *, settings: S
             condition=Attr("notification_id").exists(),
         )
     except ConditionFailed as error:
-        raise NotificationNotFound(notification_id) from error
+        raise NotificationNotFoundError(notification_id) from error
 
 
 def delete_workspace_configurations(workspace_id: str, *, settings: Settings | None = None) -> None:
@@ -345,7 +368,7 @@ def secrets(item: Mapping[str, Any], *, settings: Settings | None = None) -> tup
 
     Raises:
         EnvelopeDecryptionFailed: The sealed values do not authenticate against this row.
-        MasterKeyUnavailable: No key is configured.
+        MasterKeyUnavailableError: No key is configured.
     """
     resolved = settings or get_settings()
     workspace_id = str(item["workspace_id"])
@@ -424,9 +447,9 @@ __all__ = [
     "MAX_CONFIGURATIONS_PER_WORKSPACE",
     "NOTIFICATION_ID_PREFIX",
     "DestinationType",
-    "InvalidConfiguration",
-    "NotificationNotFound",
-    "TooManyConfigurations",
+    "InvalidConfigurationError",
+    "NotificationNotFoundError",
+    "TooManyConfigurationsError",
     "create_configuration",
     "delete_configuration",
     "delete_workspace_configurations",

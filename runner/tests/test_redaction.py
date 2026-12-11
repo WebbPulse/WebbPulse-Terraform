@@ -21,8 +21,8 @@ from tests.conftest import (
     bundle_payload,
 )
 
-MULTI_LINE_SECRET = "-----BEGIN KEY-----\nfirst-secret-line-abc\nsecond-secret-line-def\n-----END KEY-----"
-QUOTED_SECRET = 'pa"ss\\word-with-${template}-and-%{directive}'
+MULTI_LINE_SECRET = "-----BEGIN KEY-----\nfirst-secret-line-abc\nsecond-secret-line-def\n-----END KEY-----"  # noqa: S105
+QUOTED_SECRET = 'pa"ss\\word-with-${template}-and-%{directive}'  # noqa: S105
 
 
 def flagged_payload(run_role_arn: str, **overrides: Any) -> dict[str, Any]:
@@ -171,7 +171,7 @@ def test_run_variables_are_always_masked(run_role_arn: str) -> None:
         ("instance_count", False),
     ],
 )
-def test_credential_names_are_recognised(name: str, expected: bool) -> None:
+def test_credential_names_are_recognised(name: str, *, expected: bool) -> None:
     """Case and separators are ignored when a name is checked for a credential marker."""
     assert looks_like_credential(name) is expected
 

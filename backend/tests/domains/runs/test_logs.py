@@ -3,6 +3,7 @@
 import time
 
 import boto3
+import pytest
 
 from app.domains.runs import service as runs_service
 from app.domains.runs.schemas.run import Phase
@@ -36,7 +37,8 @@ def test_the_stream_name_follows_the_contract(created_run):
     assert runs_service.log_stream_name(run_id, "apply") == f"{run_id}/apply"
 
 
-def test_logs_return_the_events(auth_client, runner_log_group, created_run):
+@pytest.mark.usefixtures("runner_log_group")
+def test_logs_return_the_events(auth_client, created_run):
     """A phase's events come back in order with their timestamps."""
     run_id = created_run["run_id"]
     first = write_events(run_id, "plan", ["Initializing...", "Plan: 1 to add"])
@@ -50,14 +52,16 @@ def test_logs_return_the_events(auth_client, runner_log_group, created_run):
     assert body["events"][0]["timestamp"] == first
 
 
-def test_logs_default_to_the_plan_phase(auth_client, runner_log_group, created_run):
+@pytest.mark.usefixtures("runner_log_group")
+def test_logs_default_to_the_plan_phase(auth_client, created_run):
     """No phase means the plan, which is the phase every run has."""
     run_id = created_run["run_id"]
     write_events(run_id, "plan", ["planning"])
     assert auth_client.get(f"{BASE}/{run_id}/logs").json()["phase"] == "plan"
 
 
-def test_logs_read_the_apply_phase_when_asked(auth_client, runner_log_group, created_run):
+@pytest.mark.usefixtures("runner_log_group")
+def test_logs_read_the_apply_phase_when_asked(auth_client, created_run):
     """The apply phase reads from its own stream, not the plan's."""
     run_id = created_run["run_id"]
     write_events(run_id, "plan", ["planning"])
@@ -68,14 +72,16 @@ def test_logs_read_the_apply_phase_when_asked(auth_client, runner_log_group, cre
     assert [event["message"] for event in body["events"]] == ["applying"]
 
 
-def test_logs_carry_a_continuation_token(auth_client, runner_log_group, created_run):
+@pytest.mark.usefixtures("runner_log_group")
+def test_logs_carry_a_continuation_token(auth_client, created_run):
     """A page hands back the token that continues it."""
     run_id = created_run["run_id"]
     write_events(run_id, "plan", ["one", "two"])
     assert auth_client.get(f"{BASE}/{run_id}/logs").json()["next_after"]
 
 
-def test_the_continuation_token_is_accepted(auth_client, runner_log_group, created_run):
+@pytest.mark.usefixtures("runner_log_group")
+def test_the_continuation_token_is_accepted(auth_client, created_run):
     """Passing the token back reads from where the last page stopped.
 
     A poller that could not resume would re-read the whole stream on every tick.
@@ -89,7 +95,8 @@ def test_the_continuation_token_is_accepted(auth_client, runner_log_group, creat
     assert second.json()["events"] == []
 
 
-def test_an_absent_stream_is_an_empty_page(auth_client, runner_log_group, created_run):
+@pytest.mark.usefixtures("runner_log_group")
+def test_an_absent_stream_is_an_empty_page(auth_client, created_run):
     """A run whose task has not started yet reads empty, not 404.
 
     A 404 would look like a missing run to a poller and stop it polling before
@@ -109,7 +116,8 @@ def test_an_absent_log_group_is_an_empty_page(auth_client, created_run):
     assert response.json()["events"] == []
 
 
-def test_logs_are_404_for_an_absent_run(auth_client, runner_log_group):
+@pytest.mark.usefixtures("runner_log_group")
+def test_logs_are_404_for_an_absent_run(auth_client):
     """Logs for a run that is not there is a 404."""
     assert auth_client.get(f"{BASE}/run-01JBQ0000000000000000000AA/logs").status_code == 404
 

@@ -95,7 +95,7 @@ def merge_component(
     merged: dict[str, dict[str, Any]],
     section: str,
     name: str,
-    definition: Any,
+    definition: object,
     domain: str,
 ) -> None:
     """Add one component, refusing a name two domains define differently.
@@ -107,15 +107,16 @@ def merge_component(
     """
     existing = merged.setdefault(section, {}).get(name)
     if existing is not None and existing != definition:
-        raise SystemExit(f"{domain} redefines components.{section}.{name} with a different shape")
+        msg = f"{domain} redefines components.{section}.{name} with a different shape"
+        raise SystemExit(msg)
     merged[section][name] = definition
 
 
 def build_document() -> dict[str, Any]:
     """Every domain's paths and components on one document, in `DOMAINS` order."""
-    from app.common.composition.settings import get_settings
-    from app.common.composition.wiring import DOMAINS, build_domain_app
-    from app.common.version import VERSION
+    from app.common.composition.settings import get_settings  # noqa: PLC0415
+    from app.common.composition.wiring import DOMAINS, build_domain_app  # noqa: PLC0415
+    from app.common.version import VERSION  # noqa: PLC0415
 
     settings = get_settings()
 
@@ -129,7 +130,8 @@ def build_document() -> dict[str, Any]:
 
         for path, item in document.get("paths", {}).items():
             if path in paths:
-                raise SystemExit(f"{name} redefines the path {path}, which another domain already serves")
+                msg = f"{name} redefines the path {path}, which another domain already serves"
+                raise SystemExit(msg)
             paths[path] = item
 
         for section, entries in document.get("components", {}).items():

@@ -30,10 +30,13 @@ from __future__ import annotations
 
 import json
 import logging
-from typing import Any, Mapping
+from collections.abc import Mapping
+from typing import TYPE_CHECKING, Any
 
-from ....common.composition.settings import Settings
-from .. import service
+from app.domains.runs import service
+
+if TYPE_CHECKING:
+    from app.common.composition.settings import Settings
 
 _log = logging.getLogger(__name__)
 
@@ -54,7 +57,7 @@ RUNNER_STOPPED_ERROR = "RunnerStopped"
 
 RUN_ID_VARIABLE = "RUN_ID"
 PHASE_VARIABLE = "PHASE"
-TASK_TOKEN_VARIABLE = "TASK_TOKEN"
+TASK_TOKEN_VARIABLE = "TASK_TOKEN"  # noqa: S105
 """The container environment overrides every phase state sets, the last the only
 place the task token exists outside the execution."""
 
@@ -64,14 +67,14 @@ PHASE_STATUSES = {"plan": "planning", "apply": "applying"}
 DEFAULT_STOPPED_REASON = "The Fargate task stopped and ECS gave no reason."
 
 
-class MalformedTaskFailure(Exception):
+class MalformedTaskFailureError(Exception):
     """The message body is not a task stop this consumer can act on."""
 
 
-class NotAPhaseStop(Exception):
+class NotAPhaseStopError(Exception):
     """The stop is one this consumer must ignore rather than retry.
 
-    Separate from `MalformedTaskFailure` because it is not a fault: the message was
+    Separate from `MalformedTaskFailureError` because it is not a fault: the message was
     well formed and the answer is that there is nothing to do.
     """
 
@@ -80,28 +83,33 @@ def _detail(record: Mapping[str, Any]) -> Mapping[str, Any]:
     """The ECS task detail one queue record carries.
 
     Raises:
-        MalformedTaskFailure: The body is not JSON, is not an object, is not a
+        MalformedTaskFailureError: The body is not JSON, is not an object, is not a
             `run_task_failed_to_start`, or carries no detail object.
     """
     raw = record.get("body")
     if not isinstance(raw, str) or not raw.strip():
-        raise MalformedTaskFailure("The record carries no body.")
+        msg = "The record carries no body."
+        raise MalformedTaskFailureError(msg)
 
     try:
         body = json.loads(raw)
     except ValueError as error:
-        raise MalformedTaskFailure("The body is not JSON.") from error
+        msg = "The body is not JSON."
+        raise MalformedTaskFailureError(msg) from error
 
     if not isinstance(body, Mapping):
-        raise MalformedTaskFailure("The body is not a JSON object.")
+        msg = "The body is not a JSON object."
+        raise MalformedTaskFailureError(msg)
 
     kind = str(body.get("kind", ""))
     if kind != TASK_FAILURE_KIND:
-        raise MalformedTaskFailure(f"The body is a {kind or 'kindless'} message, not a {TASK_FAILURE_KIND}.")
+        msg = f"The body is a {kind or 'kindless'} message, not a {TASK_FAILURE_KIND}."
+        raise MalformedTaskFailureError(msg)
 
     detail = body.get("detail")
     if not isinstance(detail, Mapping):
-        raise MalformedTaskFailure("The body carries no ECS task detail.")
+        msg = "The body carries no ECS task detail."
+        raise MalformedTaskFailureError(msg)
     return detail
 
 
@@ -157,24 +165,26 @@ def parse_body(record: Mapping[str, Any]) -> tuple[str, str, str, str, str]:
     """The run id, phase, task token, error name and cause one queue record carries.
 
     Raises:
-        MalformedTaskFailure: The body is not a usable task stop. It still raises
+        MalformedTaskFailureError: The body is not a usable task stop. It still raises
             rather than returning, so the message parks on the dead letter queue
             instead of a run hanging on a token this consumer quietly dropped.
-        NotAPhaseStop: The task has not stopped, or carries no run id, phase and
+        NotAPhaseStopError: The task has not stopped, or carries no run id, phase and
             task token, so it is not a phase task at all.
     """
     detail = _detail(record)
 
     last_status = str(detail.get("lastStatus", ""))
     if last_status != "STOPPED":
-        raise NotAPhaseStop(f"The task is {last_status or 'statusless'}, not STOPPED.")
+        msg = f"The task is {last_status or 'statusless'}, not STOPPED."
+        raise NotAPhaseStopError(msg)
 
     overrides = _overrides(detail)
     run_id = overrides.get(RUN_ID_VARIABLE, "")
     phase = overrides.get(PHASE_VARIABLE, "")
     task_token = overrides.get(TASK_TOKEN_VARIABLE, "")
     if not run_id or not task_token or phase not in PHASE_STATUSES:
-        raise NotAPhaseStop("The task carries no run id, phase and task token, so it is not a phase task.")
+        msg = "The task carries no run id, phase and task token, so it is not a phase task."
+        raise NotAPhaseStopError(msg)
 
     stop_code = str(detail.get("stopCode", ""))
     error = TASK_FAILURE_ERROR if stop_code == FAILED_TO_START_STOP_CODE else RUNNER_STOPPED_ERROR
@@ -194,11 +204,11 @@ def handle_record(record: Mapping[str, Any], *, settings: Settings | None = None
         settings: Settings override, for the suite.
 
     Raises:
-        MalformedTaskFailure: The body is not a usable task stop.
+        MalformedTaskFailureError: The body is not a usable task stop.
     """
     try:
         run_id, phase, task_token, error, cause = parse_body(record)
-    except NotAPhaseStop as reason:
+    except NotAPhaseStopError as reason:
         _log.info(
             "Ignoring an ECS task stop that is not a phase task.",
             extra={"event": "runs.task_failure.ignored", "reason": str(reason)},
@@ -214,7 +224,7 @@ def handle_record(record: Mapping[str, Any], *, settings: Settings | None = None
             expected_status=PHASE_STATUSES[phase],
             settings=settings,
         )
-    except service.RunNotFound:
+    except service.RunNotFoundError:
         _log.info(
             "Ignoring a phase task stop for a run that no longer exists.",
             extra={"event": "runs.task_failure.run_missing", "run_id": run_id, "phase": phase, "error": error},
@@ -236,8 +246,8 @@ __all__ = [
     "TASK_FAILURE_ERROR",
     "TASK_FAILURE_KIND",
     "TASK_TOKEN_VARIABLE",
-    "MalformedTaskFailure",
-    "NotAPhaseStop",
+    "MalformedTaskFailureError",
+    "NotAPhaseStopError",
     "handle_record",
     "parse_body",
 ]

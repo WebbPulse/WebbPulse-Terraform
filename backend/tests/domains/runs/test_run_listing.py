@@ -6,15 +6,15 @@ from fastapi.testclient import TestClient
 from app.common.core.auth import ALL_SCOPES, RUNS_READ
 from app.common.db.tables import SEMAPHORE_RUN_ID
 from app.domains.runs import service as runs_service
+from app.domains.workspaces import service as workspaces_service
 from tests.conftest import WORKSPACE_PAYLOAD, mint_key
 
 BASE = "/api/v1/runs"
 
 
 @pytest.fixture
-def two_workspaces_with_runs(auth_client, state_machine):
+def two_workspaces_with_runs(auth_client, state_machine):  # noqa: ARG001
     """Two workspaces, each holding two finished plan-only runs."""
-    from app.domains.workspaces import service as workspaces_service
 
     built: list[dict] = []
     for index in range(2):
@@ -62,12 +62,13 @@ def read_every_page(client: TestClient, limit: int) -> list[str]:
         if page["next_cursor"] is None:
             return seen
         params = {"limit": limit, "cursor": page["next_cursor"]}
-    raise AssertionError("pagination did not terminate")
+    msg = "pagination did not terminate"
+    raise AssertionError(msg)
 
 
 def test_the_scoped_list_is_unchanged(auth_client, two_workspaces_with_runs):
     """Naming a workspace returns that workspace's runs in full, with no cursor."""
-    first, second = two_workspaces_with_runs
+    first, _second = two_workspaces_with_runs
     page = auth_client.get(BASE, params={"workspace_id": first["workspace_id"]}).json()
 
     assert [item["run_id"] for item in page["items"]] == sorted(first["run_ids"], reverse=True)
@@ -80,7 +81,8 @@ def test_the_unscoped_list_spans_every_workspace_newest_first(auth_client, two_w
     assert [item["run_id"] for item in items] == every_run_id(two_workspaces_with_runs)
 
 
-def test_the_unscoped_list_renders_full_runs(auth_client, two_workspaces_with_runs):
+@pytest.mark.usefixtures("two_workspaces_with_runs")
+def test_the_unscoped_list_renders_full_runs(auth_client):
     """A run from the index is the same object the run's own route returns."""
     item = auth_client.get(BASE).json()["items"][0]
     assert item == auth_client.get(f"{BASE}/{item['run_id']}").json()
@@ -101,37 +103,42 @@ def test_the_unscoped_list_pages_without_gaps_or_repeats(auth_client, two_worksp
     assert read_every_page(auth_client, limit) == every_run_id(two_workspaces_with_runs)
 
 
-def test_a_page_holds_at_most_limit_runs(auth_client, two_workspaces_with_runs):
+@pytest.mark.usefixtures("two_workspaces_with_runs")
+def test_a_page_holds_at_most_limit_runs(auth_client):
     """`limit` bounds the page and a cursor is returned while runs remain."""
     page = auth_client.get(BASE, params={"limit": 3}).json()
     assert len(page["items"]) == 3
     assert page["next_cursor"] == page["items"][-1]["run_id"]
 
 
-def test_the_default_page_size_applies(auth_client, created_run, monkeypatch):
+@pytest.mark.usefixtures("created_run")
+def test_the_default_page_size_applies(auth_client, monkeypatch):
     """Without `limit` the page holds the default number of runs."""
     monkeypatch.setattr(runs_service, "DEFAULT_RUN_PAGE_SIZE", 1)
     page = auth_client.get(BASE).json()
     assert len(page["items"]) == 1
 
 
-def test_an_empty_environment_lists_nothing(auth_client, workspace):
+@pytest.mark.usefixtures("workspace")
+def test_an_empty_environment_lists_nothing(auth_client):
     """No runs is an empty page, not an error."""
     response = auth_client.get(BASE)
     assert response.status_code == 200, response.text
     assert response.json() == {"items": [], "next_cursor": None}
 
 
+@pytest.mark.usefixtures("created_run")
 @pytest.mark.parametrize(
     "cursor",
     ["not-a-cursor", "run-semaphore", "ws-01JBQ0000000000000000000AA", "run-01jbq0000000000000000000aa", ""],
 )
-def test_a_malformed_cursor_is_refused(auth_client, created_run, cursor):
+def test_a_malformed_cursor_is_refused(auth_client, cursor):
     """Only a well-formed run id is a cursor; anything else is a 422, not a silent restart."""
     assert auth_client.get(BASE, params={"cursor": cursor}).status_code == 422
 
 
-def test_a_cursor_past_every_run_is_an_empty_page(auth_client, two_workspaces_with_runs):
+@pytest.mark.usefixtures("two_workspaces_with_runs")
+def test_a_cursor_past_every_run_is_an_empty_page(auth_client):
     """A well-formed cursor older than every run ends the list rather than failing."""
     response = auth_client.get(BASE, params={"cursor": "run-00000000000000000000000000"})
     assert response.status_code == 200, response.text

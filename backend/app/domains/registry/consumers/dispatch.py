@@ -16,12 +16,14 @@ from __future__ import annotations
 
 import json
 import logging
-from typing import Any, Callable, Mapping
+from collections.abc import Callable, Mapping
+from typing import Any
 
 from fastapi import APIRouter
 from webbpulse.events import batch_item_failures, event_records, record_id, register_stream_consumer
 
-from ....common.composition.settings import Settings
+from app.common.composition.settings import Settings
+
 from . import providers, sync, tags
 
 _log = logging.getLogger(__name__)
@@ -32,7 +34,7 @@ LOG_EVENT = "registry.events.batch"
 """The structured `event` every batch summary is logged under."""
 
 
-class UnknownRecordKind(Exception):
+class UnknownRecordKindError(Exception):
     """The record names no consumer on this function."""
 
 
@@ -89,12 +91,13 @@ def route_record(record: Mapping[str, Any], *, settings: Settings | None = None)
     """Hand one record to the consumer its `kind` names.
 
     Raises:
-        UnknownRecordKind: The body names no consumer.
+        UnknownRecordKindError: The body names no consumer.
     """
     kind = _kind(record)
     handler = HANDLERS.get(kind)
     if handler is None:
-        raise UnknownRecordKind(f"No consumer handles a {kind or 'kindless'} record.")
+        msg = f"No consumer handles a {kind or 'kindless'} record."
+        raise UnknownRecordKindError(msg)
     handler(record, settings)
 
 
@@ -116,7 +119,7 @@ def consume_batch(event: Mapping[str, Any], *, settings: Settings | None = None)
     for record in records:
         try:
             route_record(record, settings=settings)
-        except Exception:
+        except Exception:  # noqa: BLE001
             _log.exception(
                 "Handling a stream record failed; the event source mapping will retry it.",
                 extra={"event": f"{LOG_EVENT}.record_failed", "record_id": record_id(record)},
@@ -146,4 +149,12 @@ def build_router(settings: Settings | None = None) -> APIRouter:
     return router
 
 
-__all__ = ["HANDLERS", "LOG_EVENT", "Handler", "UnknownRecordKind", "build_router", "consume_batch", "route_record"]
+__all__ = [
+    "HANDLERS",
+    "LOG_EVENT",
+    "Handler",
+    "UnknownRecordKindError",
+    "build_router",
+    "consume_batch",
+    "route_record",
+]

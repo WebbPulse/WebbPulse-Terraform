@@ -14,14 +14,21 @@ from __future__ import annotations
 
 import json
 import uuid
-from typing import Any, Final
+from typing import TYPE_CHECKING, Any, Final
 
+import boto3
+from botocore.exceptions import ClientError
 from webbpulse.dynamodb import now_iso
 
-from ...common.composition.settings import Settings, get_settings
-from ...common.runs.workspace_runs import RunStillActive, require_no_active_run
-from ...common.workspaces.reads import get_workspace
-from .state_versions import StateBucketMissing, state_key
+from app.common.composition.settings import Settings, get_settings
+from app.common.runs.workspace_runs import RunStillActiveError, require_no_active_run
+from app.common.workspaces.reads import get_workspace
+
+from .state_versions import StateBucketMissingError, state_key
+
+if TYPE_CHECKING:
+    from mypy_boto3_s3.client import S3Client
+    from mypy_boto3_s3.type_defs import DeleteObjectRequestTypeDef, PutObjectRequestTypeDef
 
 LOCK_SUFFIX: Final = ".tflock"
 """What the S3 backend appends to the state key for its native lockfile."""
@@ -36,23 +43,23 @@ LOCK_READ_CEILING: Final = 64 * 1024
 """The most of a lockfile read back. A lock body is a few hundred bytes."""
 
 
-class WorkspaceLocked(Exception):
+class WorkspaceLockedError(Exception):
     """The lockfile is already there, so the workspace is locked."""
 
 
-class WorkspaceNotLocked(Exception):
+class WorkspaceNotLockedError(Exception):
     """There is no lockfile to remove."""
 
 
-class LockedByRun(Exception):
+class LockedByRunError(Exception):
     """A run holds the lock, or is executing, so the CLI may not take or drop it."""
 
 
-class LockChanged(Exception):
+class LockChangedError(Exception):
     """The lockfile changed between reading and removing it, so nothing was removed."""
 
 
-class LockedByOther(Exception):
+class LockedByOtherError(Exception):
     """Another subject took the CLI lock, so this caller may not unlock it."""
 
     def __init__(self, holder: str) -> None:
@@ -67,16 +74,15 @@ def lock_key(workspace_id: str) -> str:
 
 
 def _bucket(settings: Settings) -> str:
-    """The state bucket, or `StateBucketMissing`."""
+    """The state bucket, or `StateBucketMissingError`."""
     if not settings.STATE_BUCKET:
-        raise StateBucketMissing("STATE_BUCKET is unset, so no workspace can be locked.")
+        msg = "STATE_BUCKET is unset, so no workspace can be locked."
+        raise StateBucketMissingError(msg)
     return settings.STATE_BUCKET
 
 
-def _s3(settings: Settings) -> Any:
+def _s3(settings: Settings) -> S3Client:
     """An S3 client. Imported late so nothing connects at import."""
-    import boto3
-
     return boto3.client(
         "s3",
         region_name=settings.AWS_REGION_NAME or None,
@@ -94,8 +100,6 @@ def _error_code(error: Exception) -> str:
 
 def _read(workspace_id: str, settings: Settings) -> tuple[dict[str, Any] | None, str | None]:
     """The lockfile's body and ETag, `({}, etag)` when unreadable, or `(None, None)` when absent."""
-    from botocore.exceptions import ClientError
-
     try:
         response = _s3(settings).get_object(Bucket=_bucket(settings), Key=lock_key(workspace_id))
     except ClientError as error:
@@ -119,8 +123,6 @@ def read_lock(workspace_id: str, *, settings: Settings | None = None) -> dict[st
 
 def is_locked(workspace_id: str, *, settings: Settings | None = None) -> bool:
     """Whether the workspace's lockfile is there, which is what `locked` renders."""
-    from botocore.exceptions import ClientError
-
     resolved = settings or get_settings()
     if not resolved.STATE_BUCKET:
         return False
@@ -142,14 +144,12 @@ def lock(workspace_id: str, subject: str, reason: str, *, settings: Settings | N
     The write is conditional on no object being there, the same condition the engine
     writes under, so a run and the CLI racing for the lock cannot both win.
     """
-    from botocore.exceptions import ClientError
-
     resolved = settings or get_settings()
     get_workspace(workspace_id, settings=resolved)
     try:
         require_no_active_run(workspace_id, ignore_plan_only=True, settings=resolved)
-    except RunStillActive as error:
-        raise LockedByRun(error.run_id) from error
+    except RunStillActiveError as error:
+        raise LockedByRunError(error.run_id) from error
 
     bucket = _bucket(resolved)
     key = lock_key(workspace_id)
@@ -163,22 +163,22 @@ def lock(workspace_id: str, subject: str, reason: str, *, settings: Settings | N
         "Path": f"{bucket}/{key}",
         LOCK_OWNER_FIELD: subject,
     }
-    encryption: dict[str, str] = {"ServerSideEncryption": "aws:kms"}
+    request: PutObjectRequestTypeDef = {
+        "Bucket": bucket,
+        "Key": key,
+        "Body": json.dumps(body).encode(),
+        "ContentType": "application/json",
+        "IfNoneMatch": "*",
+        "ServerSideEncryption": "aws:kms",
+    }
     if resolved.STATE_KMS_KEY_ARN:
-        encryption["SSEKMSKeyId"] = resolved.STATE_KMS_KEY_ARN
+        request["SSEKMSKeyId"] = resolved.STATE_KMS_KEY_ARN
     try:
-        _s3(resolved).put_object(
-            Bucket=bucket,
-            Key=key,
-            Body=json.dumps(body).encode(),
-            ContentType="application/json",
-            IfNoneMatch="*",
-            **encryption,
-        )
+        _s3(resolved).put_object(**request)
     except ClientError as error:
         code = _error_code(error)
         if code.startswith(("PreconditionFailed:", "ConditionalRequestConflict:")) or code.endswith((":412", ":409")):
-            raise WorkspaceLocked(workspace_id) from error
+            raise WorkspaceLockedError(workspace_id) from error
         raise
 
 
@@ -186,20 +186,20 @@ def _delete(workspace_id: str, settings: Settings, etag: str | None) -> None:
     """Remove the lockfile only if it is still the one read, leaving a delete marker.
 
     The delete is conditional on the ETag read, so a lock a run took in between is
-    never removed: a changed lockfile is `LockChanged` and a vanished one
-    `WorkspaceNotLocked`.
+    never removed: a changed lockfile is `LockChangedError` and a vanished one
+    `WorkspaceNotLockedError`.
     """
-    from botocore.exceptions import ClientError
-
-    condition: dict[str, str] = {"IfMatch": etag} if etag else {}
+    request: DeleteObjectRequestTypeDef = {"Bucket": _bucket(settings), "Key": lock_key(workspace_id)}
+    if etag:
+        request["IfMatch"] = etag
     try:
-        _s3(settings).delete_object(Bucket=_bucket(settings), Key=lock_key(workspace_id), **condition)
+        _s3(settings).delete_object(**request)
     except ClientError as error:
         code = _error_code(error)
         if code.startswith(("NoSuchKey:", "404:")) or code.endswith(":404"):
-            raise WorkspaceNotLocked(workspace_id) from error
+            raise WorkspaceNotLockedError(workspace_id) from error
         if code.startswith(("PreconditionFailed:", "ConditionalRequestConflict:")) or code.endswith((":412", ":409")):
-            raise LockChanged(workspace_id) from error
+            raise LockChangedError(workspace_id) from error
         raise
 
 
@@ -213,12 +213,12 @@ def unlock(workspace_id: str, subject: str, *, settings: Settings | None = None)
     get_workspace(workspace_id, settings=resolved)
     held, etag = _read(workspace_id, resolved)
     if held is None:
-        raise WorkspaceNotLocked(workspace_id)
+        raise WorkspaceNotLockedError(workspace_id)
     holder = held.get(LOCK_OWNER_FIELD)
     if not holder:
-        raise LockedByRun(str(held.get("ID") or ""))
+        raise LockedByRunError(str(held.get("ID") or ""))
     if str(holder) != subject:
-        raise LockedByOther(str(holder))
+        raise LockedByOtherError(str(holder))
     _delete(workspace_id, resolved, etag)
 
 
@@ -233,11 +233,11 @@ def force_unlock(workspace_id: str, *, settings: Settings | None = None) -> None
     get_workspace(workspace_id, settings=resolved)
     held, etag = _read(workspace_id, resolved)
     if held is None:
-        raise WorkspaceNotLocked(workspace_id)
+        raise WorkspaceNotLockedError(workspace_id)
     try:
         require_no_active_run(workspace_id, ignore_plan_only=True, settings=resolved)
-    except RunStillActive as error:
-        raise LockedByRun(error.run_id) from error
+    except RunStillActiveError as error:
+        raise LockedByRunError(error.run_id) from error
     _delete(workspace_id, resolved, etag)
 
 

@@ -8,7 +8,7 @@ route the Lambda Web Adapter posts to.
 
 import hashlib
 import json
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import boto3
 import pytest
@@ -19,6 +19,7 @@ from webbpulse.events import BATCH_FAILURES_KEY, events_path
 from app.common.composition.wiring import build_domain_app
 from app.common.db import repositories
 from app.common.db.tables import CONFIG_VERSIONS, TABLE_SPECS
+from app.common.workspaces import readme
 from app.domains.runs import reporting, vcs
 from app.domains.runs import service as runs_service
 from app.domains.runs.consumers import ingest
@@ -51,7 +52,7 @@ def reported(monkeypatch):
     """The uploads the consumer reported itself, as upload id and skipped workspaces."""
     calls: list[tuple[str, list[dict]]] = []
 
-    def record(upload, skipped, *, settings=None):
+    def record(upload, skipped, **_kwargs):
         calls.append((str(upload["upload_id"]), [dict(item) for item in skipped]))
         return True
 
@@ -63,7 +64,7 @@ def record_for(values: dict, data: bytes, *, head_sha: str | None, base_sha: str
     """The ingest record one delivery described by `values` writes, keyed by a stable upload id."""
     seed = ":".join(str(values[name]) for name in ("repository_id", "sha", "run_id", "run_attempt"))
     upload_id = vcs.UPLOAD_ID_PREFIX + vcs.crockford(hashlib.sha256(seed.encode()).digest())
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     item = {
         "upload_id": upload_id,
         "key": vcs.ingest_key(upload_id),
@@ -110,7 +111,8 @@ def runs_on(workspace: dict, settings) -> list[dict]:
     return sorted(runs_service.list_runs(workspace["workspace_id"], settings=settings), key=lambda run: run["run_id"])
 
 
-def test_a_push_to_the_tracked_branch_starts_a_normal_run(settings, bind, state_machine):
+@pytest.mark.usefixtures("state_machine")
+def test_a_push_to_the_tracked_branch_starts_a_normal_run(settings, bind):
     """The run is not plan only, is sourced `vcs_push`, and carries the commit."""
     workspace = bind()
     [run_id] = deliver(upload(settings, claims(), tarball()), settings)
@@ -125,7 +127,8 @@ def test_a_push_to_the_tracked_branch_starts_a_normal_run(settings, bind, state_
     assert run["actor"] == {"kind": "vcs", "id": "github:octocat", "display_name": "octocat"}
 
 
-def test_the_config_version_is_copied_and_uploaded(settings, bind, state_machine):
+@pytest.mark.usefixtures("state_machine")
+def test_the_config_version_is_copied_and_uploaded(settings, bind):
     """The tarball lands at the workspace's config key and the row reads uploaded."""
     workspace = bind()
     data = tarball()
@@ -138,7 +141,8 @@ def test_the_config_version_is_copied_and_uploaded(settings, bind, state_machine
     assert copied["Body"].read() == data
 
 
-def test_the_config_version_is_read_by_its_table_key_alone(settings, bind, state_machine, primary_keys_only):
+@pytest.mark.usefixtures("state_machine")
+def test_the_config_version_is_read_by_its_table_key_alone(settings, bind, primary_keys_only):
     """The existence check names `config_version_id` only, the one key the table has.
 
     The table's `by_workspace` index is keyed on `workspace_id`, which is what let
@@ -153,7 +157,8 @@ def test_the_config_version_is_read_by_its_table_key_alone(settings, bind, state
     assert config_reads == {frozenset({"config_version_id"})}
 
 
-def test_a_pull_request_starts_a_plan_only_run(settings, bind, state_machine):
+@pytest.mark.usefixtures("state_machine")
+def test_a_pull_request_starts_a_plan_only_run(settings, bind):
     """Sourced `vcs_pr`, with the number from the token and the unverified shas kept."""
     bind()
     event = upload(settings, pr_claims(12), tarball(), base_sha=BASE_SHA)
@@ -167,7 +172,8 @@ def test_a_pull_request_starts_a_plan_only_run(settings, bind, state_machine):
     assert "branch" not in run["vcs"]
 
 
-def test_a_push_to_another_branch_starts_nothing(settings, bind, state_machine):
+@pytest.mark.usefixtures("state_machine")
+def test_a_push_to_another_branch_starts_nothing(settings, bind):
     """The branch filter reads the branch from the token's ref."""
     workspace = bind()
     values = claims(ref="refs/heads/feature")
@@ -175,13 +181,15 @@ def test_a_push_to_another_branch_starts_nothing(settings, bind, state_machine):
     assert runs_on(workspace, settings) == []
 
 
-def test_a_workspace_with_no_tracked_branch_ignores_pushes(settings, bind, state_machine):
+@pytest.mark.usefixtures("state_machine")
+def test_a_workspace_with_no_tracked_branch_ignores_pushes(settings, bind):
     """No branch, no push runs."""
     bind(tracked_branch=None)
     assert deliver(upload(settings, claims(), tarball()), settings) == []
 
 
-def test_speculative_plans_off_ignores_pull_requests(settings, bind, state_machine):
+@pytest.mark.usefixtures("state_machine")
+def test_speculative_plans_off_ignores_pull_requests(settings, bind):
     """A workspace can opt out of pull request plans."""
     bind(speculative_plans=False)
     assert deliver(upload(settings, pr_claims(3), tarball()), settings) == []
@@ -198,7 +206,8 @@ def upload_into(settings, base: str, data: bytes, *, default: str | None = "main
     return {"kind": ingest.INGEST_KIND, "bucket": settings.ARTIFACTS_BUCKET, "key": item["key"], "size": len(data)}
 
 
-def test_a_pull_request_plans_only_the_workspaces_tracking_its_base(settings, bind, state_machine):
+@pytest.mark.usefixtures("state_machine")
+def test_a_pull_request_plans_only_the_workspaces_tracking_its_base(settings, bind):
     """A pull request into `staging` plans the staging workspace and leaves the one tracking `main` alone."""
     prod = bind("prod", tracked_branch="main")
     staging = bind("prod-staging", tracked_branch="staging")
@@ -207,7 +216,8 @@ def test_a_pull_request_plans_only_the_workspaces_tracking_its_base(settings, bi
     assert runs_on(prod, settings) == []
 
 
-def test_a_promotion_into_main_plans_only_the_main_workspaces(settings, bind, state_machine):
+@pytest.mark.usefixtures("state_machine")
+def test_a_promotion_into_main_plans_only_the_main_workspaces(settings, bind):
     """A pull request into `main` plans the workspace tracking `main` and not the staging one."""
     prod = bind("prod", tracked_branch="main")
     staging = bind("prod-staging", tracked_branch="staging")
@@ -234,7 +244,8 @@ def test_a_workspace_with_no_tracked_branch_targets_the_default_branch(tracked, 
     assert ingest.targets_base({"tracked_branch": tracked}, upload_record) is plans
 
 
-def test_the_default_pattern_is_the_working_directory(settings, bind, state_machine):
+@pytest.mark.usefixtures("state_machine")
+def test_the_default_pattern_is_the_working_directory(settings, bind):
     """Empty patterns mean everything under `working_directory`."""
     inside = bind("inside", working_directory="stacks/app")
     outside = bind("outside", working_directory="stacks/other")
@@ -243,7 +254,8 @@ def test_the_default_pattern_is_the_working_directory(settings, bind, state_mach
     assert runs_on(outside, settings) == []
 
 
-def test_trigger_patterns_glob_recursively(settings, bind, state_machine):
+@pytest.mark.usefixtures("state_machine")
+def test_trigger_patterns_glob_recursively(settings, bind):
     """`**` crosses directories and `*` does not."""
     deep = bind("deep", trigger_patterns=["modules/**"])
     shallow = bind("shallow", trigger_patterns=["modules/*"])
@@ -252,7 +264,8 @@ def test_trigger_patterns_glob_recursively(settings, bind, state_machine):
     assert runs_on(shallow, settings) == []
 
 
-def test_always_trigger_runs_ignores_the_changed_paths(settings, bind, state_machine):
+@pytest.mark.usefixtures("state_machine")
+def test_always_trigger_runs_ignores_the_changed_paths(settings, bind):
     """`file_triggers_enabled` false runs on any change, the working directory included or not."""
     always = bind("always", working_directory="stacks/app", file_triggers_enabled=False)
     filtered = bind("filtered", working_directory="stacks/app")
@@ -268,7 +281,8 @@ def test_always_triggers_reads_the_flag():
     assert ingest.always_triggers({}) is False
 
 
-def test_a_flagged_workspace_plans_a_pull_request_touching_none_of_its_paths(settings, bind, state_machine):
+@pytest.mark.usefixtures("state_machine")
+def test_a_flagged_workspace_plans_a_pull_request_touching_none_of_its_paths(settings, bind):
     """`pr_plans_ignore_triggers` plans a pull request that changes only application code."""
     flagged = bind("flagged", working_directory="terraform", pr_plans_ignore_triggers=True)
     filtered = bind("filtered", working_directory="terraform")
@@ -279,14 +293,16 @@ def test_a_flagged_workspace_plans_a_pull_request_touching_none_of_its_paths(set
     assert runs_on(filtered, settings) == []
 
 
-def test_a_flagged_workspace_still_filters_pushes(settings, bind, state_machine):
+@pytest.mark.usefixtures("state_machine")
+def test_a_flagged_workspace_still_filters_pushes(settings, bind):
     """The flag never starts a push run, so it can never auto-apply on an unrelated change."""
     flagged = bind("flagged", working_directory="terraform", pr_plans_ignore_triggers=True)
     assert deliver(upload(settings, claims(), tarball("app/main.py\n")), settings) == []
     assert runs_on(flagged, settings) == []
 
 
-def test_a_flagged_workspace_still_skips_a_pull_request_into_another_base(settings, bind, state_machine):
+@pytest.mark.usefixtures("state_machine")
+def test_a_flagged_workspace_still_skips_a_pull_request_into_another_base(settings, bind):
     """The flag bypasses the paths only, not the base branch match."""
     prod = bind("prod", tracked_branch="main", working_directory="terraform", pr_plans_ignore_triggers=True)
     assert deliver(upload_into(settings, "staging", tarball("app/main.py\n")), settings) == []
@@ -310,21 +326,24 @@ def test_plans_every_pull_request(event, flag, speculative, plans):
     assert ingest.triggered(workspace | {"trigger_patterns": ["terraform/**"]}, upload_record, ["app/x.py"]) is plans
 
 
-def test_a_star_changed_path_matches_every_workspace(settings, bind, state_machine):
+@pytest.mark.usefixtures("state_machine")
+def test_a_star_changed_path_matches_every_workspace(settings, bind):
     """The workflow writes `*` when it could not diff."""
     workspace = bind(trigger_patterns=["nowhere/**"])
     deliver(upload(settings, claims(), tarball("*\n")), settings)
     assert len(runs_on(workspace, settings)) == 1
 
 
-def test_a_missing_changed_paths_file_matches_every_workspace(settings, bind, state_machine):
+@pytest.mark.usefixtures("state_machine")
+def test_a_missing_changed_paths_file_matches_every_workspace(settings, bind):
     """No list means nothing can be ruled out."""
     workspace = bind(trigger_patterns=["nowhere/**"])
     deliver(upload(settings, claims(), tarball(None)), settings)
     assert len(runs_on(workspace, settings)) == 1
 
 
-def test_a_workspace_with_no_run_role_is_skipped(settings, bind, state_machine, reported):
+@pytest.mark.usefixtures("state_machine")
+def test_a_workspace_with_no_run_role_is_skipped(settings, bind, reported):
     """It is skipped rather than failing the other workspaces, and the started run carries the skip."""
     ready = bind("ready")
     roleless = bind("roleless", run_role_arn=None)
@@ -337,11 +356,12 @@ def test_a_workspace_with_no_run_role_is_skipped(settings, bind, state_machine, 
     assert reported == []
 
 
-def test_a_push_the_control_plane_refuses_to_apply_is_skipped(settings, bind, state_machine, reported, monkeypatch):
+@pytest.mark.usefixtures("state_machine")
+def test_a_push_the_control_plane_refuses_to_apply_is_skipped(settings, bind, reported, monkeypatch):
     """A refused run is reported as a skip with the refusal as its reason, not retried forever."""
     workspace = bind()
     refusal = "That configuration version came from branch main, not the workspace's tracked branch release."
-    monkeypatch.setattr(runs_service, "apply_refusal", lambda config_version, workspace: refusal)
+    monkeypatch.setattr(runs_service, "apply_refusal", lambda *_args, **_kwargs: refusal)
 
     assert deliver(upload(settings, claims(), tarball()), settings) == []
 
@@ -350,7 +370,8 @@ def test_a_push_the_control_plane_refuses_to_apply_is_skipped(settings, bind, st
     assert skipped == [{"workspace_id": workspace["workspace_id"], "workspace_name": "infra", "reason": refusal}]
 
 
-def test_an_upload_matching_nothing_is_reported_as_no_runs_needed(settings, bind, state_machine, reported):
+@pytest.mark.usefixtures("state_machine")
+def test_an_upload_matching_nothing_is_reported_as_no_runs_needed(settings, bind, reported):
     """No bound workspace matches the changed paths, so the consumer reports the upload itself."""
     bind(trigger_patterns=["stacks/**"])
     event = upload(settings, pr_claims(4), tarball("docs/readme.md\n"))
@@ -360,7 +381,8 @@ def test_an_upload_matching_nothing_is_reported_as_no_runs_needed(settings, bind
     assert skipped == []
 
 
-def test_a_push_no_workspace_tracks_is_reported(settings, bind, state_machine, reported):
+@pytest.mark.usefixtures("state_machine")
+def test_a_push_no_workspace_tracks_is_reported(settings, bind, reported):
     """A push to an untracked branch still gets its aggregate."""
     bind()
     assert deliver(upload(settings, claims(ref="refs/heads/feature"), tarball()), settings) == []
@@ -368,7 +390,8 @@ def test_a_push_no_workspace_tracks_is_reported(settings, bind, state_machine, r
     assert skipped == []
 
 
-def test_an_upload_whose_only_match_cannot_run_reports_the_skip(settings, bind, state_machine, reported):
+@pytest.mark.usefixtures("state_machine")
+def test_an_upload_whose_only_match_cannot_run_reports_the_skip(settings, bind, reported):
     """A matched workspace with no run role is reported by name and reason."""
     roleless = bind("roleless", run_role_arn=None)
     assert deliver(upload(settings, pr_claims(4), tarball()), settings) == []
@@ -378,7 +401,8 @@ def test_an_upload_whose_only_match_cannot_run_reports_the_skip(settings, bind, 
     ]
 
 
-def test_a_run_role_that_is_not_a_role_arn_is_skipped(settings, bind, state_machine, reported):
+@pytest.mark.usefixtures("state_machine")
+def test_a_run_role_that_is_not_a_role_arn_is_skipped(settings, bind, reported):
     """A malformed role cannot be assumed, so the workspace is skipped before any run."""
     broken = bind("broken", run_role_arn="arn:aws:s3:::not-a-role-at-all")
     assert deliver(upload(settings, claims(), tarball()), settings) == []
@@ -403,14 +427,16 @@ def test_skip_reason(role, expected):
     assert ingest.skip_reason({"run_role_arn": role}) == expected
 
 
-def test_an_upload_that_starts_a_run_is_left_to_the_run_reports(settings, bind, state_machine, reported):
+@pytest.mark.usefixtures("state_machine")
+def test_an_upload_that_starts_a_run_is_left_to_the_run_reports(settings, bind, reported):
     """Runs report themselves through the stream, so the consumer posts nothing."""
     bind()
     assert len(deliver(upload(settings, claims(), tarball()), settings)) == 1
     assert reported == []
 
 
-def test_a_superseded_upload_is_not_reported(settings, bind, state_machine, reported):
+@pytest.mark.usefixtures("state_machine")
+def test_a_superseded_upload_is_not_reported(settings, bind, reported):
     """An older upload a newer one replaced reports nothing on its stale commit."""
     bind()
     older = upload(settings, claims(run_id="1"), tarball())
@@ -420,7 +446,8 @@ def test_a_superseded_upload_is_not_reported(settings, bind, state_machine, repo
     assert reported == []
 
 
-def test_a_redelivery_creates_nothing_new(settings, bind, state_machine):
+@pytest.mark.usefixtures("state_machine")
+def test_a_redelivery_creates_nothing_new(settings, bind):
     """Delivery is at least once: the same message twice is one run."""
     workspace = bind()
     event = upload(settings, claims(), tarball())
@@ -431,7 +458,8 @@ def test_a_redelivery_creates_nothing_new(settings, bind, state_machine):
     assert len(runs_service.list_runs(workspace["workspace_id"], settings=settings)) == 1
 
 
-def test_a_retried_put_firing_twice_is_one_run(settings, bind, state_machine):
+@pytest.mark.usefixtures("state_machine")
+def test_a_retried_put_firing_twice_is_one_run(settings, bind):
     """curl retries the PUT, so S3 can emit two events for one key. One run results."""
     workspace = bind()
     data = tarball()
@@ -446,14 +474,16 @@ def test_a_retried_put_firing_twice_is_one_run(settings, bind, state_machine):
     assert len(workspaces_service.list_config_versions(workspace["workspace_id"], settings=settings)) == 1
 
 
-def test_a_run_stored_but_never_started_is_started_on_redelivery(settings, bind, state_machine, monkeypatch):
+@pytest.mark.usefixtures("state_machine")
+def test_a_run_stored_but_never_started_is_started_on_redelivery(settings, bind, monkeypatch):
     """A crash between the put and the start is healed by the retry."""
     workspace = bind()
     event = upload(settings, claims(), tarball())
     original = runs_service.start_run
 
-    def crash(run_id, *, settings=None):
-        raise RuntimeError("lost the Lambda")
+    def crash(*_args, **_kwargs):
+        msg = "lost the Lambda"
+        raise RuntimeError(msg)
 
     monkeypatch.setattr(runs_service, "start_run", crash)
     with pytest.raises(RuntimeError):
@@ -469,7 +499,8 @@ def test_a_run_stored_but_never_started_is_started_on_redelivery(settings, bind,
     assert started["status"] == "planning"
 
 
-def test_the_consumer_trusts_the_record_not_the_object(settings, bind, state_machine):
+@pytest.mark.usefixtures("state_machine")
+def test_the_consumer_trusts_the_record_not_the_object(settings, bind):
     """An object under `ingest/` with no record starts nothing."""
     bind()
     key = "ingest/up-0000000000000000000000000Z.tar.gz"
@@ -488,14 +519,16 @@ def test_a_key_outside_the_upload_shape_is_dropped(settings, key):
     assert deliver(event, settings) == []
 
 
-def test_a_foreign_bucket_is_dropped(settings, bind, state_machine):
+@pytest.mark.usefixtures("state_machine")
+def test_a_foreign_bucket_is_dropped(settings, bind):
     """The rule filters on the artifacts bucket; anything else is not ours."""
     bind()
     event = upload(settings, claims(), tarball()) | {"bucket": "someone-else"}
     assert deliver(event, settings) == []
 
 
-def test_a_size_the_record_does_not_declare_is_dropped(settings, bind, state_machine):
+@pytest.mark.usefixtures("state_machine")
+def test_a_size_the_record_does_not_declare_is_dropped(settings, bind):
     """The object has to be the one the record signed for."""
     workspace = bind()
     event = upload(settings, claims(), tarball()) | {"size": 1}
@@ -503,7 +536,8 @@ def test_a_size_the_record_does_not_declare_is_dropped(settings, bind, state_mac
     assert runs_on(workspace, settings) == []
 
 
-def test_a_newer_push_cancels_an_older_pending_one(settings, bind, state_machine):
+@pytest.mark.usefixtures("state_machine")
+def test_a_newer_push_cancels_an_older_pending_one(settings, bind):
     """Supersede: an older queued push run on the same branch is cancelled."""
     workspace = bind()
     first = deliver(upload(settings, claims(run_id="1"), tarball()), settings)[0]
@@ -515,7 +549,8 @@ def test_a_newer_push_cancels_an_older_pending_one(settings, bind, state_machine
     assert len(runs_on(workspace, settings)) == 3
 
 
-def test_a_newer_push_discards_an_older_run_awaiting_confirmation(settings, bind, state_machine):
+@pytest.mark.usefixtures("state_machine")
+def test_a_newer_push_discards_an_older_run_awaiting_confirmation(settings, bind):
     """Supersede: an older plan waiting on a person is discarded."""
     bind()
     first = deliver(upload(settings, claims(run_id="1"), tarball()), settings)[0]
@@ -529,7 +564,8 @@ def test_a_newer_push_discards_an_older_run_awaiting_confirmation(settings, bind
     assert runs_service.get_run(first, settings=settings)["status"] == "discarded"
 
 
-def test_a_pull_request_supersedes_only_its_own_number(settings, bind, state_machine):
+@pytest.mark.usefixtures("state_machine")
+def test_a_pull_request_supersedes_only_its_own_number(settings, bind):
     """Another pull request's plan is left running, and none of them waits on the push run."""
     bind()
     push = deliver(upload(settings, claims(run_id="1"), tarball()), settings)[0]
@@ -545,7 +581,8 @@ def test_a_pull_request_supersedes_only_its_own_number(settings, bind, state_mac
 NEWER_HEAD = "9" * 40
 
 
-def test_pull_request_plans_on_one_workspace_run_side_by_side(settings, bind, state_machine):
+@pytest.mark.usefixtures("state_machine")
+def test_pull_request_plans_on_one_workspace_run_side_by_side(settings, bind):
     """Plans for several pull requests all start at once rather than queueing in a line."""
     workspace = bind()
     plans = [
@@ -558,7 +595,8 @@ def test_pull_request_plans_on_one_workspace_run_side_by_side(settings, bind, st
     assert len(runs_on(workspace, settings)) == 3
 
 
-def test_a_newer_commit_cancels_and_marks_a_pull_request_plan_mid_plan(settings, bind, state_machine):
+@pytest.mark.usefixtures("state_machine")
+def test_a_newer_commit_cancels_and_marks_a_pull_request_plan_mid_plan(settings, bind):
     """HCP Terraform's behaviour: an outdated commit's plan still planning is cancelled and marked."""
     bind()
     older = deliver(upload(settings, pr_claims(6, run_id="1"), tarball()), settings)[0]
@@ -571,7 +609,8 @@ def test_a_newer_commit_cancels_and_marks_a_pull_request_plan_mid_plan(settings,
     assert "superseded_by" not in runs_service.get_run(newer, settings=settings)
 
 
-def test_a_newer_commit_marks_a_finished_pull_request_plan_and_leaves_its_status(settings, bind, state_machine):
+@pytest.mark.usefixtures("state_machine")
+def test_a_newer_commit_marks_a_finished_pull_request_plan_and_leaves_its_status(settings, bind):
     """A plan that already finished keeps its result and only gains the marker."""
     bind()
     older = deliver(upload(settings, pr_claims(6, run_id="1"), tarball()), settings)[0]
@@ -587,7 +626,8 @@ def test_a_newer_commit_marks_a_finished_pull_request_plan_and_leaves_its_status
     assert run["superseded_by"] == {"run_id": newer, "sha": NEWER_HEAD}
 
 
-def test_the_first_newer_commit_to_mark_a_plan_stands(settings, bind, state_machine):
+@pytest.mark.usefixtures("state_machine")
+def test_the_first_newer_commit_to_mark_a_plan_stands(settings, bind):
     """A third commit marks only the second commit's plan, not the first again."""
     bind()
     first = deliver(upload(settings, pr_claims(6, run_id="1"), tarball()), settings)[0]
@@ -597,7 +637,8 @@ def test_the_first_newer_commit_to_mark_a_plan_stands(settings, bind, state_mach
     assert runs_service.get_run(second, settings=settings)["superseded_by"]["run_id"] == third
 
 
-def test_one_workspace_never_supersedes_another(settings, bind, state_machine):
+@pytest.mark.usefixtures("state_machine")
+def test_one_workspace_never_supersedes_another(settings, bind):
     """A newer commit that runs on one workspace leaves the other workspace's plan running and unmarked."""
     one = bind("one", working_directory="stacks/one")
     two = bind("two", working_directory="stacks/two")
@@ -617,7 +658,8 @@ def test_one_workspace_never_supersedes_another(settings, bind, state_machine):
     assert "superseded_by" not in untouched
 
 
-def test_push_runs_are_never_marked_superseded(settings, bind, state_machine):
+@pytest.mark.usefixtures("state_machine")
+def test_push_runs_are_never_marked_superseded(settings, bind):
     """Tracked branch runs keep the push rules, and a pull request never touches them."""
     bind()
     push = deliver(upload(settings, claims(run_id="1"), tarball()), settings)[0]
@@ -635,7 +677,8 @@ def test_push_runs_are_never_marked_superseded(settings, bind, state_machine):
     assert "superseded_by" not in runs_service.get_run(push, settings=settings)
 
 
-def test_a_push_does_not_supersede_an_api_run(settings, bind, auth_client, state_machine):
+@pytest.mark.usefixtures("state_machine")
+def test_a_push_does_not_supersede_an_api_run(settings, bind, auth_client):
     """Only runs from the same source are replaced.
 
     The API run plans only, the one kind a workspace bound to a repository takes (TF-275).
@@ -661,7 +704,8 @@ def test_a_push_does_not_supersede_an_api_run(settings, bind, auth_client, state
     assert runs_service.get_run(running["run_id"], settings=settings)["status"] == "planning"
 
 
-def test_a_late_older_upload_is_not_run_after_a_newer_one(settings, bind, state_machine):
+@pytest.mark.usefixtures("state_machine")
+def test_a_late_older_upload_is_not_run_after_a_newer_one(settings, bind):
     """Delivered out of order, the older upload starts nothing."""
     workspace = bind()
     older = upload(settings, claims(run_id="1"), tarball())
@@ -671,7 +715,8 @@ def test_a_late_older_upload_is_not_run_after_a_newer_one(settings, bind, state_
     assert len(runs_on(workspace, settings)) == 1
 
 
-def test_one_upload_runs_on_every_bound_workspace(settings, bind, state_machine):
+@pytest.mark.usefixtures("state_machine")
+def test_one_upload_runs_on_every_bound_workspace(settings, bind):
     """Two workspaces on one repository each get their own run."""
     first = bind("first")
     second = bind("second")
@@ -681,7 +726,8 @@ def test_one_upload_runs_on_every_bound_workspace(settings, bind, state_machine)
     assert len(runs_on(second, settings)) == 1
 
 
-def test_the_events_route_dispatches_an_ingest(settings, bind, state_machine):
+@pytest.mark.usefixtures("state_machine")
+def test_the_events_route_dispatches_an_ingest(settings, bind):
     """The adapter's pass-through path routes `config_ingested` to this consumer."""
     workspace = bind()
     event = upload(settings, claims(), tarball())
@@ -697,7 +743,7 @@ def test_the_events_route_dispatches_an_ingest(settings, bind, state_machine):
 
 def test_a_malformed_body_fails_the_record(settings):
     """A body that is not an object created event parks on the dead letter queue."""
-    with pytest.raises(ingest.MalformedIngest):
+    with pytest.raises(ingest.MalformedIngestError):
         ingest.handle_record({"body": json.dumps({"kind": ingest.INGEST_KIND})}, settings=settings)
 
 
@@ -728,7 +774,8 @@ def test_the_default_trigger_pattern():
     assert ingest.trigger_patterns({"trigger_patterns": ["x/*"], "working_directory": "y"}) == ["x/*"]
 
 
-def test_the_config_version_carries_the_readme_and_the_commit(settings, bind, state_machine):
+@pytest.mark.usefixtures("state_machine")
+def test_the_config_version_carries_the_readme_and_the_commit(settings, bind):
     """The README is read once at ingest, so the overview never opens the tarball."""
     bind("app", working_directory="stacks/app")
     data = tarball("stacks/app/main.tf\n", {"README.md": "# Root\n", "stacks/app/README.md": "# App\n"})
@@ -747,7 +794,8 @@ def test_the_config_version_carries_the_readme_and_the_commit(settings, bind, st
     assert row["speculative"] is False
 
 
-def test_a_pull_request_config_version_records_its_number(settings, bind, state_machine):
+@pytest.mark.usefixtures("state_machine")
+def test_a_pull_request_config_version_records_its_number(settings, bind):
     """A speculative config version is marked so the overview can pass over it."""
     bind()
     [run_id] = deliver(upload(settings, pr_claims(), tarball()), settings)
@@ -760,12 +808,13 @@ def test_a_pull_request_config_version_records_its_number(settings, bind, state_
     assert "readme" not in row
 
 
-def test_a_readme_read_failure_does_not_hold_up_the_run(settings, bind, state_machine, monkeypatch):
+@pytest.mark.usefixtures("state_machine")
+def test_a_readme_read_failure_does_not_hold_up_the_run(settings, bind, monkeypatch):
     """The README is best effort: the run starts and the row is left for a later read."""
-    from app.common.workspaces import readme
 
-    def fail(*args, **kwargs):
-        raise RuntimeError("boom")
+    def fail(*_args, **_kwargs):
+        msg = "boom"
+        raise RuntimeError(msg)
 
     monkeypatch.setattr(readme, "read_config_readme", fail)
     bind()

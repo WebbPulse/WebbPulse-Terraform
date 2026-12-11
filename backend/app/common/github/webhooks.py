@@ -23,13 +23,18 @@ import json
 import logging
 import re
 from collections.abc import Mapping
-from datetime import datetime, timedelta, timezone
-from typing import Any, Final, Optional
+from datetime import UTC, datetime, timedelta
+from typing import TYPE_CHECKING, Any, Final
 
 from webbpulse.integrations.github import GitHubNotConfigured
 
-from ..composition.settings import Settings
 from .loader import github_app_settings
+
+if TYPE_CHECKING:
+    from app.common.composition.settings import Settings
+
+MAX_PUSH_COMMITS: Final = 2048
+"""The most commits GitHub lists in one push payload; a list that long may be truncated."""
 
 _log = logging.getLogger(__name__)
 
@@ -90,11 +95,11 @@ _DELIVERY = re.compile(r"^[A-Za-z0-9-]{1,64}$")
 _SHA = re.compile(r"^[0-9a-f]{40}$")
 
 
-class MalformedDelivery(Exception):
+class MalformedDeliveryError(Exception):
     """A queued delivery this consumer cannot read."""
 
 
-def webhook_secret(settings: Settings) -> Optional[str]:
+def webhook_secret(settings: Settings) -> str | None:
     """The webhook secret from the `app` secret, or `None` while there is none."""
     try:
         app = github_app_settings(settings.app_secret_arn, region_name=settings.AWS_REGION_NAME)
@@ -118,7 +123,7 @@ def _repository(payload: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
-def _push_paths(payload: Mapping[str, Any]) -> Optional[list[str]]:
+def _push_paths(payload: Mapping[str, Any]) -> list[str] | None:
     """The paths a push changed, or `None` for every path.
 
     A new branch, a forced push and a push GitHub truncated compare against nothing
@@ -127,7 +132,7 @@ def _push_paths(payload: Mapping[str, Any]) -> Optional[list[str]]:
     if payload.get("created") or payload.get("forced") or str(payload.get("before", "")) == ZERO_SHA:
         return None
     commits = payload.get("commits")
-    if not isinstance(commits, list) or not commits or len(commits) >= 2048:
+    if not isinstance(commits, list) or not commits or len(commits) >= MAX_PUSH_COMMITS:
         return None
     paths: set[str] = set()
     for commit in commits:
@@ -140,7 +145,7 @@ def _push_paths(payload: Mapping[str, Any]) -> Optional[list[str]]:
     return sorted(paths)
 
 
-def delivery_message(event: str, delivery: str, payload: Mapping[str, Any]) -> Optional[dict[str, Any]]:
+def delivery_message(event: str, delivery: str, payload: Mapping[str, Any]) -> dict[str, Any] | None:  # noqa: PLR0911
     """The queued message for one verified delivery, or `None` when the bridge ignores it.
 
     A branch push that deleted nothing, and a pull request opened, reopened, pushed
@@ -202,22 +207,22 @@ def _base_changed(payload: Mapping[str, Any]) -> bool:
     return isinstance(changes, Mapping) and isinstance(changes.get("base"), Mapping)
 
 
-def _timestamp(raw: Any) -> Optional[datetime]:
+def _timestamp(raw: object) -> datetime | None:
     """An aware datetime from GitHub's epoch seconds or ISO 8601 form, or `None`."""
     if isinstance(raw, bool):
         return None
     if isinstance(raw, (int, float)):
-        return datetime.fromtimestamp(raw, timezone.utc)
+        return datetime.fromtimestamp(raw, UTC)
     if isinstance(raw, str) and raw:
         try:
-            parsed = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+            parsed = datetime.fromisoformat(raw)
         except ValueError:
             return None
-        return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+        return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
     return None
 
 
-def event_time(event: str, payload: Mapping[str, Any]) -> Optional[datetime]:
+def event_time(event: str, payload: Mapping[str, Any]) -> datetime | None:
     """When GitHub says the delivered event happened, read from the signed payload.
 
     A push carries `repository.pushed_at`, a pull request `pull_request.updated_at`
@@ -230,21 +235,21 @@ def event_time(event: str, payload: Mapping[str, Any]) -> Optional[datetime]:
     return _timestamp(holder.get(field[1])) if isinstance(holder, Mapping) else None
 
 
-def is_stale(event: str, payload: Mapping[str, Any], now: Optional[datetime] = None) -> bool:
+def is_stale(event: str, payload: Mapping[str, Any], now: datetime | None = None) -> bool:
     """Whether a delivery is older than `MAX_DELIVERY_AGE`, or carries no event time at all."""
     happened = event_time(event, payload)
     if happened is None:
         return True
-    return (now or datetime.now(timezone.utc)) - happened > MAX_DELIVERY_AGE
+    return (now or datetime.now(UTC)) - happened > MAX_DELIVERY_AGE
 
 
-def semver_version(tag: str) -> Optional[str]:
+def semver_version(tag: str) -> str | None:
     """The version a `vX.Y.Z` or `X.Y.Z` tag name publishes, or `None` for any other tag."""
     match = _SEMVER_TAG_REF.match(f"refs/tags/{tag}")
     return match.group("version") if match else None
 
 
-def tag_message(event: str, delivery: str, payload: Mapping[str, Any]) -> Optional[dict[str, Any]]:
+def tag_message(event: str, delivery: str, payload: Mapping[str, Any]) -> dict[str, Any] | None:
     """The registry message for a push of a semantic version tag, or `None` for anything else.
 
     `vX.Y.Z` and `X.Y.Z` both publish, a prerelease suffix included. A deleted tag
@@ -278,7 +283,7 @@ def tag_message(event: str, delivery: str, payload: Mapping[str, Any]) -> Option
     }
 
 
-def release_message(event: str, delivery: str, payload: Mapping[str, Any]) -> Optional[dict[str, Any]]:
+def release_message(event: str, delivery: str, payload: Mapping[str, Any]) -> dict[str, Any] | None:
     """The registry message for a published release with a semantic version tag, or `None`.
 
     A release goes to the provider registry: `published` fires once when a release,
@@ -303,20 +308,23 @@ def parse_release_message(record: Mapping[str, Any]) -> dict[str, Any]:
     """The queued release one SQS record carries.
 
     Raises:
-        MalformedDelivery: The body is not a `provider_release` message with every
+        MalformedDeliveryError: The body is not a `provider_release` message with every
             field it needs, so it parks on the dead letter queue.
     """
     raw = record.get("body")
     try:
         body = json.loads(raw) if isinstance(raw, str) else None
     except ValueError as error:
-        raise MalformedDelivery("The body is not JSON.") from error
+        msg = "The body is not JSON."
+        raise MalformedDeliveryError(msg) from error
     if not isinstance(body, dict) or body.get("kind") != RELEASE_KIND:
-        raise MalformedDelivery(f"The body is not a {RELEASE_KIND} message.")
+        msg = f"The body is not a {RELEASE_KIND} message."
+        raise MalformedDeliveryError(msg)
     required = ["delivery", "repo", "repository_id", "installation_id", "tag", "version", "actor"]
     missing = [name for name in required if not body.get(name)]
     if missing:
-        raise MalformedDelivery(f"The message lacks {', '.join(missing)}.")
+        msg = f"The message lacks {', '.join(missing)}."
+        raise MalformedDeliveryError(msg)
     return body
 
 
@@ -324,22 +332,26 @@ def parse_tag_message(record: Mapping[str, Any]) -> dict[str, Any]:
     """The queued tag push one SQS record carries.
 
     Raises:
-        MalformedDelivery: The body is not a `module_tag` message with every field
+        MalformedDeliveryError: The body is not a `module_tag` message with every field
             it needs, so it parks on the dead letter queue.
     """
     raw = record.get("body")
     try:
         body = json.loads(raw) if isinstance(raw, str) else None
     except ValueError as error:
-        raise MalformedDelivery("The body is not JSON.") from error
+        msg = "The body is not JSON."
+        raise MalformedDeliveryError(msg) from error
     if not isinstance(body, dict) or body.get("kind") != TAG_KIND:
-        raise MalformedDelivery(f"The body is not a {TAG_KIND} message.")
+        msg = f"The body is not a {TAG_KIND} message."
+        raise MalformedDeliveryError(msg)
     required = ["delivery", "repo", "repository_id", "installation_id", "tag", "version", "sha", "actor"]
     missing = [name for name in required if not body.get(name)]
     if missing:
-        raise MalformedDelivery(f"The message lacks {', '.join(missing)}.")
+        msg = f"The message lacks {', '.join(missing)}."
+        raise MalformedDeliveryError(msg)
     if not _SHA.match(str(body["sha"])):
-        raise MalformedDelivery("The message names no commit.")
+        msg = "The message names no commit."
+        raise MalformedDeliveryError(msg)
     return body
 
 
@@ -347,26 +359,30 @@ def parse_message(record: Mapping[str, Any]) -> dict[str, Any]:
     """The queued delivery one SQS record carries.
 
     Raises:
-        MalformedDelivery: The body is not a `github_webhook` message with the fields
+        MalformedDeliveryError: The body is not a `github_webhook` message with the fields
             its event needs, so it parks on the dead letter queue.
     """
     raw = record.get("body")
     try:
         body = json.loads(raw) if isinstance(raw, str) else None
     except ValueError as error:
-        raise MalformedDelivery("The body is not JSON.") from error
+        msg = "The body is not JSON."
+        raise MalformedDeliveryError(msg) from error
     if not isinstance(body, dict) or body.get("kind") != WEBHOOK_KIND:
-        raise MalformedDelivery("The body is not a github_webhook message.")
+        msg = "The body is not a github_webhook message."
+        raise MalformedDeliveryError(msg)
     required = ["delivery", "event", "repo", "repository_id", "installation_id", "ref", "actor"]
     if body.get("event") == PUSH:
         required += ["sha", "branch"]
     elif body.get("event") == PULL_REQUEST:
         required += ["pr_number", "head_sha"]
     else:
-        raise MalformedDelivery("The message names no event the bridge handles.")
+        msg = "The message names no event the bridge handles."
+        raise MalformedDeliveryError(msg)
     missing = [name for name in required if not body.get(name)]
     if missing:
-        raise MalformedDelivery(f"The message lacks {', '.join(missing)}.")
+        msg = f"The message lacks {', '.join(missing)}."
+        raise MalformedDeliveryError(msg)
     return body
 
 
@@ -384,7 +400,7 @@ __all__ = [
     "TAG_KIND",
     "WEBHOOK_KIND",
     "WEBHOOK_PATH",
-    "MalformedDelivery",
+    "MalformedDeliveryError",
     "delivery_message",
     "parse_message",
     "parse_release_message",

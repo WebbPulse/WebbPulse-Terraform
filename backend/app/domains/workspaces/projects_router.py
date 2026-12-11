@@ -10,8 +10,9 @@ from typing import Any, Final
 
 from fastapi import APIRouter, Depends, HTTPException, Path, status
 
-from ...common.core.auth import WORKSPACES_READ, WORKSPACES_WRITE, run_api_workspace_binding, scopes
-from ...common.workspaces.projects import PROJECT_ID_PATTERN
+from app.common.core.auth import WORKSPACES_READ, WORKSPACES_WRITE, run_api_workspace_binding, scopes
+from app.common.workspaces.projects import PROJECT_ID_PATTERN
+
 from . import projects
 from .schemas.project import Project, ProjectCreate, ProjectList, ProjectUpdate
 
@@ -65,7 +66,7 @@ def create_project(payload: ProjectCreate) -> dict[str, Any]:
     """Create a project. The name has to be free, ignoring case."""
     try:
         return projects.create_project(payload.model_dump())
-    except projects.ProjectNameTaken as error:
+    except projects.ProjectNameTakenError as error:
         raise _name_taken(str(error)) from error
 
 
@@ -74,7 +75,7 @@ def get_project(project_id: str = ProjectId) -> dict[str, Any]:
     """One project with its workspace count. `prj-default` is the default project."""
     try:
         return projects.get_project(project_id)
-    except projects.ProjectNotFound as error:
+    except projects.ProjectNotFoundError as error:
         raise _not_found() from error
 
 
@@ -83,11 +84,11 @@ def update_project(payload: ProjectUpdate, project_id: str = ProjectId) -> dict[
     """Rename a project or change its description. The default project is refused."""
     try:
         return projects.update_project(project_id, payload.model_dump(exclude_unset=True))
-    except projects.ProjectNotFound as error:
+    except projects.ProjectNotFoundError as error:
         raise _not_found() from error
-    except projects.DefaultProjectReadOnly as error:
+    except projects.DefaultProjectReadOnlyError as error:
         raise _default_read_only() from error
-    except projects.ProjectNameTaken as error:
+    except projects.ProjectNameTakenError as error:
         raise _name_taken(str(error)) from error
 
 
@@ -100,9 +101,10 @@ def delete_project(project_id: str = ProjectId) -> None:
     """Delete an empty project. Move its workspaces out first; nothing is moved for you."""
     try:
         projects.delete_project(project_id)
-    except projects.ProjectNotFound as error:
+    except projects.ProjectNotFoundError as error:
         raise _not_found() from error
-    except projects.DefaultProjectReadOnly as error:
+    except projects.DefaultProjectReadOnlyError as error:
         raise _default_read_only() from error
-    except projects.ProjectNotEmpty as error:
-        raise _conflict("This project still holds workspaces. Move them first.", PROJECT_NOT_EMPTY_CODE) from error
+    except projects.ProjectNotEmptyError as error:
+        msg = "This project still holds workspaces. Move them first."
+        raise _conflict(msg, PROJECT_NOT_EMPTY_CODE) from error

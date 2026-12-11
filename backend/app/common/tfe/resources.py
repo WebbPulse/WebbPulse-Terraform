@@ -9,10 +9,9 @@ plans, applies or touches state.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
-from typing import Any, Final
+from typing import TYPE_CHECKING, Any, Final
 
-from ..core.auth import (
+from app.common.core.auth import (
     RUNS_APPLY,
     RUNS_WRITE,
     STATE_DOWNLOAD,
@@ -22,8 +21,12 @@ from ..core.auth import (
     WORKSPACES_READ,
     WORKSPACES_WRITE,
 )
-from ..workspaces.reads import VCS_CONFIG_SOURCES
+from app.common.workspaces.reads import VCS_CONFIG_SOURCES
+
 from .jsonapi import linkage, not_found, resource, timestamp
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable, Mapping
 
 ORGANIZATION: Final = "WebbPulse"
 """The one organization name a `cloud {}` block may name."""
@@ -54,7 +57,8 @@ PERMISSION_SCOPES: Final[Mapping[str, tuple[str, ...]]] = {
 def require_organization(organization: str) -> None:
     """Refuse any organization but `WebbPulse` with the 404 go-tfe expects."""
     if organization != ORGANIZATION:
-        raise not_found("organization")
+        msg = "organization"
+        raise not_found(msg)
 
 
 def permissions(held: Iterable[str]) -> dict[str, bool]:
@@ -124,7 +128,7 @@ def _vcs_repo(item: Mapping[str, Any]) -> dict[str, Any] | None:
     }
 
 
-def workspace_resource(
+def workspace_resource(  # noqa: PLR0913
     item: Mapping[str, Any],
     held: Iterable[str],
     *,

@@ -10,7 +10,7 @@ error shape rather than this API's envelope.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+from typing import Annotated, Any
 from urllib.parse import parse_qsl
 
 from anyio import to_thread
@@ -18,17 +18,16 @@ from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.responses import JSONResponse
 from webbpulse.audit import AuditActor, AuditTarget
 from webbpulse.http import client_ip
+from webbpulse.identity.claims import AuthorizerClaims
 from webbpulse.identity.scopes import is_api_key_actor
 
-from ...common import audit
-from ...common.core.auth import recent_auth
+from app.common import audit
+from app.common.core.auth import recent_auth
+
 from . import api_keys_service
 from . import terraform_login as service
 from .api_keys_router import KEY_ACTOR_CODE
 from .schemas.terraform_login import LoginAuthorization, LoginAuthorizationCreate
-
-if TYPE_CHECKING:  # pragma: no cover
-    from webbpulse.identity.claims import AuthorizerClaims
 
 LOGIN_REFUSED_CODE = "TERRAFORM_LOGIN_REFUSED"
 """The code the approve page matches on when the request is not one it can approve."""
@@ -48,7 +47,7 @@ token_router = APIRouter(include_in_schema=False)
 )
 def create_authorization(
     payload: LoginAuthorizationCreate,
-    current: "AuthorizerClaims" = Depends(recent_auth),
+    current: Annotated[AuthorizerClaims, Depends(recent_auth)],
 ) -> dict[str, Any]:
     """Approve a `terraform login` request and return where to send the browser.
 
@@ -77,7 +76,7 @@ def create_authorization(
             code_challenge_method=payload.code_challenge_method,
             state=payload.state,
         )
-    except service.LoginRefused as error:
+    except service.LoginRefusedError as error:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail={"message": error.description, "error_code": LOGIN_REFUSED_CODE, "oauth_error": error.error},
@@ -85,7 +84,7 @@ def create_authorization(
     return {"redirect_url": redirect_url, "scopes": list(service.login_scopes(api_keys_service.caller_scopes(current)))}
 
 
-def _oauth_error(error: service.LoginRefused) -> JSONResponse:
+def _oauth_error(error: service.LoginRefusedError) -> JSONResponse:
     """An RFC 6749 error body, 401 for a client mismatch and 400 otherwise."""
     code = status.HTTP_401_UNAUTHORIZED if error.error == "invalid_client" else status.HTTP_400_BAD_REQUEST
     return JSONResponse(
@@ -104,11 +103,11 @@ async def token(request: Request) -> JSONResponse:
     """
     body = await request.body()
     if len(body) > MAX_TOKEN_BODY_BYTES:
-        return _oauth_error(service.LoginRefused("invalid_request", "The request body is too large."))
+        return _oauth_error(service.LoginRefusedError("invalid_request", "The request body is too large."))
     try:
         form = dict(parse_qsl(body.decode("utf-8"), max_num_fields=16))
     except (UnicodeDecodeError, ValueError):
-        return _oauth_error(service.LoginRefused("invalid_request", "The body must be form encoded."))
+        return _oauth_error(service.LoginRefusedError("invalid_request", "The body must be form encoded."))
     client_id = form.get("client_id") or service.basic_client_id(request.headers.get("authorization", ""))
     try:
         issued = await to_thread.run_sync(
@@ -120,7 +119,7 @@ async def token(request: Request) -> JSONResponse:
                 code_verifier=form.get("code_verifier", ""),
             )
         )
-    except service.LoginRefused as error:
+    except service.LoginRefusedError as error:
         return _oauth_error(error)
     if issued.record is not None:
         audit.record(

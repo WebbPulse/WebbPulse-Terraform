@@ -5,15 +5,14 @@ from __future__ import annotations
 import os
 import pwd
 import stat
-from pathlib import Path
-from typing import Callable
+from typing import TYPE_CHECKING
 
 import pytest
 
 from app import isolation
 from app.credential_files import CredentialFiles
 from app.isolation import EngineUser, IsolationError, engine_user, share
-from app.main import PhaseFailure, plan_document, run, seal_plan
+from app.main import PhaseFailureError, plan_document, run, seal_plan
 from tests.conftest import (
     ApiRecorder,
     bundle_payload,
@@ -22,6 +21,10 @@ from tests.conftest import (
     make_transport,
 )
 from tests.test_credential_files import RUN_KEYS, STATE_KEYS
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+    from pathlib import Path
 
 
 def current_user() -> EngineUser:
@@ -81,7 +84,7 @@ def test_seal_plan_refuses_a_link(tmp_path: Path) -> None:
     source = tmp_path / "plan.tfplan"
     source.symlink_to(target)
 
-    with pytest.raises(PhaseFailure) as caught:
+    with pytest.raises(PhaseFailureError) as caught:
         seal_plan(source, tmp_path / "sealed.tfplan", None)
     assert caught.value.error == "PlanUnavailable"
 
@@ -92,7 +95,7 @@ def test_seal_plan_refuses_a_file_another_user_owns(tmp_path: Path) -> None:
     source.write_bytes(b"real-plan")
     stranger = EngineUser(name="stranger", uid=os.geteuid() + 1, gid=os.getegid(), home="/")
 
-    with pytest.raises(PhaseFailure) as caught:
+    with pytest.raises(PhaseFailureError) as caught:
         seal_plan(source, tmp_path / "sealed.tfplan", stranger)
     assert caught.value.error == "PlanUnavailable"
 
@@ -100,7 +103,7 @@ def test_seal_plan_refuses_a_file_another_user_owns(tmp_path: Path) -> None:
 @pytest.mark.parametrize("output", ["", "not json", "[]", "null", '"text"'])
 def test_plan_document_refuses_anything_but_an_object(output: str) -> None:
     """Output that is not one JSON object fails the plan instead of reading as no changes."""
-    with pytest.raises(PhaseFailure) as caught:
+    with pytest.raises(PhaseFailureError) as caught:
         plan_document(output)
     assert caught.value.error == "PlanShowFailed"
 
@@ -134,8 +137,8 @@ def test_credential_files_are_shared_with_the_engine_group(tmp_path: Path) -> No
         assert stat.S_IMODE(path.stat().st_mode) == 0o640
 
 
+@pytest.mark.usefixtures("aws")
 def test_a_plan_file_left_as_a_link_fails_the_plan(
-    aws: None,
     run_role_arn: str,
     config_tarball: bytes,
     fake_engine: Callable[..., Path],
@@ -150,8 +153,8 @@ def test_a_plan_file_left_as_a_link_fails_the_plan(
     assert recorder.failure_names() == ["PlanUnavailable"]
 
 
+@pytest.mark.usefixtures("aws")
 def test_show_output_that_is_not_a_plan_fails_the_plan(
-    aws: None,
     run_role_arn: str,
     config_tarball: bytes,
     fake_engine: Callable[..., Path],

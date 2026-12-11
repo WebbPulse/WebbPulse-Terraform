@@ -11,7 +11,7 @@ from __future__ import annotations
 from webbpulse.audit import AuditActor, AuditTarget
 from webbpulse.identity import DeviceGrantRecord, DynamoDeviceGrantStore
 
-from .. import audit
+from app.common import audit
 
 
 class AuditedDeviceGrantStore(DynamoDeviceGrantStore):

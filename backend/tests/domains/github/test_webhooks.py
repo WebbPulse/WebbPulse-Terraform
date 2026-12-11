@@ -11,9 +11,8 @@ import hashlib
 import hmac
 import json
 import time
-from collections.abc import Iterator
-from datetime import datetime, timedelta, timezone
-from typing import Any
+from datetime import UTC, datetime, timedelta
+from typing import TYPE_CHECKING, Any
 
 import boto3
 import pytest
@@ -26,7 +25,7 @@ from app.common.github.webhooks import (
     TAG_KIND,
     WEBHOOK_KIND,
     WEBHOOK_PATH,
-    MalformedDelivery,
+    MalformedDeliveryError,
     delivery_message,
     is_stale,
     parse_message,
@@ -34,9 +33,13 @@ from app.common.github.webhooks import (
     tag_message,
 )
 from app.domains.github import webhooks_router
+from app.domains.runs.vcs import RECORD_TTL
 from tests.domains.github.conftest import APP_ID
 
-SECRET = "test-webhook-secret"
+if TYPE_CHECKING:
+    from collections.abc import Iterator
+
+SECRET = "test-webhook-secret"  # noqa: S105
 REPO = "WebbPulse/example-infra"
 REPOSITORY_ID = 424242
 INSTALLATION_ID = 777
@@ -61,7 +64,7 @@ def queue(monkeypatch: pytest.MonkeyPatch, private_key_pem: str) -> Iterator[str
 
 
 @pytest.fixture
-def registry_queue(monkeypatch: pytest.MonkeyPatch, queue: str) -> Iterator[str]:
+def registry_queue(monkeypatch: pytest.MonkeyPatch, queue: str) -> Iterator[str]:  # noqa: ARG001
     """The registry's ingest queue, wired into the settings alongside the webhooks queue."""
     url = boto3.client("sqs", region_name="us-west-2").create_queue(QueueName="registry-ingest")["QueueUrl"]
     monkeypatch.setenv("REGISTRY_INGEST_QUEUE_URL", url)
@@ -74,7 +77,7 @@ def queued(url: str) -> list[dict[str, Any]]:
     """Every message on the queue, with any delay ignored."""
     client = boto3.client("sqs", region_name="us-west-2")
     messages = client.receive_message(QueueUrl=url, MaxNumberOfMessages=10).get("Messages", [])
-    return [json.loads(message["Body"]) for message in messages]
+    return [json.loads(message.get("Body", "")) for message in messages]
 
 
 def push(**overrides: Any) -> dict[str, Any]:
@@ -106,7 +109,7 @@ def pull_request(action: str = "opened", head_repository: int = REPOSITORY_ID) -
             "number": 7,
             "head": {"sha": SHA, "ref": "feature", "repo": {"id": head_repository}},
             "base": {"sha": BEFORE, "ref": "main", "repo": {"id": REPOSITORY_ID}},
-            "updated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "updated_at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
         },
         "repository": {"id": REPOSITORY_ID, "full_name": REPO, "default_branch": "staging"},
         "installation": {"id": INSTALLATION_ID},
@@ -114,7 +117,7 @@ def pull_request(action: str = "opened", head_repository: int = REPOSITORY_ID) -
     }
 
 
-def send(
+def send(  # noqa: PLR0913
     client, event: str, payload: Any, *, secret: str | None = SECRET, delivery: str = "d-1", raw: bytes | None = None
 ):
     """Post one delivery signed with `secret`, or unsigned when it is `None`."""
@@ -135,14 +138,15 @@ def test_an_unsigned_delivery_is_refused(client, queue):
 
 def test_a_delivery_signed_with_another_secret_is_refused(client, queue):
     """A signature under the wrong secret is a 401."""
-    assert send(client, "push", push(), secret="not-the-secret").status_code == 401
+    assert send(client, "push", push(), secret="not-the-secret").status_code == 401  # noqa: S106
     assert queued(queue) == []
 
 
-def test_a_bad_signature_never_reaches_the_handler(client, queue, monkeypatch):
+@pytest.mark.usefixtures("queue")
+def test_a_bad_signature_never_reaches_the_handler(client, monkeypatch):
     """The gate answers before routing, so even a body the handler would reject is a 401."""
-    monkeypatch.setattr(webhooks_router, "delivery_message", lambda *args: pytest.fail("handler ran"))
-    assert send(client, "push", None, secret="wrong", raw=b"not json").status_code == 401
+    monkeypatch.setattr(webhooks_router, "delivery_message", lambda *_args, **_kwargs: pytest.fail("handler ran"))
+    assert send(client, "push", None, secret="wrong", raw=b"not json").status_code == 401  # noqa: S106
 
 
 def test_with_no_secret_configured_every_delivery_is_refused(client, queue, monkeypatch):
@@ -157,7 +161,7 @@ def test_with_no_secret_configured_every_delivery_is_refused(client, queue, monk
 
 def test_a_delivery_over_the_body_cap_is_refused_unread(client, queue, monkeypatch):
     """A body past `MAX_BODY_BYTES` is a 413, even when correctly signed, and nothing is queued."""
-    monkeypatch.setattr(webhooks_router, "delivery_message", lambda *args: pytest.fail("handler ran"))
+    monkeypatch.setattr(webhooks_router, "delivery_message", lambda *_args, **_kwargs: pytest.fail("handler ran"))
     oversized = b"x" * (MAX_BODY_BYTES + 1)
     response = send(client, "push", None, raw=oversized)
     assert response.status_code == 413
@@ -165,10 +169,11 @@ def test_a_delivery_over_the_body_cap_is_refused_unread(client, queue, monkeypat
     assert queued(queue) == []
 
 
-def test_a_delivery_at_the_body_cap_reaches_the_signature_check(client, queue):
+@pytest.mark.usefixtures("queue")
+def test_a_delivery_at_the_body_cap_reaches_the_signature_check(client):
     """A body of exactly `MAX_BODY_BYTES` is read and judged on its signature, not its size."""
     at_cap = b"x" * MAX_BODY_BYTES
-    assert send(client, "push", None, secret="wrong", raw=at_cap).status_code == 401
+    assert send(client, "push", None, secret="wrong", raw=at_cap).status_code == 401  # noqa: S106
 
 
 def test_the_gate_lets_other_paths_through(client, queue):
@@ -233,7 +238,8 @@ def test_an_edit_that_keeps_the_base_queues_nothing(client, queue, changes):
 def test_an_ordinary_pull_request_is_not_a_base_change():
     """Opening a pull request is not marked as a base change."""
     message = delivery_message("pull_request", "d-1", pull_request())
-    assert message is not None and message["base_changed"] is False
+    assert message is not None
+    assert message["base_changed"] is False
 
 
 def test_a_ping_is_answered_and_not_queued(client, queue):
@@ -260,12 +266,14 @@ def test_deliveries_the_bridge_ignores_are_acknowledged(client, queue, event, pa
     assert queued(queue) == []
 
 
-def test_a_signed_body_that_is_not_json_is_a_400(client, queue):
+@pytest.mark.usefixtures("queue")
+def test_a_signed_body_that_is_not_json_is_a_400(client):
     """A verified but unreadable body is refused by the handler."""
     assert send(client, "push", None, raw=b"not json").status_code == 400
 
 
-def test_the_gate_leaves_other_routes_alone(auth_client, queue):
+@pytest.mark.usefixtures("queue")
+def test_the_gate_leaves_other_routes_alone(auth_client):
     """Only the webhook path is guarded; the rest of the github domain answers as before."""
     assert auth_client.get("/api/v1/github/app").status_code == 200
     assert auth_client.post("/api/v1/github/webhooks/other").status_code == 404
@@ -339,7 +347,8 @@ def test_a_deleted_tag_publishes_and_unpublishes_nothing(client, queue, registry
     assert queued(registry_queue) == []
 
 
-def test_an_annotated_tag_publishes_its_commit(client, queue, registry_queue):
+@pytest.mark.usefixtures("queue")
+def test_an_annotated_tag_publishes_its_commit(client, registry_queue):
     """For an annotated tag `after` is the tag object, so the head commit names the commit."""
     tag_object = "e" * 40
     assert (
@@ -357,9 +366,9 @@ def test_a_tag_with_no_registry_here_is_acknowledged(client, queue):
 
 def test_a_tag_message_missing_a_field_is_malformed():
     """A message the route did not build parks on the dead letter queue."""
-    with pytest.raises(MalformedDelivery):
+    with pytest.raises(MalformedDeliveryError):
         parse_tag_message({"body": json.dumps({"kind": TAG_KIND, "repo": REPO})})
-    with pytest.raises(MalformedDelivery):
+    with pytest.raises(MalformedDeliveryError):
         parse_tag_message({"body": json.dumps({"kind": WEBHOOK_KIND})})
 
 
@@ -391,7 +400,8 @@ def test_a_push_with_no_event_time_is_dropped(client, queue):
     assert queued(queue) == []
 
 
-def test_a_stale_tag_push_never_reaches_the_registry(client, queue, registry_queue):
+@pytest.mark.usefixtures("queue")
+def test_a_stale_tag_push_never_reaches_the_registry(client, registry_queue):
     """The window covers the registry's tag pushes too."""
     payload = aged(push(ref="refs/tags/v1.2.3"), timedelta(days=30))
     assert send(client, "push", payload).status_code == 202
@@ -408,7 +418,7 @@ def test_a_stale_pull_request_is_dropped(client, queue):
 
 def test_a_release_is_placed_by_its_published_time():
     """A release is judged by `published_at`, and a missing or unreadable time is stale."""
-    now = datetime(2026, 9, 28, tzinfo=timezone.utc)
+    now = datetime(2026, 9, 28, tzinfo=UTC)
     fresh = {"release": {"published_at": "2026-09-27T12:00:00Z"}}
     old = {"release": {"published_at": "2026-09-20T12:00:00Z"}}
     assert not is_stale("release", fresh, now)
@@ -419,6 +429,5 @@ def test_a_release_is_placed_by_its_published_time():
 
 def test_the_dedupe_record_outlives_the_window():
     """A replay inside the window must find its record, so the record lasts longer than the window."""
-    from app.domains.runs.vcs import RECORD_TTL
 
     assert RECORD_TTL > MAX_DELIVERY_AGE

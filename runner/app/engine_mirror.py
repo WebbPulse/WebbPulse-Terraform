@@ -14,15 +14,18 @@ read or written leaves the install to its upstream, as it would without one.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Callable
+from typing import TYPE_CHECKING
 
 from botocore.exceptions import BotoCoreError, ClientError
 
 from app.install import InstallError, ReleaseFiles, ReleaseUrls, expected_sum
-from app.models import Engine
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from mypy_boto3_s3.client import S3Client
+
+    from app.models import Engine
 else:
     S3Client = object
 

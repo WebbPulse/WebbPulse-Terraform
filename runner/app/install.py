@@ -25,14 +25,25 @@ import subprocess
 import tempfile
 import zipfile
 from dataclasses import dataclass
+from http import HTTPStatus
 from pathlib import Path
-from typing import Callable, Protocol, cast
+from typing import TYPE_CHECKING, Final, Protocol, cast
 
 import httpx
 
 from app.engine import EngineError, resolve_binary
-from app.logs import LogSink
-from app.models import Engine
+
+SUMS_LINE_FIELDS: Final = 2
+"""A SUMS line is a digest and a file name."""
+
+VALIDSIG_MIN_FIELDS: Final = 3
+"""A `VALIDSIG` status line carries at least its tag, its name and a fingerprint."""
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+    from app.logs import LogSink
+    from app.models import Engine
 
 VERSION_PATTERN = re.compile(r"^\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?$")
 ARCHITECTURES = {"aarch64": "arm64", "arm64": "arm64", "x86_64": "amd64", "amd64": "amd64"}
@@ -128,7 +139,8 @@ def verify_signature(engine: Engine, sums: bytes, signature: bytes) -> None:
     """
     keyring = keyring_path(engine)
     if not keyring.is_file():
-        raise InstallError(f"no release key is baked for {engine} at {keyring}")
+        msg = f"no release key is baked for {engine} at {keyring}"
+        raise InstallError(msg)
     with tempfile.TemporaryDirectory() as scratch:
         home = Path(scratch)
         sums_file = home / "SHA256SUMS"
@@ -137,7 +149,7 @@ def verify_signature(engine: Engine, sums: bytes, signature: bytes) -> None:
         signature_file.write_bytes(signature)
         try:
             completed = subprocess.run(  # noqa: S603
-                [
+                [  # noqa: S607
                     "gpgv",
                     "--homedir",
                     str(home),
@@ -154,14 +166,16 @@ def verify_signature(engine: Engine, sums: bytes, signature: bytes) -> None:
                 timeout=60,
             )
         except (OSError, subprocess.SubprocessError) as error:
-            raise InstallError(f"gpgv could not run: {type(error).__name__}") from error
+            msg = f"gpgv could not run: {type(error).__name__}"
+            raise InstallError(msg) from error
     primaries = {
         fields[-1].upper()
         for fields in (line.split() for line in completed.stdout.splitlines())
-        if len(fields) >= 3 and fields[:2] == ["[GNUPG:]", "VALIDSIG"]
+        if len(fields) >= VALIDSIG_MIN_FIELDS and fields[:2] == ["[GNUPG:]", "VALIDSIG"]
     }
     if completed.returncode != 0 or primaries != {SIGNING_KEYS[engine]}:
-        raise InstallError(f"the {engine} release checksums are not signed by the pinned release key")
+        msg = f"the {engine} release checksums are not signed by the pinned release key"
+        raise InstallError(msg)
 
 
 def binary_version(binary: str) -> str | None:
@@ -184,7 +198,7 @@ def binary_version(binary: str) -> str | None:
         return None
     if not isinstance(document, dict):
         return None
-    reported: object = cast(dict[str, object], document).get("terraform_version")
+    reported: object = cast("dict[str, object]", document).get("terraform_version")
     return reported if isinstance(reported, str) and reported else None
 
 
@@ -193,7 +207,8 @@ def _architecture() -> str:
     machine = platform.machine().lower()
     architecture = ARCHITECTURES.get(machine)
     if architecture is None:
-        raise InstallError(f"no engine release for architecture {machine}")
+        msg = f"no engine release for architecture {machine}"
+        raise InstallError(msg)
     return architecture
 
 
@@ -202,9 +217,11 @@ def _fetch(client: httpx.Client, url: str) -> bytes:
     try:
         response = client.get(url, timeout=DOWNLOAD_TIMEOUT, follow_redirects=True)
     except httpx.HTTPError as error:
-        raise InstallError(f"download of {url} failed: {type(error).__name__}") from error
-    if response.status_code != 200:
-        raise InstallError(f"download of {url} returned {response.status_code}")
+        msg = f"download of {url} failed: {type(error).__name__}"
+        raise InstallError(msg) from error
+    if response.status_code != HTTPStatus.OK:
+        msg = f"download of {url} returned {response.status_code}"
+        raise InstallError(msg)
     return response.content
 
 
@@ -223,9 +240,10 @@ def expected_sum(sums: str, archive: str) -> str:
     """
     for line in sums.splitlines():
         parts = line.split()
-        if len(parts) == 2 and parts[1].lstrip("*") == archive:
+        if len(parts) == SUMS_LINE_FIELDS and parts[1].lstrip("*") == archive:
             return parts[0].lower()
-    raise InstallError(f"{archive} is not listed in the release checksums")
+    msg = f"{archive} is not listed in the release checksums"
+    raise InstallError(msg)
 
 
 def verified_archive(engine: Engine, archive_name: str, files: ReleaseFiles) -> bytes:
@@ -260,7 +278,8 @@ def _check_archive(sums: bytes, archive_name: str, archive: bytes) -> None:
     """
     expected = expected_sum(sums.decode(errors="replace"), archive_name)
     if hashlib.sha256(archive).hexdigest() != expected:
-        raise InstallError(f"{archive_name} does not match its published checksum")
+        msg = f"{archive_name} does not match its published checksum"
+        raise InstallError(msg)
 
 
 def _download(client: httpx.Client, engine: Engine, urls: ReleaseUrls) -> tuple[ReleaseFiles, bytes]:
@@ -320,7 +339,7 @@ def _ignore(_message: str) -> None:
     """
 
 
-def install(
+def install(  # noqa: PLR0913
     engine: Engine,
     version: str,
     directory: Path,
@@ -361,14 +380,15 @@ def install(
         with zipfile.ZipFile(io.BytesIO(archive)) as bundle:
             payload = bundle.read(engine)
     except (zipfile.BadZipFile, KeyError) as error:
-        raise InstallError(f"{archive_name} carries no {engine} binary") from error
+        msg = f"{archive_name} carries no {engine} binary"
+        raise InstallError(msg) from error
     binary = target / engine
     binary.write_bytes(payload)
     binary.chmod(0o755)
     return str(binary)
 
 
-def ensure_engine(
+def ensure_engine(  # noqa: PLR0917, PLR0913
     engine: Engine,
     version: str | None,
     directory: Path,
@@ -393,7 +413,8 @@ def ensure_engine(
         sink.write(f"using {engine} {baked_version or 'unknown version'}")
         return baked
     if not VERSION_PATTERN.match(wanted):
-        raise InstallError(f"engine version {wanted!r} is not an exact release version")
+        msg = f"engine version {wanted!r} is not an exact release version"
+        raise InstallError(msg)
     sink.write(f"installing {engine} {wanted}")
     binary = install(engine, wanted, directory, client, store=store, log=sink.write)
     sink.write(f"using {engine} {binary_version(binary) or wanted}")

@@ -8,7 +8,7 @@ the deleted user's rows while leaving everyone else's alone.
 
 from __future__ import annotations
 
-from typing import Any, Iterator
+from typing import TYPE_CHECKING, Any
 
 import pytest
 from fastapi.testclient import TestClient
@@ -21,6 +21,9 @@ from webbpulse.identity.storage import CredentialRecord
 from app.common.composition import settings as settings_module
 from app.common.composition.wiring import build_domain_app
 from tests.conftest import REGION, TABLE_PREFIX
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
 DELETED = "user-deleted"
 
@@ -52,7 +55,7 @@ def workspaces_client(identity_environment: None) -> Iterator[TestClient]:
 
 def _store(credentials: DynamoCredentialStore, user_id: str) -> None:
     """Write one password credential row for a user."""
-    credentials.put(CredentialRecord(user_id=user_id, credential_type="password", secret="hash"))
+    credentials.put(CredentialRecord(user_id=user_id, credential_type="password", secret="hash"))  # noqa: S106
 
 
 def _remove(user_id: str) -> dict[str, Any]:

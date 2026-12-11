@@ -251,6 +251,12 @@ wheels = [
 dynamodb = [
     { name = "mypy-boto3-dynamodb" },
 ]
+ecs = [
+    { name = "mypy-boto3-ecs" },
+]
+kms = [
+    { name = "mypy-boto3-kms" },
+]
 logs = [
     { name = "mypy-boto3-logs" },
 ]
@@ -260,8 +266,17 @@ s3 = [
 secretsmanager = [
     { name = "mypy-boto3-secretsmanager" },
 ]
+sqs = [
+    { name = "mypy-boto3-sqs" },
+]
+ssm = [
+    { name = "mypy-boto3-ssm" },
+]
 stepfunctions = [
     { name = "mypy-boto3-stepfunctions" },
+]
+sts = [
+    { name = "mypy-boto3-sts" },
 ]
 
 [[package]]
@@ -1325,6 +1340,24 @@ wheels = [
 ]
 
 [[package]]
+name = "mypy-boto3-ecs"
+version = "1.43.127"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/e3/6f/70898cec88cd3156880d05fc6a190c93fdd4552b8f144f7bb76261ca0c0c/mypy_boto3_ecs-1.43.127.tar.gz", hash = "sha256:9c88e9ca604336bc2f27ded12f78502fcafc4bba3b179789fd42e317b1882f0b", size = 69590, upload-time = "2026-11-10T00:32:46.759Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/b6/6d/08fb4659571b6fd5b9a68aeeede9952d4c3d40bc45fb1f0c859694e18b11/mypy_boto3_ecs-1.43.127-py3-none-any.whl", hash = "sha256:a25fb8553c824cf9e9e1aabcd39ae4616e77124344fd2c47f7d629a87d233fbd", size = 79441, upload-time = "2026-11-10T00:32:45.351Z" },
+]
+
+[[package]]
+name = "mypy-boto3-kms"
+version = "1.43.119"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/82/ba/cc48df9eede29ed98e3cc1cffefa00cad04be527960d166ee065208ec5cd/mypy_boto3_kms-1.43.119.tar.gz", hash = "sha256:97b5eb15dfb9acba25478aa4545a5ce836ccd1d79b561e27796c5138242acb75", size = 31374, upload-time = "2026-10-26T21:49:59.343Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/af/f9/a9dda5f96744068113c29edee3abb1438f113a87f808cf608f054032a733/mypy_boto3_kms-1.43.119-py3-none-any.whl", hash = "sha256:e37f770110e493097a233ab94c692bbbac26359433939509182b29fb138e59e0", size = 39775, upload-time = "2026-10-26T21:49:57.934Z" },
+]
+
+[[package]]
 name = "mypy-boto3-logs"
 version = "1.43.82"
 source = { registry = "https://pypi.org/simple" }
@@ -1352,12 +1385,39 @@ wheels = [
 ]
 
 [[package]]
+name = "mypy-boto3-sqs"
+version = "1.43.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/42/1e/226725696a99c7dadfe8ebfba01575107fa15146029a7fb0082c650d8689/mypy_boto3_sqs-1.43.0.tar.gz", hash = "sha256:3ec8e1e651e830affcf7fe151b2e3090b8ea98d73cb069053b09ca4c7f4c8636", size = 23318, upload-time = "2026-04-29T23:06:17.614Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/f2/5e/5d4deb1ee7aec7fcdddbca616c623f07bfc72a1cd3e80b0e2a0c39904fae/mypy_boto3_sqs-1.43.0-py3-none-any.whl", hash = "sha256:f90225486756a4041db9f056967cb3cee202264bbe57682031c1e94d83e8ca39", size = 33604, upload-time = "2026-04-29T23:06:15.339Z" },
+]
+
+[[package]]
+name = "mypy-boto3-ssm"
+version = "1.43.126"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/75/74/7a4b536330c3e7541e26bd5de6149f21142bd7c3342f1c45363906e57d91/mypy_boto3_ssm-1.43.126.tar.gz", hash = "sha256:57b95fc78393bcc4ee26628101e9e492e0aa5f174fe1a4563372ba8c46b6984c", size = 98677, upload-time = "2026-11-06T23:29:26.251Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/97/85/6b6e99c68557985f654a92f5527bc95fff6ea1f58cb1bd3e74c02b117474/mypy_boto3_ssm-1.43.126-py3-none-any.whl", hash = "sha256:a711d62f511a7fd7ee2fd5cb0f8ca4bffd4b1ffeb25caff7958f8565b1566f74", size = 100345, upload-time = "2026-11-06T23:29:23.768Z" },
+]
+
+[[package]]
 name = "mypy-boto3-stepfunctions"
 version = "1.43.88"
 source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/72/7e/7e4b7288b22800161959e2b16c3e4de29a9e78498b8d6b4d4c135518300e/mypy_boto3_stepfunctions-1.43.88.tar.gz", hash = "sha256:09f166489439887f0b2300e9101cd469c7ed3f937c73213b33f60dc5ca7a4ab0", size = 31464, upload-time = "2026-09-03T19:52:05.454Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/11/f2/2df7b6c34ef98d6e073749b2a4da5f5fe9f8c511d2e72cfde0591251ce93/mypy_boto3_stepfunctions-1.43.88-py3-none-any.whl", hash = "sha256:f03eb3449290360ff6d82403171bbab20b5edba76c9581646edca9104bc909ef", size = 36453, upload-time = "2026-09-03T19:52:03.01Z" },
+]
+
+[[package]]
+name = "mypy-boto3-sts"
+version = "1.43.94"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/63/2f/f4b904067f66ca7e754172947da7a4f3e6b1e690825d8beb00bf14018279/mypy_boto3_sts-1.43.94.tar.gz", hash = "sha256:d169e309deecf99cb8a897e34733571fcaa605447e29b9f6a8c32202c82690ce", size = 16946, upload-time = "2026-09-14T22:12:39.635Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/96/67/55eb07da986be10be03a06181848daafede88b354c7b96f703b0e88c43c2/mypy_boto3_sts-1.43.94-py3-none-any.whl", hash = "sha256:4a740ed21a689fc980fe804a4886fbe4ef84281878cf4a87934e38f27386f2cb", size = 21020, upload-time = "2026-09-14T22:12:36.843Z" },
 ]
 
 [[package]]
@@ -3296,7 +3356,7 @@ dependencies = [
 [package.dev-dependencies]
 dev = [
     { name = "bandit" },
-    { name = "boto3-stubs", extra = ["dynamodb", "logs", "s3", "secretsmanager", "stepfunctions"] },
+    { name = "boto3-stubs", extra = ["dynamodb", "ecs", "kms", "logs", "s3", "secretsmanager", "sqs", "ssm", "stepfunctions", "sts"] },
     { name = "botocore-stubs" },
     { name = "httpx" },
     { name = "moto", extra = ["dynamodb", "s3", "stepfunctions"] },
@@ -3327,7 +3387,7 @@ requires-dist = [
 [package.metadata.requires-dev]
 dev = [
     { name = "bandit", specifier = ">=1.9.2" },
-    { name = "boto3-stubs", extras = ["dynamodb", "logs", "s3", "secretsmanager", "stepfunctions"], specifier = ">=1.40" },
+    { name = "boto3-stubs", extras = ["dynamodb", "ecs", "kms", "logs", "s3", "secretsmanager", "sqs", "ssm", "stepfunctions", "sts"], specifier = ">=1.40" },
     { name = "botocore-stubs", specifier = ">=1.40" },
     { name = "httpx", specifier = ">=0.28.1" },
     { name = "moto", extras = ["dynamodb", "s3", "secretsmanager", "stepfunctions", "logs"], specifier = ">=5.2.3" },

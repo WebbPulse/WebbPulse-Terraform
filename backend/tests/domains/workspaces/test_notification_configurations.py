@@ -12,6 +12,7 @@ import boto3
 import httpx
 import pytest
 from fastapi.testclient import TestClient
+from webbpulse.identity.crypto import EnvelopeDecryptionFailed
 from webbpulse.ratelimit import RateLimiter
 
 from app.common.core.auth import ALL_SCOPES, STEP_UP_MAX_AGE_SECONDS
@@ -23,7 +24,7 @@ from tests.conftest import REGION, TABLE_PREFIX, person_headers, seed_user
 SLACK_URL = "https://hooks.slack.com/services/T000/B000/slack-secret-path"
 DISCORD_URL = "https://discord.com/api/webhooks/123/discord-secret-path"
 GENERIC_URL = "https://receiver.example.com/hooks/generic-secret-path?k=v"
-TOKEN = "generic-signing-token"
+TOKEN = "generic-signing-token"  # noqa: S105
 PUBLIC_ADDRESS = "93.184.216.34"
 PINNED_EPOCH = 1_800_000_000.0
 
@@ -67,7 +68,7 @@ class Receiver:
 def receiver(monkeypatch: pytest.MonkeyPatch) -> Receiver:
     """A receiver every delivery reaches, with every host resolving to a public address."""
     target = Receiver()
-    monkeypatch.setattr(sender, "resolve", lambda host, port: [PUBLIC_ADDRESS])
+    monkeypatch.setattr(sender, "resolve", lambda *_args, **_kwargs: [PUBLIC_ADDRESS])
     monkeypatch.setattr(sender, "_transport", lambda: httpx.MockTransport(target))
     return target
 
@@ -104,7 +105,7 @@ def test_the_sealed_url_opens_only_for_its_own_row(auth_client, workspace):
     row = store.get_configuration(workspace["workspace_id"], created["id"])
 
     assert store.secrets(row) == (SLACK_URL, None)
-    with pytest.raises(Exception):
+    with pytest.raises(EnvelopeDecryptionFailed):
         store.secrets({**row, "notification_id": "nc-01ARZ3NDEKTSV4RRFFQ69G5FAV"})
 
 
@@ -306,7 +307,7 @@ def test_verify_reports_a_refusal_in_the_body(auth_client, workspace, receiver):
 
 def test_verify_refuses_a_host_resolving_inside(auth_client, workspace, receiver, monkeypatch):
     """A name that resolves to a private address is refused at delivery, before any connection."""
-    monkeypatch.setattr(sender, "resolve", lambda host, port: ["10.1.2.3"])
+    monkeypatch.setattr(sender, "resolve", lambda *_args, **_kwargs: ["10.1.2.3"])
     created = _create(auth_client, workspace, destination_type="generic", url=GENERIC_URL)
 
     outcome = auth_client.post(_path(workspace, f"/{created['id']}/actions/verify")).json()
@@ -328,7 +329,8 @@ def test_verify_never_follows_a_redirect(auth_client, workspace, receiver):
     assert len(receiver.requests) == 1
 
 
-def test_verify_is_rate_limited_per_configuration(auth_client, workspace, receiver, monkeypatch):
+@pytest.mark.usefixtures("receiver")
+def test_verify_is_rate_limited_per_configuration(auth_client, workspace, monkeypatch):
     """Past twenty a minute, a test delivery is a 429 with Retry-After."""
     pinned = functools.partial(RateLimiter, clock=lambda: PINNED_EPOCH)
     monkeypatch.setattr(notifications_router, "RateLimiter", pinned)

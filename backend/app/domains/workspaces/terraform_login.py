@@ -33,8 +33,8 @@ from webbpulse.identity.oauth_server_storage import (
 )
 from webbpulse.identity.storage import constant_time_equals, hash_token
 
-from ...common.composition.settings import get_settings
-from ...common.core.auth import (
+from app.common.composition.settings import get_settings
+from app.common.core.auth import (
     CONFIGS_READ,
     CONFIGS_WRITE,
     REGISTRY_READ,
@@ -47,13 +47,20 @@ from ...common.core.auth import (
     VARIABLES_READ,
     WORKSPACES_READ,
 )
-from ...common.db.identity_tables import identity_table_prefix
+from app.common.db.identity_tables import identity_table_prefix
+
 from . import api_keys_service
 
 if TYPE_CHECKING:  # pragma: no cover
     from collections.abc import Iterable
 
-    from ...common.composition.settings import Settings
+    from app.common.composition.settings import Settings
+
+PKCE_MIN_LENGTH: Final = 43
+"""The shortest PKCE code challenge RFC 7636 allows."""
+
+PKCE_MAX_LENGTH: Final = 128
+"""The longest PKCE code challenge RFC 7636 allows."""
 
 CLIENT_ID: Final = "terraform-cli"
 """The one client, as the discovery document's `login.v1.client` names it."""
@@ -98,7 +105,7 @@ and variable writes, which stay behind an explicitly minted key.
 """
 
 
-class LoginRefused(Exception):
+class LoginRefusedError(Exception):
     """An authorization or token request that the flow refuses, with its OAuth error code."""
 
     def __init__(self, error: str, description: str) -> None:
@@ -117,10 +124,10 @@ class Issued:
 
     access_token: str
     expires_at: datetime
-    record: "api_keys_service.ApiKeyRecord | None" = None
+    record: api_keys_service.ApiKeyRecord | None = None
 
 
-def code_store(settings: "Settings | None" = None) -> AuthorizationCodeStore:
+def code_store(settings: Settings | None = None) -> AuthorizationCodeStore:
     """The identity module's `authorization-codes` table, resolved per call."""
     resolved = settings or get_settings()
     return DynamoAuthorizationCodeStore(
@@ -133,7 +140,7 @@ def code_store(settings: "Settings | None" = None) -> AuthorizationCodeStore:
     )
 
 
-def login_scopes(held: "Iterable[str]") -> tuple[str, ...]:
+def login_scopes(held: Iterable[str]) -> tuple[str, ...]:
     """The login scopes the person holds, in a stable order."""
     held_set = set(held)
     return tuple(scope for scope in LOGIN_SCOPES if scope in held_set)
@@ -149,7 +156,8 @@ def check_redirect(redirect_uri: str) -> str:
         parts = urlsplit(redirect_uri)
         port = parts.port
     except ValueError as error:
-        raise LoginRefused("invalid_request", "The redirect URI is not a URL.") from error
+        msg = "invalid_request"
+        raise LoginRefusedError(msg, "The redirect URI is not a URL.") from error
     if (
         parts.scheme != "http"
         or parts.hostname not in REDIRECT_HOSTS
@@ -160,21 +168,22 @@ def check_redirect(redirect_uri: str) -> str:
         or parts.username
         or parts.password
     ):
-        raise LoginRefused("invalid_request", "The redirect URI must be Terraform's loopback listener.")
+        msg = "invalid_request"
+        raise LoginRefusedError(msg, "The redirect URI must be Terraform's loopback listener.")
     return redirect_uri
 
 
-def authorize(
+def authorize(  # noqa: PLR0913
     *,
     user_id: str,
-    held_scopes: "Iterable[str]",
+    held_scopes: Iterable[str],
     client_id: str,
     response_type: str,
     redirect_uri: str,
     code_challenge: str,
     code_challenge_method: str,
     state: str,
-    settings: "Settings | None" = None,
+    settings: Settings | None = None,
 ) -> str:
     """Issue a code for an approved request and return the redirect that carries it.
 
@@ -183,19 +192,23 @@ def authorize(
     every request, so a later demotion narrows it.
 
     Raises:
-        LoginRefused: The request is not Terraform's, or the person holds nothing a
+        LoginRefusedError: The request is not Terraform's, or the person holds nothing a
             login key could carry.
     """
     if client_id != CLIENT_ID:
-        raise LoginRefused("unauthorized_client", "Only Terraform CLI may use this flow.")
+        msg = "unauthorized_client"
+        raise LoginRefusedError(msg, "Only Terraform CLI may use this flow.")
     if response_type != "code":
-        raise LoginRefused("unsupported_response_type", "Only the authorization code flow is supported.")
-    if code_challenge_method != "S256" or not 43 <= len(code_challenge) <= 128:
-        raise LoginRefused("invalid_request", "A PKCE S256 code challenge is required.")
+        msg = "unsupported_response_type"
+        raise LoginRefusedError(msg, "Only the authorization code flow is supported.")
+    if code_challenge_method != "S256" or not PKCE_MIN_LENGTH <= len(code_challenge) <= PKCE_MAX_LENGTH:
+        msg = "invalid_request"
+        raise LoginRefusedError(msg, "A PKCE S256 code challenge is required.")
     check_redirect(redirect_uri)
     scopes = login_scopes(held_scopes)
     if not scopes:
-        raise LoginRefused("access_denied", "Your account holds no scope a Terraform login can carry.")
+        msg = "access_denied"
+        raise LoginRefusedError(msg, "Your account holds no scope a Terraform login can carry.")
 
     code = secrets.token_urlsafe(32)
     now = datetime.now(UTC)
@@ -232,14 +245,14 @@ def basic_client_id(authorization: str) -> str:
     return decoded.partition(":")[0]
 
 
-def exchange(
+def exchange(  # noqa: PLR0913
     *,
     grant_type: str,
     code: str,
     client_id: str,
     redirect_uri: str,
     code_verifier: str,
-    settings: "Settings | None" = None,
+    settings: Settings | None = None,
 ) -> Issued:
     """Spend a code and mint the login key it was approved for.
 
@@ -247,21 +260,27 @@ def exchange(
     verifier is gone, as RFC 6749 asks of a code seen twice.
 
     Raises:
-        LoginRefused: The grant, code, client, redirect or verifier does not match.
+        LoginRefusedError: The grant, code, client, redirect or verifier does not match.
     """
     if grant_type != "authorization_code":
-        raise LoginRefused("unsupported_grant_type", "Only the authorization_code grant is supported.")
+        msg = "unsupported_grant_type"
+        raise LoginRefusedError(msg, "Only the authorization_code grant is supported.")
     if not code or not VERIFIER_PATTERN.fullmatch(code_verifier):
-        raise LoginRefused("invalid_request", "A code and a well formed code_verifier are required.")
+        msg = "invalid_request"
+        raise LoginRefusedError(msg, "A code and a well formed code_verifier are required.")
     record = code_store(settings).consume(hash_token(code))
     if record is None:
-        raise LoginRefused("invalid_grant", "The code is unknown, spent or expired.")
+        msg = "invalid_grant"
+        raise LoginRefusedError(msg, "The code is unknown, spent or expired.")
     if client_id != record.client_id:
-        raise LoginRefused("invalid_client", "The code was issued to another client.")
+        msg = "invalid_client"
+        raise LoginRefusedError(msg, "The code was issued to another client.")
     if redirect_uri != record.redirect_uri:
-        raise LoginRefused("invalid_grant", "The redirect URI does not match the authorization request.")
+        msg = "invalid_grant"
+        raise LoginRefusedError(msg, "The redirect URI does not match the authorization request.")
     if not constant_time_equals(pkce_challenge(code_verifier), record.code_challenge):
-        raise LoginRefused("invalid_grant", "The code verifier does not match the challenge.")
+        msg = "invalid_grant"
+        raise LoginRefusedError(msg, "The code verifier does not match the challenge.")
 
     expires_at = datetime.now(UTC) + timedelta(days=api_keys_service.DEFAULT_EXPIRY_DAYS)
     try:
@@ -273,8 +292,9 @@ def exchange(
             expires_at=expires_at,
             settings=settings,
         )
-    except api_keys_service.TooManyKeys as error:
-        raise LoginRefused("invalid_grant", str(error)) from error
+    except api_keys_service.TooManyKeysError as error:
+        msg = "invalid_grant"
+        raise LoginRefusedError(msg, str(error)) from error
     return Issued(access_token=minted.plaintext, expires_at=expires_at, record=minted.record)
 
 
@@ -285,7 +305,7 @@ __all__ = [
     "LOGIN_SCOPES",
     "PORTS",
     "Issued",
-    "LoginRefused",
+    "LoginRefusedError",
     "authorize",
     "basic_client_id",
     "check_redirect",

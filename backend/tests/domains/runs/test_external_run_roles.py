@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 
 from app.domains.runs import vending
+from tests.conftest import WORKSPACE_PAYLOAD
 
 FACTORY_ROLE_ARN = "arn:aws:iam::488386929690:role/WebbPulse-Platform-Terraform"
 READ_ONLY = [{"arn": "arn:aws:iam::aws:policy/ReadOnlyAccess"}]
@@ -39,14 +40,13 @@ class RecordingSTS:
 def sts_requests(monkeypatch):
     """The AssumeRole requests the bundle route makes, answered without AWS."""
     requests: list[dict[str, Any]] = []
-    monkeypatch.setattr(vending, "_sts", lambda settings, credentials=None: RecordingSTS(requests))
+    monkeypatch.setattr(vending, "_sts", lambda *_args, **_kwargs: RecordingSTS(requests))
     return requests
 
 
 @pytest.fixture
 def workspace(auth_client):
     """A workspace whose run role is a factory role in another account."""
-    from tests.conftest import WORKSPACE_PAYLOAD
 
     response = auth_client.post("/api/v1/workspaces", json=WORKSPACE_PAYLOAD | {"run_role_arn": FACTORY_ROLE_ARN})
     assert response.status_code == 201, response.text
@@ -60,7 +60,6 @@ def test_a_factory_role_is_stored_as_given(workspace):
 
 def test_a_factory_role_can_be_set_by_patch(auth_client):
     """A workspace created without a role can be pointed at a factory role later, as the factory does."""
-    from tests.conftest import WORKSPACE_PAYLOAD
 
     payload = {key: value for key, value in WORKSPACE_PAYLOAD.items() if key != "run_role_arn"}
     created = auth_client.post("/api/v1/workspaces", json=payload).json()
@@ -87,8 +86,9 @@ def test_a_plan_vends_the_factory_role_read_only(runner_client, created_run, wor
 PLAN_ROLE_ARN = "arn:aws:iam::488386929690:role/terraform/plan-reader"
 
 
+@pytest.mark.usefixtures("settings")
 def test_a_plan_with_a_plan_role_vends_only_the_plan_role(
-    auth_client, runner_client, created_run, workspace, sts_requests, settings
+    auth_client, runner_client, created_run, workspace, sts_requests
 ):
     """The plan never assumes the run role; its keys come from the plan role, tagged with the plan phase."""
     auth_client.patch(f"/api/v1/workspaces/{workspace['workspace_id']}", json={"plan_role_arn": PLAN_ROLE_ARN})

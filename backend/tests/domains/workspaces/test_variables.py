@@ -5,6 +5,8 @@ a round trip to the runner and never appear on an API response or in the table.
 """
 
 import boto3
+import pytest
+from webbpulse.identity.crypto import EnvelopeDecryptionFailed
 
 from app.common.db.tables import VARIABLES, local_table_name
 from app.domains.workspaces import service as workspaces_service
@@ -150,7 +152,7 @@ def test_sensitive_value_is_not_stored_in_the_clear(auth_client, workspace):
     item = stored_item(workspace_id, "token")
     assert "value" not in item
     assert "super-secret" not in str(item)
-    assert item["secret_scheme"] == "secret-hkdf-v1"
+    assert item["secret_scheme"] == "secret-hkdf-v1"  # noqa: S105
     assert item["secret_ciphertext"]
     assert item["secret_nonce"]
 
@@ -171,7 +173,7 @@ def test_sensitive_value_round_trips_for_the_runner(auth_client, workspace):
         json={"value": "us-west-2", "category": "terraform", "sensitive": False},
     )
     resolved = workspaces_service.resolved_variables(workspace_id)
-    assert resolved["env"]["token"] == "super-secret"
+    assert resolved["env"]["token"] == "super-secret"  # noqa: S105
     assert resolved["terraform"]["region"] == "us-west-2"
 
 
@@ -181,8 +183,6 @@ def test_a_sealed_value_cannot_be_moved_to_another_key(auth_client, workspace):
     Copying the envelope onto a different key makes it undecryptable, so a write
     to the table cannot relocate a secret to somewhere it would be read out.
     """
-    import pytest
-    from webbpulse.identity.crypto import EnvelopeDecryptionFailed
 
     workspace_id = workspace["workspace_id"]
     auth_client.put(

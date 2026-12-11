@@ -27,10 +27,22 @@ from __future__ import annotations
 import base64
 import binascii
 import json
-from typing import Any, Final, Optional
+from http import HTTPStatus
+from typing import TYPE_CHECKING, Any, Final
 
-from ...common.composition.settings import Settings, get_settings
-from ...common.workspaces.reads import get_workspace
+import boto3
+from botocore.config import Config
+from botocore.exceptions import ClientError
+
+from app.common.composition.settings import Settings, get_settings
+from app.common.workspaces.reads import get_workspace
+
+if TYPE_CHECKING:
+    from mypy_boto3_s3.client import S3Client
+    from mypy_boto3_s3.type_defs import ObjectVersionTypeDef
+
+PAGE_TOKEN_PARTS: Final = 2
+"""The key fields a page token encodes."""
 
 STATE_CONTENT_TYPE: Final = "application/json"
 """What S3 returns the object as. Signed into a download URL so the bytes cannot
@@ -72,22 +84,20 @@ ceiling still lists and still downloads; only its serial reads as unknown.
 """
 
 
-class StateVersionNotFound(Exception):
+class StateVersionNotFoundError(Exception):
     """No such state version on this workspace, or it is not a state object."""
 
 
-class StateBucketMissing(Exception):
+class StateBucketMissingError(Exception):
     """The deployment set no state bucket, so there is no history to read."""
 
 
-class InvalidPageToken(Exception):
+class InvalidPageTokenError(Exception):
     """The cursor is malformed or belongs to a different state key."""
 
 
-def _s3(settings: Settings) -> Any:
+def _s3(settings: Settings) -> S3Client:
     """An S3 client. Imported late so nothing connects at import."""
-    import boto3
-
     return boto3.client(
         "s3",
         region_name=settings.AWS_REGION_NAME or None,
@@ -95,7 +105,7 @@ def _s3(settings: Settings) -> Any:
     )
 
 
-def _presigner(settings: Settings) -> Any:
+def _presigner(settings: Settings) -> S3Client:
     """An S3 client that signs with SigV4, for the one version pinned URL.
 
     `webbpulse.storage.presigned_get` is the normal way to mint a download here
@@ -107,9 +117,6 @@ def _presigner(settings: Settings) -> Any:
     `presigned_get` takes extra parameters upstream, and SigV4 is pinned for the
     same reason the package pins it.
     """
-    import boto3
-    from botocore.config import Config
-
     return boto3.client(
         "s3",
         region_name=settings.AWS_REGION_NAME or None,
@@ -128,9 +135,10 @@ def state_key(workspace_id: str) -> str:
 
 
 def _bucket(settings: Settings) -> str:
-    """The state bucket, or `StateBucketMissing`."""
+    """The state bucket, or `StateBucketMissingError`."""
     if not settings.STATE_BUCKET:
-        raise StateBucketMissing("STATE_BUCKET is unset, so no state history can be read.")
+        msg = "STATE_BUCKET is unset, so no state history can be read."
+        raise StateBucketMissingError(msg)
     return settings.STATE_BUCKET
 
 
@@ -152,16 +160,16 @@ def decode_page_token(token: str) -> tuple[str, str]:
     try:
         raw = json.loads(base64.b64decode(token.encode(), altchars=b"-_", validate=True).decode())
     except (ValueError, binascii.Error, UnicodeDecodeError, RecursionError) as error:
-        raise InvalidPageToken from error
-    if not isinstance(raw, list) or len(raw) != 2:
-        raise InvalidPageToken
+        raise InvalidPageTokenError from error
+    if not isinstance(raw, list) or len(raw) != PAGE_TOKEN_PARTS:
+        raise InvalidPageTokenError
     first, second = raw
     if not isinstance(first, str) or not isinstance(second, str) or not first or not second:
-        raise InvalidPageToken
+        raise InvalidPageTokenError
     return first, second
 
 
-def _render(workspace_id: str, version: dict[str, Any]) -> dict[str, Any]:
+def _render(workspace_id: str, version: ObjectVersionTypeDef) -> dict[str, Any]:
     """One S3 object version as the listing renders it.
 
     Everything here comes from the version listing, which is metadata alone: no
@@ -182,7 +190,7 @@ def list_state_versions(
     workspace_id: str,
     *,
     page_size: int = DEFAULT_PAGE_SIZE,
-    page_token: Optional[str] = None,
+    page_token: str | None = None,
     settings: Settings | None = None,
 ) -> dict[str, Any]:
     """One page of a workspace's state versions, newest first.
@@ -196,8 +204,8 @@ def list_state_versions(
     prefix are dropped before a caller sees them.
 
     Raises:
-        WorkspaceNotFound: No such workspace.
-        StateBucketMissing: The deployment set no state bucket.
+        WorkspaceNotFoundError: No such workspace.
+        StateBucketMissingError: The deployment set no state bucket.
     """
     resolved = settings or get_settings()
     get_workspace(workspace_id, settings=resolved)
@@ -210,24 +218,22 @@ def list_state_versions(
     if page_token:
         key_marker, version_marker = decode_page_token(page_token)
         if key_marker != key:
-            raise InvalidPageToken
+            raise InvalidPageTokenError
         kwargs["KeyMarker"] = key_marker
         kwargs["VersionIdMarker"] = version_marker
-
-    from botocore.exceptions import ClientError
 
     try:
         response = _s3(resolved).list_object_versions(**kwargs)
     except ClientError as error:
         if page_token and error.response.get("Error", {}).get("Code") == "InvalidArgument":
-            raise InvalidPageToken from error
+            raise InvalidPageTokenError from error
         raise
 
     items = [
         _render(workspace_id, version) for version in response.get("Versions", []) if str(version.get("Key", "")) == key
     ]
 
-    next_token: Optional[str] = None
+    next_token: str | None = None
     if response.get("IsTruncated"):
         next_key = str(response.get("NextKeyMarker", ""))
         next_version = str(response.get("NextVersionIdMarker", ""))
@@ -238,14 +244,12 @@ def list_state_versions(
 
 
 def _head(workspace_id: str, state_version_id: str, *, settings: Settings) -> dict[str, Any]:
-    """The S3 metadata for one state version, or `StateVersionNotFound`.
+    """The S3 metadata for one state version, or `StateVersionNotFoundError`.
 
     A version id naming an object in another workspace cannot be reached: the
     HEAD names this workspace's key, so an id lifted from another workspace's
     history answers 404 here rather than returning that workspace's object.
     """
-    from botocore.exceptions import ClientError
-
     try:
         return dict(
             _s3(settings).head_object(
@@ -258,7 +262,7 @@ def _head(workspace_id: str, state_version_id: str, *, settings: Settings) -> di
         status = int(error.response.get("ResponseMetadata", {}).get("HTTPStatusCode", 0))
         code = str(error.response.get("Error", {}).get("Code", ""))
         if status in (400, 404, 405) or code in ("404", "NoSuchKey", "NotFound", "NoSuchVersion", "InvalidArgument"):
-            raise StateVersionNotFound(state_version_id) from error
+            raise StateVersionNotFoundError(state_version_id) from error
         raise
 
 
@@ -302,9 +306,9 @@ def get_state_version(
     it happens here and never while listing.
 
     Raises:
-        WorkspaceNotFound: No such workspace.
-        StateVersionNotFound: No such state version on this workspace.
-        StateBucketMissing: The deployment set no state bucket.
+        WorkspaceNotFoundError: No such workspace.
+        StateVersionNotFoundError: No such state version on this workspace.
+        StateBucketMissingError: The deployment set no state bucket.
     """
     resolved = settings or get_settings()
     get_workspace(workspace_id, settings=resolved)
@@ -326,8 +330,6 @@ def get_state_version(
     }
 
     if size_bytes and size_bytes <= METADATA_READ_CEILING:
-        from botocore.exceptions import ClientError
-
         try:
             obj = _s3(resolved).get_object(
                 Bucket=_bucket(resolved),
@@ -340,7 +342,7 @@ def get_state_version(
                 rendered.update(_summary(content))
         except ClientError as error:
             if error.response.get("Error", {}).get("Code") in ("NoSuchKey", "NoSuchVersion"):
-                raise StateVersionNotFound(state_version_id) from error
+                raise StateVersionNotFoundError(state_version_id) from error
             raise
 
     current = _current_version_id(workspace_id, settings=resolved)
@@ -348,14 +350,12 @@ def get_state_version(
     return rendered
 
 
-def _current_version_id(workspace_id: str, *, settings: Settings) -> Optional[str]:
+def _current_version_id(workspace_id: str, *, settings: Settings) -> str | None:
     """The version id of the workspace's current state, or `None` when it has none."""
-    from botocore.exceptions import ClientError
-
     try:
         head = _s3(settings).head_object(Bucket=_bucket(settings), Key=state_key(workspace_id))
     except ClientError as error:
-        if error.response.get("ResponseMetadata", {}).get("HTTPStatusCode") == 404:
+        if error.response.get("ResponseMetadata", {}).get("HTTPStatusCode") == HTTPStatus.NOT_FOUND:
             return None
         raise
     version_id = head.get("VersionId")
@@ -400,13 +400,16 @@ def current_state_manages_resources(workspace_id: str, *, settings: Settings | N
     resolved = settings or get_settings()
     if not resolved.STATE_BUCKET:
         return False
-    from botocore.exceptions import ClientError
 
     try:
         obj = _s3(resolved).get_object(Bucket=resolved.STATE_BUCKET, Key=state_key(workspace_id))
     except ClientError as error:
         status = int(error.response.get("ResponseMetadata", {}).get("HTTPStatusCode", 0))
-        if status == 404 or error.response.get("Error", {}).get("Code") in ("404", "NoSuchKey", "NotFound"):
+        if status == HTTPStatus.NOT_FOUND or error.response.get("Error", {}).get("Code") in (
+            "404",
+            "NoSuchKey",
+            "NotFound",
+        ):
             return False
         raise
     with obj["Body"] as body:
@@ -438,9 +441,9 @@ def state_version_download(
     the key is inside the signature. It expires in `DOWNLOAD_EXPIRES_IN` seconds.
 
     Raises:
-        WorkspaceNotFound: No such workspace.
-        StateVersionNotFound: No such state version on this workspace.
-        StateBucketMissing: The deployment set no state bucket.
+        WorkspaceNotFoundError: No such workspace.
+        StateVersionNotFoundError: No such state version on this workspace.
+        StateBucketMissingError: The deployment set no state bucket.
     """
     resolved = settings or get_settings()
     get_workspace(workspace_id, settings=resolved)
@@ -473,9 +476,9 @@ __all__ = [
     "DEFAULT_PAGE_SIZE",
     "DOWNLOAD_EXPIRES_IN",
     "MAX_PAGE_SIZE",
-    "InvalidPageToken",
-    "StateBucketMissing",
-    "StateVersionNotFound",
+    "InvalidPageTokenError",
+    "StateBucketMissingError",
+    "StateVersionNotFoundError",
     "current_state_manages_resources",
     "get_state_version",
     "list_state_versions",

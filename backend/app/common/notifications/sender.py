@@ -21,11 +21,15 @@ import math
 import socket
 import ssl
 from dataclasses import dataclass
-from typing import Final, Mapping
+from http import HTTPStatus
+from typing import TYPE_CHECKING, Final
 from urllib.parse import SplitResult, urlsplit, urlunsplit
 
 import httpx
 from webbpulse.http import parse_retry_after
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
 
 TIMEOUT_SECONDS: Final = 10.0
 """Slack and Discord answer in well under a second; a slow generic receiver gets ten."""
@@ -62,14 +66,14 @@ class SendResult:
     @property
     def ok(self) -> bool:
         """Whether the receiver accepted the delivery."""
-        return self.status_code is not None and 200 <= self.status_code < 300
+        return self.status_code is not None and HTTPStatus.OK <= self.status_code < HTTPStatus.MULTIPLE_CHOICES
 
     @property
     def retryable(self) -> bool:
         """Whether a later attempt could succeed: a transient fault, a 429 or a 5xx."""
         if self.status_code is None:
             return self.error in RETRYABLE_ERRORS
-        return self.status_code == 429 or self.status_code >= 500
+        return self.status_code == HTTPStatus.TOO_MANY_REQUESTS or self.status_code >= HTTPStatus.INTERNAL_SERVER_ERROR
 
 
 def resolve(host: str, port: int) -> list[str]:
@@ -115,7 +119,10 @@ def _checked_addresses(host: str, port: int) -> list[str] | SendResult:
     parsed = [ipaddress.ip_address(address.split("%", 1)[0]) for address in addresses]
     if any(not address.is_global or address.is_multicast for address in parsed):
         return SendResult(status_code=None, error=BLOCKED_ADDRESS)
-    return [address for _, address in sorted(zip(parsed, addresses), key=lambda pair: (pair[0].version, pair[1]))]
+    return [
+        address
+        for _, address in sorted(zip(parsed, addresses, strict=True), key=lambda pair: (pair[0].version, pair[1]))
+    ]
 
 
 def _send_to(
@@ -140,9 +147,9 @@ def _send_to(
         finally:
             response.close()
     excerpt = raw.decode("utf-8", errors="replace")[:EXCERPT_CHARACTERS].strip() or None
-    if 300 <= response.status_code < 400:
+    if HTTPStatus.MULTIPLE_CHOICES <= response.status_code < HTTPStatus.BAD_REQUEST:
         return SendResult(status_code=response.status_code, error=REDIRECT_REFUSED, response_excerpt=None)
-    error = None if 200 <= response.status_code < 300 else HTTP_ERROR
+    error = None if HTTPStatus.OK <= response.status_code < HTTPStatus.MULTIPLE_CHOICES else HTTP_ERROR
     return SendResult(
         status_code=response.status_code,
         error=error,
@@ -157,7 +164,7 @@ def _is_tls_failure(error: httpx.ConnectError) -> bool:
     return isinstance(cause, ssl.SSLError) or "SSL" in type(cause).__name__ or "certificate" in str(error).lower()
 
 
-def post(url: str, body: bytes, headers: Mapping[str, str]) -> SendResult:
+def post(url: str, body: bytes, headers: Mapping[str, str]) -> SendResult:  # noqa: PLR0911
     """POST `body` to `url` and report what happened, never raising for a network fault."""
     try:
         parts = urlsplit(url)

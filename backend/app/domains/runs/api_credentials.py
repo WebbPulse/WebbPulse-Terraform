@@ -35,14 +35,15 @@ whatever a run executes can reach the task role's credentials.
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timedelta, timezone
-from typing import Any, Final, Mapping
+from datetime import UTC, datetime, timedelta
+from typing import TYPE_CHECKING, Any, Final
 
+import boto3
 from boto3.dynamodb.conditions import Attr
 from webbpulse.dynamodb import ConditionFailed
+from webbpulse.identity import api_keys
 
-from ...common.composition.settings import Settings
-from ...common.core.auth import (
+from app.common.core.auth import (
     RUN_API_TOKEN_KIND,
     RUN_API_TOKEN_SCOPES_ATTRIBUTE,
     RUN_API_TOKEN_SCOPES_VERSION,
@@ -55,7 +56,12 @@ from ...common.core.auth import (
     granted_run_api_scopes,
     revoke_run_key,
 )
-from ...common.db import repositories
+from app.common.db import repositories
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
+
+    from app.common.composition.settings import Settings
 
 HASH_ATTRIBUTE: Final = "api_token_hash"
 """Where the run keeps the hash of its live API token."""
@@ -92,7 +98,7 @@ def migrate_factory_grant(workspace: Mapping[str, Any], *, settings: Settings) -
     if workspace.get(RUN_API_TOKEN_SCOPES_VERSION_ATTRIBUTE) is not None:
         return workspace
     granted = granted_run_api_scopes(workspace)
-    if WORKSPACES_FACTORY in granted or not RUN_API_WRITE_SCOPES <= set(granted):
+    if WORKSPACES_FACTORY in granted or not set(granted) >= RUN_API_WRITE_SCOPES:
         return workspace
     workspace_id = str(workspace["workspace_id"])
     try:
@@ -120,12 +126,11 @@ def origin_verify(settings: Settings) -> str | None:
     """The access gate's `x-origin-verify` value, or `None` with no gate or an unreadable parameter."""
     if not settings.ORIGIN_VERIFY_PARAMETER:
         return None
-    import boto3
 
     try:
         client = boto3.client("ssm", region_name=settings.AWS_REGION_NAME or None)
         parameter = client.get_parameter(Name=settings.ORIGIN_VERIFY_PARAMETER, WithDecryption=True)
-        value = str(parameter["Parameter"]["Value"])
+        value = str(parameter["Parameter"].get("Value", ""))
     except Exception as error:  # noqa: BLE001
         _log.error(
             "Could not read the access gate value for a run API token.",
@@ -143,8 +148,6 @@ def issue(run: Mapping[str, Any], workspace: Mapping[str, Any], *, settings: Set
     the run left its phase between the bundle read and the swap, in which case the fresh
     key is revoked.
     """
-    from webbpulse.identity.api_keys import mint
-
     host = (settings.API_BASE_URL or "").rstrip("/")
     status = str(run.get("status", ""))
     if not host or status not in PHASE_TTLS:
@@ -156,8 +159,8 @@ def issue(run: Mapping[str, Any], workspace: Mapping[str, Any], *, settings: Set
         return None
     run_id = str(run["run_id"])
     workspace_id = str(run["workspace_id"])
-    expires_at = datetime.now(timezone.utc) + PHASE_TTLS[phase]
-    minted = mint(
+    expires_at = datetime.now(UTC) + PHASE_TTLS[phase]
+    minted = api_keys.mint(
         user_id=run_id,
         tenant_id=RUN_TOKEN_TENANT,
         scopes=phase_scopes(effective_run_api_scopes(workspace), phase),

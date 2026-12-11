@@ -14,6 +14,7 @@ from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
+from webbpulse.identity.api_keys import hash_key
 
 from app.common.core.auth import (
     ALL_SCOPES,
@@ -244,7 +245,6 @@ def test_an_admin_revokes_anybodys_key(human):
 
 def test_a_run_token_cannot_be_revoked_through_the_route(human, created_run):
     """Revoking a run token here would strand a run holding a lease on real infrastructure."""
-    from webbpulse.identity.api_keys import hash_key
 
     key_id = hash_key(created_run["run_token"])
     with human(roles=("admin",)) as admin:
@@ -350,6 +350,6 @@ def test_narrowed_scopes_refuses_what_is_not_held():
     assert service.narrowed_scopes([], (WORKSPACES_READ,)) == (WORKSPACES_READ,)
     assert service.narrowed_scopes([WORKSPACES_READ], (WORKSPACES_READ, RUNS_WRITE)) == (WORKSPACES_READ,)
 
-    with pytest.raises(service.ScopesExceeded) as raised:
+    with pytest.raises(service.ScopesExceededError) as raised:
         service.narrowed_scopes([RUNS_WRITE], (WORKSPACES_READ,))
     assert raised.value.excess == (RUNS_WRITE,)

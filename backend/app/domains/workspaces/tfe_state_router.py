@@ -8,13 +8,14 @@ its bearer to the download URL and Go drops that header on the cross-host redire
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Request, Response
 from fastapi.responses import RedirectResponse
+from webbpulse.identity.claims import AuthorizerClaims
 
-from ...common.core.auth import STATE_DOWNLOAD, STATE_WRITE, WORKSPACES_READ, scopes
-from ...common.tfe.jsonapi import (
+from app.common.core.auth import STATE_DOWNLOAD, STATE_WRITE, WORKSPACES_READ, scopes
+from app.common.tfe.jsonapi import (
     JsonApiRoute,
     conflict,
     document,
@@ -25,13 +26,11 @@ from ...common.tfe.jsonapi import (
     timestamp,
     unprocessable,
 )
-from ...common.workspaces.reads import WorkspaceNotFound
+from app.common.workspaces.reads import WorkspaceNotFoundError
+
 from . import tfe_state
 from .router import record_state_download
-from .state_versions import StateBucketMissing, StateVersionNotFound, state_version_download
-
-if TYPE_CHECKING:  # pragma: no cover
-    from webbpulse.identity.claims import AuthorizerClaims
+from .state_versions import StateBucketMissingError, StateVersionNotFoundError, state_version_download
 
 router = APIRouter(prefix="/api/v2", include_in_schema=False, route_class=JsonApiRoute)
 
@@ -42,7 +41,7 @@ StateVersionRef = Path(min_length=30, max_length=1100, pattern=r"^sv-[0-9A-HJKMN
 OutputRef = Path(min_length=7, max_length=2048, pattern=r"^wsout-[A-Za-z0-9_-]+$")
 
 
-def _unavailable(error: Exception) -> HTTPException:
+def _unavailable() -> HTTPException:
     """The 503 a deployment without a state bucket answers."""
     return HTTPException(status_code=503, detail="State is unavailable: no state bucket is configured.")
 
@@ -102,12 +101,14 @@ def _current(workspace_id: str) -> str:
     """The current S3 version id, or the 404 go-tfe reads as "no state yet"."""
     try:
         version_id = tfe_state.current_version_id(workspace_id)
-    except WorkspaceNotFound as error:
-        raise not_found("workspace") from error
-    except StateBucketMissing as error:
-        raise _unavailable(error) from error
+    except WorkspaceNotFoundError as error:
+        msg = "workspace"
+        raise not_found(msg) from error
+    except StateBucketMissingError as error:
+        raise _unavailable() from error
     if version_id is None:
-        raise not_found("state version")
+        msg = "state version"
+        raise not_found(msg)
     return version_id
 
 
@@ -120,8 +121,9 @@ def read_current_state_version(workspace_id: str = WorkspaceId) -> Response:
     version_id = _current(workspace_id)
     try:
         return document(_state_version(workspace_id, version_id))
-    except StateVersionNotFound as error:
-        raise not_found("state version") from error
+    except StateVersionNotFoundError as error:
+        msg = "state version"
+        raise not_found(msg) from error
 
 
 @router.get(
@@ -133,17 +135,19 @@ def read_state_version(state_version_id: str = StateVersionRef) -> Response:
     try:
         workspace_id, version_id = tfe_state.parse_state_version_id(state_version_id)
         return document(_state_version(workspace_id, version_id))
-    except (WorkspaceNotFound, StateVersionNotFound) as error:
-        raise not_found("state version") from error
-    except StateBucketMissing as error:
-        raise _unavailable(error) from error
+    except (WorkspaceNotFoundError, StateVersionNotFoundError) as error:
+        msg = "state version"
+        raise not_found(msg) from error
+    except StateBucketMissingError as error:
+        raise _unavailable() from error
 
 
 @router.get("/state-versions/{state_version_id}/download")
 def download_state_version(
     request: Request,
+    *,
     state_version_id: str = StateVersionRef,
-    current: "AuthorizerClaims" = Depends(scopes(WORKSPACES_READ, STATE_DOWNLOAD)),
+    current: Annotated[AuthorizerClaims, Depends(scopes(WORKSPACES_READ, STATE_DOWNLOAD))],
 ) -> Response:
     """Redirect to a 60 second presigned GET of the version's bytes, recorded first.
 
@@ -153,10 +157,11 @@ def download_state_version(
         workspace_id, version_id = tfe_state.parse_state_version_id(state_version_id)
         record_state_download(request, current, workspace_id=workspace_id, state_version_id=version_id)
         minted = state_version_download(workspace_id, version_id)
-    except (WorkspaceNotFound, StateVersionNotFound) as error:
-        raise not_found("state version") from error
-    except StateBucketMissing as error:
-        raise _unavailable(error) from error
+    except (WorkspaceNotFoundError, StateVersionNotFoundError) as error:
+        msg = "state version"
+        raise not_found(msg) from error
+    except StateBucketMissingError as error:
+        raise _unavailable() from error
     return RedirectResponse(minted["download_url"], status_code=307, headers={"Cache-Control": "no-store"})
 
 
@@ -172,8 +177,9 @@ def read_current_outputs(workspace_id: str = WorkspaceId) -> Response:
     version_id = _current(workspace_id)
     try:
         found = tfe_state.outputs(workspace_id, version_id)
-    except StateVersionNotFound as error:
-        raise not_found("state version") from error
+    except StateVersionNotFoundError as error:
+        msg = "state version"
+        raise not_found(msg) from error
     pagination = {
         "current-page": 1,
         "next-page": None,
@@ -187,8 +193,9 @@ def read_current_outputs(workspace_id: str = WorkspaceId) -> Response:
 @router.get("/state-version-outputs/{output_id}")
 def read_output(
     request: Request,
+    *,
     output_id: str = OutputRef,
-    current: "AuthorizerClaims" = Depends(scopes(WORKSPACES_READ, STATE_DOWNLOAD)),
+    current: Annotated[AuthorizerClaims, Depends(scopes(WORKSPACES_READ, STATE_DOWNLOAD))],
 ) -> Response:
     """One output with its value, the read `terraform output` makes for a sensitive one.
 
@@ -196,10 +203,11 @@ def read_output(
     """
     try:
         workspace_id, version_id, item = tfe_state.output(output_id)
-    except (WorkspaceNotFound, tfe_state.OutputNotFound) as error:
-        raise not_found("state version output") from error
-    except StateBucketMissing as error:
-        raise _unavailable(error) from error
+    except (WorkspaceNotFoundError, tfe_state.OutputNotFoundError) as error:
+        msg = "state version output"
+        raise not_found(msg) from error
+    except StateBucketMissingError as error:
+        raise _unavailable() from error
     if item["sensitive"]:
         record_state_download(request, current, workspace_id=workspace_id, state_version_id=version_id)
     return document(_output(item, reveal=True))
@@ -208,8 +216,9 @@ def read_output(
 @router.post("/workspaces/{workspace_id}/state-versions")
 async def create_state_version(
     request: Request,
+    *,
     workspace_id: str = WorkspaceId,
-    current: "AuthorizerClaims" = Depends(scopes(WORKSPACES_READ, STATE_WRITE)),
+    current: Annotated[AuthorizerClaims, Depends(scopes(WORKSPACES_READ, STATE_WRITE))],
 ) -> Response:
     """Write a new state version from inline base64 state, as `terraform state push` and `mv` do.
 
@@ -220,12 +229,13 @@ async def create_state_version(
     try:
         version_id = tfe_state.create(workspace_id, str(current.get("sub") or ""), attributes)
         rendered = _state_version(workspace_id, version_id)
-    except WorkspaceNotFound as error:
-        raise not_found("workspace") from error
-    except tfe_state.StateRejected as error:
+    except WorkspaceNotFoundError as error:
+        msg = "workspace"
+        raise not_found(msg) from error
+    except tfe_state.StateRejectedError as error:
         raise unprocessable(str(error)) from error
-    except tfe_state.StateConflict as error:
+    except tfe_state.StateConflictError as error:
         raise conflict(str(error)) from error
-    except StateBucketMissing as error:
-        raise _unavailable(error) from error
+    except StateBucketMissingError as error:
+        raise _unavailable() from error
     return document(rendered, status_code=201)

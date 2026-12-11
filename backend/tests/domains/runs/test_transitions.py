@@ -5,6 +5,7 @@ the status it is legal in and refused from one it is not.
 """
 
 import boto3
+import pytest
 
 from app.common.db.tables import RUNS, local_table_name
 from app.domains.runs import service as runs_service
@@ -199,9 +200,8 @@ def test_a_phase_result_for_the_wrong_phase_is_refused(created_run):
     Accepting it would let a runner skip the confirmation gate by reporting an
     apply that never happened.
     """
-    import pytest
 
-    with pytest.raises(runs_service.PhaseMismatch):
+    with pytest.raises(runs_service.PhaseMismatchError):
         runs_service.record_phase_result(
             created_run["run_id"],
             {"phase": "apply", "exit_code": 0, "changes": {}, "error": ""},
@@ -210,10 +210,9 @@ def test_a_phase_result_for_the_wrong_phase_is_refused(created_run):
 
 def test_a_phase_result_on_a_finished_run_is_refused(created_run):
     """A terminal run accepts no further phase results."""
-    import pytest
 
     runs_service.record_phase_result(created_run["run_id"], PLAN_NO_CHANGES)
-    with pytest.raises(runs_service.PhaseMismatch):
+    with pytest.raises(runs_service.PhaseMismatchError):
         runs_service.record_phase_result(created_run["run_id"], PLAN_WITH_CHANGES)
 
 
@@ -370,7 +369,8 @@ def _destroy_run(auth_client, workspace, uploaded_config_version, *, plan_only: 
     return response.json()
 
 
-def test_a_destroy_plan_awaits_confirmation(auth_client, workspace, uploaded_config_version, state_machine):
+@pytest.mark.usefixtures("state_machine")
+def test_a_destroy_plan_awaits_confirmation(auth_client, workspace, uploaded_config_version):
     """A destroy plan that found resources stops for a human like any plan."""
     run = _destroy_run(auth_client, workspace, uploaded_config_version, plan_only=False)
     updated = runs_service.record_phase_result(run["run_id"], DESTROY_PLAN)
@@ -378,7 +378,8 @@ def test_a_destroy_plan_awaits_confirmation(auth_client, workspace, uploaded_con
     assert updated["is_destroy"] is True
 
 
-def test_a_plan_only_destroy_run_never_applies(auth_client, workspace, uploaded_config_version, state_machine):
+@pytest.mark.usefixtures("state_machine")
+def test_a_plan_only_destroy_run_never_applies(auth_client, workspace, uploaded_config_version):
     """`plan_only` holds for a destroy run: the plan finishes and nothing is destroyed."""
     run = _destroy_run(auth_client, workspace, uploaded_config_version, plan_only=True)
     updated = runs_service.record_phase_result(run["run_id"], DESTROY_PLAN)

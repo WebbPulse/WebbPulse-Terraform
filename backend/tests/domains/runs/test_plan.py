@@ -24,7 +24,7 @@ def resource_change(
         "address": address,
         "mode": "managed",
         "type": "aws_s3_bucket",
-        "name": address.split(".")[-1],
+        "name": address.rsplit(".", maxsplit=1)[-1],
         "provider_name": "registry.terraform.io/hashicorp/aws",
         "change": change,
     }

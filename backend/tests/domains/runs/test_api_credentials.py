@@ -5,6 +5,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.common.composition.settings import get_settings
+from app.common.core.auth import RUN_API_TOKEN_SCOPES
 from app.domains.runs import api_credentials
 from app.domains.runs import service as runs_service
 
@@ -34,7 +35,7 @@ def _grant(auth_client, run, scopes):
 
 
 @pytest.fixture
-def granted(api_origin, auth_client, created_run):
+def granted(api_origin, auth_client, created_run):  # noqa: ARG001
     """A run whose workspace grants its runs `GRANT`."""
     _grant(auth_client, created_run, GRANT)
     return created_run
@@ -71,7 +72,8 @@ def test_the_bundle_carries_an_api_token_for_a_granting_workspace(granted, runne
     assert api["origin_verify"] is None
 
 
-def test_a_workspace_that_grants_nothing_gets_no_token(api_origin, runner_client, created_run):
+@pytest.mark.usefixtures("api_origin")
+def test_a_workspace_that_grants_nothing_gets_no_token(runner_client, created_run):
     """Runs get no API token unless an admin opted the workspace in."""
     assert _bundle(runner_client, created_run["run_id"])["api"] is None
 
@@ -200,21 +202,23 @@ def missing_gate(monkeypatch):
     monkeypatch.setenv("ORIGIN_VERIFY_PARAMETER", "/missing")
 
 
-def test_the_bundle_carries_the_gate_header_behind_the_access_gate(gate, granted, runner_client):
+@pytest.mark.usefixtures("gate")
+def test_the_bundle_carries_the_gate_header_behind_the_access_gate(granted, runner_client):
     """The runs function reads the gate value, so the runner task role never needs to."""
     assert _bundle(runner_client, granted["run_id"])["api"]["origin_verify"] == "gate-value"
 
 
-def test_an_unreadable_gate_header_is_left_out(missing_gate, granted, runner_client):
+@pytest.mark.usefixtures("missing_gate")
+def test_an_unreadable_gate_header_is_left_out(granted, runner_client):
     """A missing parameter still serves the bundle, without the header value."""
     api = _bundle(runner_client, granted["run_id"])["api"]
     assert api["token"].startswith("wpk_")
     assert api["origin_verify"] is None
 
 
-def test_the_widest_grant_still_cannot_apply(app, auth_client, api_origin, created_run, runner_client):
+@pytest.mark.usefixtures("api_origin")
+def test_the_widest_grant_still_cannot_apply(app, auth_client, created_run, runner_client):
     """No grant reaches `runs:apply`, so a run's token can never confirm its own apply."""
-    from app.common.core.auth import RUN_API_TOKEN_SCOPES
 
     _grant(auth_client, created_run, list(RUN_API_TOKEN_SCOPES))
     run_id = created_run["run_id"]

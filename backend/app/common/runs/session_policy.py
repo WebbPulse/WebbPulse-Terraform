@@ -50,9 +50,11 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Any, Final, Literal
+from typing import TYPE_CHECKING, Any, Final, Literal
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
 
 Phase = Literal["plan", "apply"]
 """A run phase, the same values as the runs domain's own `Phase`."""
@@ -81,7 +83,7 @@ class SessionPolicy:
     policy_arns: tuple[str, ...]
 
 
-ANY_SECRET_ARN: Final = "arn:aws:secretsmanager:*:*:secret:*"
+ANY_SECRET_ARN: Final = "arn:aws:secretsmanager:*:*:secret:*"  # noqa: S105
 """The secrets a confirmable plan of a workspace with no `plan_secret_arns` may read."""
 
 
@@ -147,7 +149,7 @@ ORGANIZATION_ID_PATTERN: Final = re.compile(r"^o-[a-z0-9]{10,32}$")
 """An AWS Organizations organization id, the value `aws:ResourceOrgID` is compared with."""
 
 
-class OrganizationIdRequired(ValueError):
+class OrganizationIdRequiredError(ValueError):
     """An organization wide reader role was named but no organization id is configured to bound it."""
 
 
@@ -183,14 +185,15 @@ def plan_assume_organization_statement(role_arns: Sequence[str], organization_id
         The statement, or None when `role_arns` holds no organization wide entry.
 
     Raises:
-        OrganizationIdRequired: An organization wide entry is present and `organization_id` is not a
+        OrganizationIdRequiredError: An organization wide entry is present and `organization_id` is not a
             valid organization id, since rendering it unconditioned would reach any account.
     """
     arns = list(dict.fromkeys(arn for arn in role_arns if arn and is_organization_role_arn(arn)))
     if not arns:
         return None
     if not ORGANIZATION_ID_PATTERN.match(organization_id):
-        raise OrganizationIdRequired("an organization wide reader role needs the control plane's ORGANIZATION_ID")
+        msg = "an organization wide reader role needs the control plane's ORGANIZATION_ID"
+        raise OrganizationIdRequiredError(msg)
     return {
         "Sid": "PlanAssumeOrganizationReaderRoles",
         "Effect": "Allow",
@@ -211,7 +214,7 @@ def plan_document(
     organization wide ones.
 
     Raises:
-        OrganizationIdRequired: `role_arns` holds an organization wide entry and no organization id is set.
+        OrganizationIdRequiredError: `role_arns` holds an organization wide entry and no organization id is set.
     """
     statements = [dict(statement) for statement in plan_secret_statements(secret_arns)]
     statements.append(plan_extra_read_statement())
@@ -252,7 +255,7 @@ def for_phase(
     neither list applies to it.
 
     Raises:
-        OrganizationIdRequired: A plan names an organization wide reader role and no organization id is set.
+        OrganizationIdRequiredError: A plan names an organization wide reader role and no organization id is set.
     """
     if phase == "plan":
         return SessionPolicy(
@@ -271,7 +274,7 @@ def plan_policy_fits(
     the readers hold an organization wide entry.
 
     Raises:
-        OrganizationIdRequired: The readers hold an organization wide entry and no organization id is set.
+        OrganizationIdRequiredError: The readers hold an organization wide entry and no organization id is set.
     """
     candidates = [list(plan_secret_arns)] if any(plan_secret_arns) else [None, []]
     return all(
@@ -360,10 +363,10 @@ __all__ = [
     "LOCK_FILE_SUFFIX",
     "ORGANIZATION_ID_PATTERN",
     "ORGANIZATION_ROLE_ARN_PATTERN",
-    "OrganizationIdRequired",
     "PLAN_EXTRA_READ_ACTIONS",
     "PLAN_SESSION_POLICY_ARNS",
     "SESSION_POLICY_PLAINTEXT_LIMIT",
+    "OrganizationIdRequiredError",
     "SessionPolicy",
     "encode",
     "for_phase",

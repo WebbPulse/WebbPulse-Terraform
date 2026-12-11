@@ -29,29 +29,35 @@ from __future__ import annotations
 
 import json
 import logging
+from collections.abc import Mapping
 from datetime import timedelta
-from typing import Any, Final, Mapping, Optional
+from typing import TYPE_CHECKING, Any, Final
 
+import boto3
 from boto3.dynamodb.conditions import Attr, Key
+from botocore.exceptions import ClientError
 from webbpulse.dynamodb import ConditionFailed, Repository, new_ulid, now_iso
+from webbpulse.storage import presigned_get, presigned_put
 
-from ...common.composition.settings import Settings, get_settings
-from ...common.core.auth import revoke_run_key
-from ...common.db import repositories
-from ...common.db.tables import (
-    RUNS_BY_RECENCY_INDEX,
-    RUNS_BY_WORKSPACE_INDEX,
-    RUNS_COLLECTION,
-    SEMAPHORE_RUN_ID,
-)
-from ...common.runs import session_policy
-from ...common.runs.workspace_runs import TERMINAL_RUN_STATUSES
-from ...common.workspaces import aws_connect, run_role_check
-from ...common.workspaces import reads as workspace_reads
-from ...common.workspaces import vcs as workspace_vcs
-from ...common.workspaces.projects import project_of, project_workspace_ids
+from app.common.composition.settings import Settings, get_settings
+from app.common.core.auth import revoke_run_key
+from app.common.db import repositories
+from app.common.db.tables import RUNS_BY_RECENCY_INDEX, RUNS_BY_WORKSPACE_INDEX, RUNS_COLLECTION, SEMAPHORE_RUN_ID
+from app.common.runs import session_policy
+from app.common.runs.workspace_runs import TERMINAL_RUN_STATUSES
+from app.common.workspaces import aws_connect, run_role_check
+from app.common.workspaces import reads as workspace_reads
+from app.common.workspaces import vcs as workspace_vcs
+from app.common.workspaces.projects import project_of, project_workspace_ids
+
 from . import api_credentials, registry_credentials, run_options, vending
-from .schemas.run import Phase
+
+if TYPE_CHECKING:
+    from mypy_boto3_logs.client import CloudWatchLogsClient
+    from mypy_boto3_s3.client import S3Client
+    from mypy_boto3_stepfunctions.client import SFNClient
+
+    from .schemas.run import Phase
 
 _log = logging.getLogger(__name__)
 
@@ -166,58 +172,58 @@ WORKDIR_CONTENT_TYPE: Final = "application/gzip"
 still small enough that a signed URL cannot be used to park a large object."""
 
 
-class RunNotFound(Exception):
+class RunNotFoundError(Exception):
     """No run with that id."""
 
 
-class PlanNotFound(Exception):
+class PlanNotFoundError(Exception):
     """The run exists but has not uploaded its plan JSON yet."""
 
 
-class ConfigVersionNotReady(Exception):
+class ConfigVersionNotReadyError(Exception):
     """The config version exists but its tarball was never uploaded."""
 
 
-class PendingRunRoleMissing(Exception):
+class PendingRunRoleMissingError(Exception):
     """A run role check was asked for on a workspace with no staged role."""
 
 
-class ArtifactTooLarge(Exception):
+class ArtifactTooLargeError(Exception):
     """The requested upload is above that artifact's byte ceiling."""
 
 
-class StateKmsKeyMissing(Exception):
+class StateKmsKeyMissingError(Exception):
     """The stack set no state KMS key ARN, so the backend block would be invalid."""
 
 
-class ConfigVersionPlanOnly(Exception):
+class ConfigVersionPlanOnlyError(Exception):
     """The config version may only be planned, so a run on it that could apply is refused.
 
     The message says why, in words a person can act on.
     """
 
 
-class RunNotConfirmable(Exception):
+class RunNotConfirmableError(Exception):
     """The run is not waiting for a confirmation."""
 
 
-class SavedPlanStale(RunNotConfirmable):
+class SavedPlanStaleError(RunNotConfirmableError):
     """The saved plan was made against a state that has since changed, so it was discarded."""
 
 
-class WorkspaceBusy(RunNotConfirmable):
+class WorkspaceBusyError(RunNotConfirmableError):
     """Another run is executing on the workspace, so a saved plan cannot apply yet."""
 
 
-class RunNotCancellable(Exception):
+class RunNotCancellableError(Exception):
     """The run already finished, so there is nothing to stop."""
 
 
-class RunNotDiscardable(Exception):
+class RunNotDiscardableError(Exception):
     """The run is not at a point where a plan can be dropped."""
 
 
-class PhaseMismatch(Exception):
+class PhaseMismatchError(Exception):
     """The reported phase is not the phase the run is in."""
 
 
@@ -261,17 +267,13 @@ def _runs(settings: Settings) -> Repository:
     return repositories.runs(settings)
 
 
-def _stepfunctions(settings: Settings) -> Any:
+def _stepfunctions(settings: Settings) -> SFNClient:
     """A Step Functions client. Imported late so nothing connects at import."""
-    import boto3
-
     return boto3.client("stepfunctions", region_name=settings.AWS_REGION_NAME or None)
 
 
-def _logs(settings: Settings) -> Any:
+def _logs(settings: Settings) -> CloudWatchLogsClient:
     """A CloudWatch Logs client. Imported late so nothing connects at import."""
-    import boto3
-
     return boto3.client("logs", region_name=settings.AWS_REGION_NAME or None)
 
 
@@ -341,7 +343,7 @@ def prune_semaphore(*, settings: Settings | None = None) -> list[str]:
     for holder in holders:
         try:
             run = get_run(holder, settings=resolved)
-        except RunNotFound:
+        except RunNotFoundError:
             stale.add(holder)
             continue
         if str(run.get("status", "")) in TERMINAL_STATUSES:
@@ -406,7 +408,7 @@ def active_run(
 
 def _queued_runs(workspace_id: str, *, settings: Settings) -> list[dict[str, Any]]:
     """The workspace's `pending` queued runs, oldest first, so the queue is FIFO."""
-    items = [
+    return [
         item
         for item in _runs(settings).iter_query(
             Key("workspace_id").eq(workspace_id),
@@ -415,16 +417,15 @@ def _queued_runs(workspace_id: str, *, settings: Settings) -> list[dict[str, Any
         )
         if _is_run_row(item) and str(item.get("status", "")) == "pending" and item.get("queued_behind")
     ]
-    return items
 
 
-def create_run(
+def create_run(  # noqa: PLR0913, C901
     payload: dict[str, Any],
     *,
-    actor: Optional[Mapping[str, Any]],
-    run_id: Optional[str] = None,
+    actor: Mapping[str, Any] | None,
+    run_id: str | None = None,
     source: str = "api",
-    vcs: Optional[Mapping[str, Any]] = None,
+    vcs: Mapping[str, Any] | None = None,
     settings: Settings | None = None,
 ) -> dict[str, Any]:
     """Create a run, starting it or queueing it behind the workspace's active one.
@@ -460,13 +461,13 @@ def create_run(
         settings: Overrides the resolved settings, for the suite.
 
     Raises:
-        WorkspaceNotFound: No such workspace.
-        RunRoleMissing: The workspace has no run role, so nothing could be assumed.
-        PendingRunRoleMissing: A run role check on a workspace with no staged role.
-        ConfigVersionNotFound: No such config version on that workspace.
-        ConfigVersionNotReady: The tarball was never uploaded.
-        InvalidRunOptions: A target, replacement, refresh flag or run variable is malformed.
-        ConfigVersionPlanOnly: The run is not plan only and its config version may only
+        WorkspaceNotFoundError: No such workspace.
+        RunRoleMissingError: The workspace has no run role, so nothing could be assumed.
+        PendingRunRoleMissingError: A run role check on a workspace with no staged role.
+        ConfigVersionNotFoundError: No such config version on that workspace.
+        ConfigVersionNotReadyError: The tarball was never uploaded.
+        InvalidRunOptionsError: A target, replacement, refresh flag or run variable is malformed.
+        ConfigVersionPlanOnlyError: The run is not plan only and its config version may only
             be planned, as `apply_refusal` decides.
     """
     resolved = settings or get_settings()
@@ -478,16 +479,16 @@ def create_run(
     workspace = workspace_reads.get_workspace(workspace_id, settings=resolved)
     role_arn = str(workspace.get("pending_run_role_arn" if role_check else "run_role_arn", "") or "")
     if not role_arn and role_check:
-        raise PendingRunRoleMissing(workspace_id)
+        raise PendingRunRoleMissingError(workspace_id)
     if not role_arn:
-        raise workspace_reads.RunRoleMissing(workspace_id)
+        raise workspace_reads.RunRoleMissingError(workspace_id)
     config_version = workspace_reads.get_config_version(
         workspace_id,
         config_version_id,
         settings=resolved,
     )
     if str(config_version.get("status", "")) != "uploaded":
-        raise ConfigVersionNotReady(config_version_id)
+        raise ConfigVersionNotReadyError(config_version_id)
 
     run_id = run_id or f"{RUN_ID_PREFIX}{new_ulid()}"
     timestamp = now_iso()
@@ -587,7 +588,7 @@ def _other_repository(vcs: Mapping[str, Any], workspace: Mapping[str, Any]) -> s
     return repository
 
 
-def apply_refusal(config_version: Mapping[str, Any], workspace: Mapping[str, Any]) -> str | None:
+def apply_refusal(config_version: Mapping[str, Any], workspace: Mapping[str, Any]) -> str | None:  # noqa: PLR0911
     """Why a run that could apply may not use this config version, or `None` when it may.
 
     Only code that reached the workspace's tracked branch of the workspace's own
@@ -646,7 +647,7 @@ def _refuse_unapplicable(
     config_version: Mapping[str, Any],
     workspace: Mapping[str, Any],
     *,
-    actor: Optional[Mapping[str, Any]],
+    actor: Mapping[str, Any] | None,
 ) -> None:
     """Raise when an apply-capable run names a config version that may only be planned.
 
@@ -656,7 +657,7 @@ def _refuse_unapplicable(
         actor: Who asked for the run, recorded on the refusal's log line.
 
     Raises:
-        ConfigVersionPlanOnly: `apply_refusal` gave a reason.
+        ConfigVersionPlanOnlyError: `apply_refusal` gave a reason.
     """
     refusal = apply_refusal(config_version, workspace)
     if refusal is None:
@@ -670,13 +671,13 @@ def _refuse_unapplicable(
             "actor_id": str((actor or {}).get("id", "")),
         },
     )
-    raise ConfigVersionPlanOnly(refusal)
+    raise ConfigVersionPlanOnlyError(refusal)
 
 
 def _refuse_unconfirmable(
     run: Mapping[str, Any],
     *,
-    actor: Optional[Mapping[str, Any]],
+    actor: Mapping[str, Any] | None,
     settings: Settings,
 ) -> None:
     """Raise when confirming this run would apply a config version that may only be planned.
@@ -690,17 +691,16 @@ def _refuse_unconfirmable(
         settings: The settings the reads use.
 
     Raises:
-        ConfigVersionPlanOnly: The config version may only be planned, or is gone.
+        ConfigVersionPlanOnlyError: The config version may only be planned, or is gone.
     """
     workspace_id = str(run.get("workspace_id", ""))
     config_version_id = str(run.get("config_version_id", ""))
     try:
         workspace = workspace_reads.get_workspace(workspace_id, settings=settings)
         config_version = workspace_reads.get_config_version(workspace_id, config_version_id, settings=settings)
-    except (workspace_reads.WorkspaceNotFound, workspace_reads.ConfigVersionNotFound) as error:
-        raise ConfigVersionPlanOnly(
-            "That run's configuration version can no longer be read, so it cannot be applied."
-        ) from error
+    except (workspace_reads.WorkspaceNotFoundError, workspace_reads.ConfigVersionNotFoundError) as error:
+        msg = "That run's configuration version can no longer be read, so it cannot be applied."
+        raise ConfigVersionPlanOnlyError(msg) from error
     _refuse_unapplicable(config_version, workspace, actor=actor)
 
 
@@ -828,7 +828,7 @@ def _update_run(
             return_values="ALL_NEW",
         )
     except ConditionFailed as error:
-        raise RunNotFound(run_id) from error
+        raise RunNotFoundError(run_id) from error
     return dict(result or {})
 
 
@@ -844,14 +844,14 @@ def get_run(run_id: str, *, consistent: bool = False, settings: Settings | None 
     row it has just written, which an eventually consistent read can miss.
 
     Raises:
-        RunNotFound: No such run, or the reserved semaphore key.
+        RunNotFoundError: No such run, or the reserved semaphore key.
     """
     resolved = settings or get_settings()
     if run_id == SEMAPHORE_RUN_ID:
-        raise RunNotFound(run_id)
+        raise RunNotFoundError(run_id)
     item = _runs(resolved).get({"run_id": run_id}, consistent=consistent)
     if not item:
-        raise RunNotFound(run_id)
+        raise RunNotFoundError(run_id)
     return dict(item)
 
 
@@ -859,7 +859,7 @@ def list_runs(workspace_id: str, *, settings: Settings | None = None) -> list[di
     """One workspace's runs, newest first, never the semaphore row.
 
     Raises:
-        WorkspaceNotFound: No such workspace, which is a 404 rather than an empty list.
+        WorkspaceNotFoundError: No such workspace, which is a 404 rather than an empty list.
     """
     resolved = settings or get_settings()
     workspace_reads.get_workspace(workspace_id, settings=resolved)
@@ -902,9 +902,9 @@ def list_project_runs(
 def list_all_runs(
     *,
     limit: int = DEFAULT_RUN_PAGE_SIZE,
-    cursor: Optional[str] = None,
+    cursor: str | None = None,
     settings: Settings | None = None,
-) -> tuple[list[dict[str, Any]], Optional[str]]:
+) -> tuple[list[dict[str, Any]], str | None]:
     """One page of every workspace's runs, newest first, off `by_recency`.
 
     The cursor is the `run_id` of the last run on the previous page. The partition
@@ -928,7 +928,7 @@ def list_all_runs(
     return items, None if last is None else str(last["run_id"])
 
 
-def decision(action: str, actor: Optional[Mapping[str, Any]], comment: str) -> dict[str, Any]:
+def decision(action: str, actor: Mapping[str, Any] | None, comment: str) -> dict[str, Any]:
     """The record of who confirmed or discarded a run, when, and what they said.
 
     Stored once on the run as `decision`, which the run page's timeline renders the
@@ -945,7 +945,7 @@ def decision(action: str, actor: Optional[Mapping[str, Any]], comment: str) -> d
 def confirm_run(
     run_id: str,
     *,
-    actor: Optional[Mapping[str, Any]] = None,
+    actor: Mapping[str, Any] | None = None,
     comment: str = "",
     settings: Settings | None = None,
 ) -> dict[str, Any]:
@@ -965,25 +965,25 @@ def confirm_run(
     moved its tracked branch, never applies code that may only be planned.
 
     Raises:
-        RunNotFound: No such run.
-        RunNotConfirmable: The run is not awaiting a confirmation.
-        ConfigVersionPlanOnly: The run's config version may only be planned.
-        SavedPlanStale: The saved plan's state changed, so it was discarded.
-        WorkspaceBusy: Another run is executing on the saved plan's workspace.
+        RunNotFoundError: No such run.
+        RunNotConfirmableError: The run is not awaiting a confirmation.
+        ConfigVersionPlanOnlyError: The run's config version may only be planned.
+        SavedPlanStaleError: The saved plan's state changed, so it was discarded.
+        WorkspaceBusyError: Another run is executing on the saved plan's workspace.
     """
     resolved = settings or get_settings()
     run = get_run(run_id, settings=resolved)
     if str(run.get("status", "")) not in CONFIRMABLE_STATUSES:
-        raise RunNotConfirmable(run_id)
+        raise RunNotConfirmableError(run_id)
     token = str(run.get("confirm_task_token", ""))
     if not token:
-        raise RunNotConfirmable(run_id)
+        raise RunNotConfirmableError(run_id)
     _refuse_unconfirmable(run, actor=actor, settings=resolved)
     if is_parked_saved_plan(run):
         if discard_if_stale(run, settings=resolved) is not None:
-            raise SavedPlanStale(run_id)
+            raise SavedPlanStaleError(run_id)
         if active_run(str(run["workspace_id"]), statuses=EXECUTING_STATUSES, settings=resolved) is not None:
-            raise WorkspaceBusy(run_id)
+            raise WorkspaceBusyError(run_id)
 
     try:
         updated = _update_run(
@@ -992,8 +992,8 @@ def confirm_run(
             settings=resolved,
             expected_statuses=frozenset(CONFIRMABLE_STATUSES),
         )
-    except RunNotFound as error:
-        raise RunNotConfirmable(run_id) from error
+    except RunNotFoundError as error:
+        raise RunNotConfirmableError(run_id) from error
 
     _stepfunctions(resolved).send_task_success(
         taskToken=token,
@@ -1002,7 +1002,7 @@ def confirm_run(
     return updated
 
 
-def auto_apply_eligible(run: Mapping[str, Any], *, settings: Settings | None = None) -> bool:
+def auto_apply_eligible(run: Mapping[str, Any], *, settings: Settings | None = None) -> bool:  # noqa: PLR0911
     """Whether the control plane may confirm this run itself.
 
     The run must have been created to auto-apply, which already excludes plan only,
@@ -1024,7 +1024,7 @@ def auto_apply_eligible(run: Mapping[str, Any], *, settings: Settings | None = N
         return True
     try:
         workspace = workspace_reads.get_workspace(str(run["workspace_id"]), settings=settings or get_settings())
-    except workspace_reads.WorkspaceNotFound:
+    except workspace_reads.WorkspaceNotFoundError:
         return False
     return bool(workspace.get("auto_apply", False))
 
@@ -1054,9 +1054,9 @@ def auto_confirm_run(run_id: str, *, settings: Settings | None = None) -> dict[s
     token = str(run.get("confirm_task_token", ""))
     try:
         confirmed = confirm_run(run_id, actor=AUTO_APPLY_ACTOR, settings=resolved)
-    except RunNotConfirmable:
+    except RunNotConfirmableError:
         return None
-    except ConfigVersionPlanOnly:
+    except ConfigVersionPlanOnlyError:
         _update_run(
             run_id,
             {"auto_apply": False},
@@ -1064,7 +1064,7 @@ def auto_confirm_run(run_id: str, *, settings: Settings | None = None) -> dict[s
             expected_statuses=frozenset(CONFIRMABLE_STATUSES),
         )
         return None
-    except Exception:
+    except Exception:  # noqa: BLE001
         _log.exception(
             "Could not auto-apply a run, leaving it for a person.",
             extra={"event": "runs.run.auto_apply_failed", "run_id": run_id},
@@ -1106,14 +1106,14 @@ def cancel_run(run_id: str, *, settings: Settings | None = None) -> dict[str, An
     never held a slot and the release is idempotent, so it is unconditional.
 
     Raises:
-        RunNotFound: No such run.
-        RunNotCancellable: The run already finished.
+        RunNotFoundError: No such run.
+        RunNotCancellableError: The run already finished.
     """
     resolved = settings or get_settings()
     run = get_run(run_id, settings=resolved)
     status = str(run.get("status", ""))
     if status in TERMINAL_STATUSES:
-        raise RunNotCancellable(run_id)
+        raise RunNotCancellableError(run_id)
 
     execution_arn = str(run.get("execution_arn", ""))
     if execution_arn:
@@ -1130,7 +1130,7 @@ def cancel_run(run_id: str, *, settings: Settings | None = None) -> dict[str, An
 def discard_run(
     run_id: str,
     *,
-    actor: Optional[Mapping[str, Any]] = None,
+    actor: Mapping[str, Any] | None = None,
     comment: str = "",
     settings: Settings | None = None,
 ) -> dict[str, Any]:
@@ -1150,13 +1150,13 @@ def discard_run(
     that wait, a confirmation nobody answered included, still reaches `MarkErrored`.
 
     Raises:
-        RunNotFound: No such run.
-        RunNotDiscardable: The run has no plan awaiting a decision.
+        RunNotFoundError: No such run.
+        RunNotDiscardableError: The run has no plan awaiting a decision.
     """
     resolved = settings or get_settings()
     run = get_run(run_id, settings=resolved)
     if str(run.get("status", "")) not in DISCARDABLE_STATUSES:
-        raise RunNotDiscardable(run_id)
+        raise RunNotDiscardableError(run_id)
 
     token = str(run.get("confirm_task_token", ""))
     if token:
@@ -1175,8 +1175,6 @@ def state_identity(workspace_id: str, *, settings: Settings | None = None) -> di
     No state reads as `{"absent": True}`. A state too large or unreadable to parse
     falls back to its S3 version id, so any write to it still reads as a change.
     """
-    from botocore.exceptions import ClientError
-
     resolved = settings or get_settings()
     try:
         obj = _s3(resolved).get_object(Bucket=resolved.STATE_BUCKET, Key=state_key(workspace_id))
@@ -1231,7 +1229,7 @@ def discard_if_stale(run: Mapping[str, Any], *, settings: Settings | None = None
     run_id = str(run["run_id"])
     try:
         discarded = discard_run(run_id, actor=STALE_PLAN_ACTOR, comment=STALE_PLAN_COMMENT, settings=resolved)
-    except RunNotDiscardable:
+    except RunNotDiscardableError:
         return None
     _log.info(
         "Discarded a stale saved plan.",
@@ -1265,7 +1263,7 @@ def _discard_stale_saved_plans(workspace_id: str, *, settings: Settings) -> None
         )
 
 
-def finish_run(
+def finish_run(  # noqa: PLR0913
     run_id: str,
     status: str,
     *,
@@ -1314,7 +1312,7 @@ def finish_run(
             settings=resolved,
             expected_statuses=NON_TERMINAL_STATUSES,
         )
-    except RunNotFound:
+    except RunNotFoundError:
         updated = get_run(run_id, settings=resolved)
         _log.info(
             "A run was already terminal, so its status stands.",
@@ -1349,7 +1347,7 @@ def settle_run(run_id: str, *, settings: Settings | None = None) -> dict[str, An
     resolved = settings or get_settings()
     try:
         run = get_run(run_id, settings=resolved)
-    except RunNotFound:
+    except RunNotFoundError:
         return None
     if str(run.get("status", "")) not in TERMINAL_STATUSES:
         return None
@@ -1423,7 +1421,7 @@ def _record_run_role(workspace_id: str, *, settings: Settings) -> None:
     """
     try:
         run_role_check.check_run_role(workspace_id, settings=settings)
-    except (workspace_reads.WorkspaceNotFound, workspace_reads.RunRoleMissing):
+    except (workspace_reads.WorkspaceNotFoundError, workspace_reads.RunRoleMissingError):
         return
     except Exception as error:  # noqa: BLE001
         _log.exception(
@@ -1502,8 +1500,8 @@ def record_phase_result(
     as `plan_state`, read while it still holds the queue, then releases the queue.
 
     Raises:
-        RunNotFound: No such run.
-        PhaseMismatch: The reported phase is not the one the run is in.
+        RunNotFoundError: No such run.
+        PhaseMismatchError: The reported phase is not the one the run is in.
     """
     resolved = settings or get_settings()
     run = get_run(run_id, settings=resolved)
@@ -1511,7 +1509,8 @@ def record_phase_result(
     phase = str(result["phase"])
     expected = {"plan": "planning", "apply": "applying"}[phase]
     if status != expected:
-        raise PhaseMismatch(f"{run_id} is {status}, not {expected}")
+        msg = f"{run_id} is {status}, not {expected}"
+        raise PhaseMismatchError(msg)
 
     if phase == "plan":
         api_credentials.revoke(run, settings=resolved)
@@ -1578,7 +1577,7 @@ def store_confirm_task_token(
         settings: Settings override, for the suite.
 
     Raises:
-        RunNotFound: No such run, or it is not in `expected_statuses`.
+        RunNotFoundError: No such run, or it is not in `expected_statuses`.
     """
     resolved = settings or get_settings()
     return _update_run(
@@ -1589,7 +1588,7 @@ def store_confirm_task_token(
     )
 
 
-def fail_phase_task(
+def fail_phase_task(  # noqa: PLR0913
     run_id: str,
     task_token: str,
     *,
@@ -1629,7 +1628,7 @@ def fail_phase_task(
         Whether a failure was actually sent.
 
     Raises:
-        RunNotFound: No such run, so the caller can retry a delivery that raced the
+        RunNotFoundError: No such run, so the caller can retry a delivery that raced the
             run row rather than dropping it.
     """
     resolved = settings or get_settings()
@@ -1641,8 +1640,6 @@ def fail_phase_task(
             extra={"event": "runs.phase_task.already_terminal", "run_id": run_id, "status": status},
         )
         return False
-
-    from botocore.exceptions import ClientError
 
     try:
         _stepfunctions(resolved).send_task_failure(
@@ -1711,7 +1708,7 @@ def explain_runner_failure(run_id: str, error_name: str, cause: str, *, settings
 def run_logs(
     run_id: str,
     phase: Phase,
-    after: Optional[str] = None,
+    after: str | None = None,
     *,
     limit: int = 500,
     settings: Settings | None = None,
@@ -1722,14 +1719,12 @@ def run_logs(
     caller polling a run that has not started its task yet should keep polling.
 
     Raises:
-        RunNotFound: No such run.
+        RunNotFoundError: No such run.
     """
     resolved = settings or get_settings()
     get_run(run_id, settings=resolved)
     if not resolved.RUNNER_LOG_GROUP:
         return {"run_id": run_id, "phase": phase, "events": [], "next_after": None}
-
-    from botocore.exceptions import ClientError
 
     kwargs: dict[str, Any] = {
         "logGroupName": resolved.RUNNER_LOG_GROUP,
@@ -1759,10 +1754,8 @@ def run_logs(
     }
 
 
-def _s3(settings: Settings) -> Any:
+def _s3(settings: Settings) -> S3Client:
     """An S3 client. Imported late so nothing connects at import."""
-    import boto3
-
     return boto3.client(
         "s3",
         region_name=settings.AWS_REGION_NAME or None,
@@ -1797,7 +1790,7 @@ def _plan_action(actions: list[Any]) -> str:
     return "no-op"
 
 
-def _redact(value: Any, sensitive: Any) -> Any:
+def _redact(value: object, sensitive: object) -> object:
     """Replace every part of `value` that `sensitive` marks, recursively.
 
     `sensitive` mirrors the shape of `value`: `True` redacts the whole branch, a
@@ -1913,7 +1906,7 @@ def summarise_plan(run_id: str, plan: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def summarise_outputs(raw: Any) -> list[dict[str, Any]]:
+def summarise_outputs(raw: object) -> list[dict[str, Any]]:
     """Project an `output -json` document into name, value and sensitivity.
 
     The runner already drops sensitive values before upload, and they are
@@ -1938,8 +1931,6 @@ def summarise_outputs(raw: Any) -> list[dict[str, Any]]:
 
 def _applied_outputs(run_id: str, settings: Settings) -> list[dict[str, Any]] | None:
     """The run's applied outputs, or None when its apply uploaded none."""
-    from botocore.exceptions import ClientError
-
     try:
         response = _s3(settings).get_object(Bucket=settings.ARTIFACTS_BUCKET, Key=outputs_key(run_id))
     except ClientError as error:
@@ -1962,11 +1953,9 @@ def run_plan(run_id: str, *, settings: Settings | None = None) -> dict[str, Any]
     is returned beyond the projection `summarise_plan` builds.
 
     Raises:
-        RunNotFound: No such run.
-        PlanNotFound: The run has not uploaded its plan JSON yet.
+        RunNotFoundError: No such run.
+        PlanNotFoundError: The run has not uploaded its plan JSON yet.
     """
-    from botocore.exceptions import ClientError
-
     resolved = settings or get_settings()
     run = get_run(run_id, settings=resolved)
 
@@ -1975,13 +1964,13 @@ def run_plan(run_id: str, *, settings: Settings | None = None) -> dict[str, Any]
     except ClientError as error:
         code = str(error.response.get("Error", {}).get("Code", ""))
         if code in {"NoSuchKey", "404", "NotFound"}:
-            raise PlanNotFound(run_id) from error
+            raise PlanNotFoundError(run_id) from error
         raise
 
     body = response["Body"].read(MAX_PLAN_BYTES)
     document = json.loads(body)
     if not isinstance(document, dict):
-        raise PlanNotFound(run_id)
+        raise PlanNotFoundError(run_id)
     summary = summarise_plan(run_id, document)
     if run.get("status") == "applied":
         summary["applied_outputs"] = _applied_outputs(run_id, resolved)
@@ -2032,11 +2021,11 @@ def refresh_credentials(run: Mapping[str, Any], phase: Phase, *, settings: Setti
     is the live one.
 
     Raises:
-        WorkspaceNotFound: The workspace was deleted under the run.
-        VendingUnavailable: No vending role is configured or it cannot be assumed.
-        RunRoleAssumeFailed: The run role is unset or now refuses the vending role.
-        StateCredentialsFailed: The state role could not be assumed.
-        WorkloadIdentityMisconfigured: The variables ask for workload identity without what it needs.
+        WorkspaceNotFoundError: The workspace was deleted under the run.
+        VendingUnavailableError: No vending role is configured or it cannot be assumed.
+        RunRoleAssumeFailedError: The run role is unset or now refuses the vending role.
+        StateCredentialsFailedError: The state role could not be assumed.
+        WorkloadIdentityMisconfiguredError: The variables ask for workload identity without what it needs.
     """
     resolved = settings or get_settings()
     run_id = str(run["run_id"])
@@ -2073,7 +2062,7 @@ def refresh_credentials(run: Mapping[str, Any], phase: Phase, *, settings: Setti
     }
 
 
-def _workload_identity(
+def _workload_identity(  # noqa: PLR0913
     environment: Mapping[str, str],
     workspace_id: str,
     workspace_name: str,
@@ -2106,23 +2095,22 @@ def run_bundle(run_id: str, *, settings: Settings | None = None) -> dict[str, An
     holds only a read grant on the config-versions table.
 
     Raises:
-        RunNotFound: No such run.
-        WorkspaceNotFound: The workspace was deleted under the run.
-        ConfigVersionNotFound: The config version was deleted under the run.
-        StateKmsKeyMissing: The deployment set no `STATE_KMS_KEY_ARN`.
-        VendingUnavailable: No vending role is configured or it cannot be assumed.
-        RunRoleAssumeFailed: The workspace's run role is unset or refused the vending role.
-        StateCredentialsFailed: The state role could not be assumed.
-        WorkloadIdentityMisconfigured: The variables ask for workload identity without what it needs.
+        RunNotFoundError: No such run.
+        WorkspaceNotFoundError: The workspace was deleted under the run.
+        ConfigVersionNotFoundError: The config version was deleted under the run.
+        StateKmsKeyMissingError: The deployment set no `STATE_KMS_KEY_ARN`.
+        VendingUnavailableError: No vending role is configured or it cannot be assumed.
+        RunRoleAssumeFailedError: The workspace's run role is unset or refused the vending role.
+        StateCredentialsFailedError: The state role could not be assumed.
+        WorkloadIdentityMisconfiguredError: The variables ask for workload identity without what it needs.
     """
-    from webbpulse.storage import presigned_get
-
     resolved = settings or get_settings()
     if not resolved.STATE_KMS_KEY_ARN:
-        raise StateKmsKeyMissing(
+        msg = (
             "STATE_KMS_KEY_ARN is unset, so the backend block would carry an empty "
             "kms_key_id and terraform init would reject it"
         )
+        raise StateKmsKeyMissingError(msg)
     run = get_run(run_id, settings=resolved)
     workspace_id = str(run["workspace_id"])
     workspace = workspace_reads.get_workspace(workspace_id, settings=resolved)
@@ -2205,7 +2193,6 @@ def _artifacts(run_id: str, phase: Phase, *, settings: Settings) -> dict[str, st
     Terraform does. A plan from a runner that predates the archive left none, and
     that apply reads the configuration as before.
     """
-    from webbpulse.storage import presigned_get
 
     def url(key: str) -> str:
         return presigned_get(
@@ -2225,8 +2212,6 @@ def _artifacts(run_id: str, phase: Phase, *, settings: Settings) -> dict[str, st
 
 def _artifact_exists(key: str, settings: Settings) -> bool:
     """Whether the artifacts bucket holds `key`."""
-    from botocore.exceptions import ClientError
-
     try:
         _s3(settings).head_object(Bucket=settings.ARTIFACTS_BUCKET, Key=key)
     except ClientError as error:
@@ -2255,13 +2240,11 @@ def artifact_upload(
     transcript by asking for it.
 
     Raises:
-        RunNotFound: No such run.
-        ArtifactTooLarge: `size_bytes` is above the artifact's ceiling.
+        RunNotFoundError: No such run.
+        ArtifactTooLargeError: `size_bytes` is above the artifact's ceiling.
         ValueError: `artifact` is not a kind this run uploads, including
             `outputs_json` outside the apply phase and `workdir` outside the plan.
     """
-    from webbpulse.storage import presigned_put
-
     resolved = settings or get_settings()
     run = get_run(run_id, settings=resolved)
     phase = _phase_for_status(str(run.get("status", "")))
@@ -2277,10 +2260,12 @@ def artifact_upload(
     elif artifact == "workdir" and phase == "plan":
         key, content_type, ceiling = workdir_key(run_id), WORKDIR_CONTENT_TYPE, MAX_PLAN_BYTES
     else:
-        raise ValueError(f"{artifact} is not an artifact this run uploads")
+        msg = f"{artifact} is not an artifact this run uploads"
+        raise ValueError(msg)
 
     if size_bytes > ceiling:
-        raise ArtifactTooLarge(f"{artifact} is {size_bytes} bytes, above the {ceiling} byte ceiling")
+        msg = f"{artifact} is {size_bytes} bytes, above the {ceiling} byte ceiling"
+        raise ArtifactTooLargeError(msg)
 
     upload = presigned_put(
         resolved.ARTIFACTS_BUCKET,
@@ -2378,17 +2363,14 @@ def render_run(item: dict[str, Any]) -> dict[str, Any]:
 
 __all__ = [
     "ACTIVE_STATUSES",
+    "APPLY_REFUSED_EVENT",
     "ARTIFACT_URL_TTL",
     "AUTO_APPLY_ACTOR",
     "AUTO_APPLY_EVENT",
     "AUTO_APPLY_SOURCES",
-    "APPLY_REFUSED_EVENT",
-    "CONFIG_VERSION_PLAN_ONLY_CODE",
-    "VCS_CONFIG_SOURCES",
-    "ConfigVersionPlanOnly",
-    "apply_refusal",
     "CAUSE_MAX_LENGTH",
     "COMMIT_MESSAGE_MAX_LENGTH",
+    "CONFIG_VERSION_PLAN_ONLY_CODE",
     "CONFIRMABLE_STATUSES",
     "CONSUMED_TOKEN_ERRORS",
     "DEFAULT_RUN_PAGE_SIZE",
@@ -2398,65 +2380,68 @@ __all__ = [
     "EXPLAINED_FAILURES",
     "MAX_RUN_PAGE_SIZE",
     "NON_TERMINAL_STATUSES",
-    "ArtifactTooLarge",
-    "ConfigVersionNotReady",
-    "PendingRunRoleMissing",
-    "PhaseMismatch",
-    "PlanNotFound",
     "RUN_ID_PREFIX",
     "RUN_TOKEN_TTL",
-    "RunNotCancellable",
-    "RunNotConfirmable",
-    "RunNotDiscardable",
-    "RunNotFound",
     "SAVED_PLAN_STALE_MESSAGE",
     "STALE_PLAN_ACTOR",
-    "WORKSPACE_BUSY_MESSAGE",
-    "SavedPlanStale",
-    "StateKmsKeyMissing",
     "TERMINAL_STATUSES",
-    "WorkspaceBusy",
+    "VCS_CONFIG_SOURCES",
+    "WORKSPACE_BUSY_MESSAGE",
+    "ArtifactTooLargeError",
+    "ConfigVersionNotReadyError",
+    "ConfigVersionPlanOnlyError",
+    "PendingRunRoleMissingError",
+    "PhaseMismatchError",
+    "PlanNotFoundError",
+    "RunNotCancellableError",
+    "RunNotConfirmableError",
+    "RunNotDiscardableError",
+    "RunNotFoundError",
+    "SavedPlanStaleError",
+    "StateKmsKeyMissingError",
+    "WorkspaceBusyError",
     "active_run",
-    "discard_if_stale",
-    "is_parked_saved_plan",
-    "is_plan_only",
-    "saved_plan_is_stale",
-    "state_identity",
+    "apply_refusal",
     "artifact_upload",
     "auto_apply_eligible",
     "auto_confirm_run",
+    "bare_failure_error",
     "cancel_run",
     "confirm_run",
-    "decision",
-    "mark_superseded",
-    "record_commit_message",
-    "record_pull_request",
     "create_run",
-    "bare_failure_error",
+    "decision",
+    "discard_if_stale",
     "discard_run",
     "explain_runner_failure",
     "fail_phase_task",
     "finish_run",
     "get_run",
+    "is_parked_saved_plan",
+    "is_plan_only",
     "list_all_runs",
     "list_runs",
     "log_key",
     "log_stream_name",
-    "plan_json_key",
+    "mark_superseded",
     "outputs_key",
-    "summarise_outputs",
+    "plan_json_key",
     "plan_key",
     "prune_semaphore",
+    "record_commit_message",
     "record_phase_result",
+    "record_pull_request",
     "release_semaphore",
     "render_run",
-    "settle_run",
     "run_bundle",
     "run_logs",
     "run_plan",
+    "saved_plan_is_stale",
     "semaphore_holders",
+    "settle_run",
     "start_run",
+    "state_identity",
     "state_key",
-    "summarise_plan",
     "store_confirm_task_token",
+    "summarise_outputs",
+    "summarise_plan",
 ]

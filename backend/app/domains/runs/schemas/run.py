@@ -2,11 +2,17 @@
 
 from __future__ import annotations
 
-from typing import Any, Literal, Optional, Union
+from typing import Any, Final, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from ....common.runs.workspace_runs import RunStatus
+from app.common.runs.workspace_runs import RunStatus
+
+MAX_HEADER_NAME_LENGTH: Final = 64
+"""The longest header name a signed STS request may carry."""
+
+MAX_HEADER_VALUE_LENGTH: Final = 4096
+"""The longest header value a signed STS request may carry."""
 
 Phase = Literal["plan", "apply"]
 """Which half of a run a task, a log stream or a phase result belongs to."""
@@ -42,15 +48,15 @@ class RunVcs(BaseModel):
     sha: str
     """The commit the delivery names. For a pull request, GitHub's merge commit."""
     ref: str
-    branch: Optional[str] = None
+    branch: str | None = None
     """The pushed branch. `None` on a pull request."""
-    pr_number: Optional[int] = None
-    head_sha: Optional[str] = None
-    base_sha: Optional[str] = None
-    commit_message: Optional[str] = None
+    pr_number: int | None = None
+    head_sha: str | None = None
+    base_sha: str | None = None
+    commit_message: str | None = None
     """The reported commit's message, read through the GitHub App when the run is
     first reported. `None` until then, and when no App is configured."""
-    pull_request: Optional[RunPullRequest] = None
+    pull_request: RunPullRequest | None = None
     """For a push run, the pull request its commit came from, found through the
     GitHub App when the run is first reported. `None` for a direct push."""
 
@@ -69,7 +75,7 @@ class RunActor(BaseModel):
     kind: ActorKind
     id: str
     """The principal's `sub`: the user for `user`, the minting user for `agent`."""
-    display_name: Optional[str] = None
+    display_name: str | None = None
     """What to render, absent when the credential carried no name."""
 
 
@@ -91,8 +97,8 @@ class RunDecision(BaseModel):
 
     action: DecisionAction
     at: str
-    actor: Optional[RunActor] = None
-    comment: Optional[str] = None
+    actor: RunActor | None = None
+    comment: str | None = None
 
 
 class RunCreate(BaseModel):
@@ -111,10 +117,11 @@ class RunCreate(BaseModel):
     switches the workspace over once it connects."""
 
     @model_validator(mode="after")
-    def _a_role_check_only_plans(self) -> "RunCreate":
+    def _a_role_check_only_plans(self) -> RunCreate:
         """Refuse a destroy plan as a role check, which is plan only by definition."""
         if self.run_role_check and self.is_destroy:
-            raise ValueError("a run role check cannot be a destroy run")
+            msg = "a run role check cannot be a destroy run"
+            raise ValueError(msg)
         return self
 
 
@@ -149,33 +156,33 @@ class Run(BaseModel):
     """Whether a plan with changes is confirmed by the control plane rather than a person,
     taken from the workspace's `auto_apply` at create. Never set on a plan only, pull
     request or role check run."""
-    run_role_arn: Optional[str] = None
+    run_role_arn: str | None = None
     """The role this run was created with, and for a role check the role it assumes."""
-    plan_role_arn: Optional[str] = None
+    plan_role_arn: str | None = None
     """The separate read only role its plan assumes, when the workspace has one."""
     created_at: str
-    updated_at: Optional[str] = None
-    started_at: Optional[str] = None
-    finished_at: Optional[str] = None
-    queued_behind: Optional[str] = None
+    updated_at: str | None = None
+    started_at: str | None = None
+    finished_at: str | None = None
+    queued_behind: str | None = None
     """The run this one waits on, when it was queued rather than started."""
-    changes: Optional[RunChanges] = None
+    changes: RunChanges | None = None
     """What the plan found. An apply never overwrites it."""
-    apply_changes: Optional[RunChanges] = None
+    apply_changes: RunChanges | None = None
     """What the apply reported doing, from the engine's closing summary. `None`
     until an apply succeeds, and on runs applied before this was recorded."""
-    error: Optional[str] = None
-    execution_arn: Optional[str] = None
-    actor: Optional[RunActor] = None
+    error: str | None = None
+    execution_arn: str | None = None
+    actor: RunActor | None = None
     """Who triggered this run. `None` on a run created before attribution shipped,
     since that was never recorded and cannot be recovered."""
     source: RunSource = "api"
     """What started the run. A run created before VCS ingest reads as `api`."""
-    vcs: Optional[RunVcs] = None
+    vcs: RunVcs | None = None
     """The commit a VCS run came from. `None` on an API run."""
-    decision: Optional[RunDecision] = None
+    decision: RunDecision | None = None
     """The confirmation or discard of the plan, `None` until someone decides."""
-    superseded_by: Optional[RunSupersededBy] = None
+    superseded_by: RunSupersededBy | None = None
     """For a pull request plan, the newer run a later commit of the same pull request
     started on this workspace. `None` while this run is the newest."""
 
@@ -190,7 +197,7 @@ class RunList(BaseModel):
     """
 
     items: list[Run]
-    next_cursor: Optional[str] = None
+    next_cursor: str | None = None
     """Pass back as `cursor` to read the next page. `None` on the last page and
     always on a single workspace's list."""
 
@@ -216,7 +223,7 @@ class LogPage(BaseModel):
     run_id: str
     phase: Phase
     events: list[LogEvent]
-    next_after: Optional[str] = None
+    next_after: str | None = None
     """Pass back as `after` to read what arrives next. `None` when the stream
     does not exist yet, which is not the same as an empty page."""
 
@@ -256,11 +263,11 @@ class PlanResourceChange(BaseModel):
     action_reason: str = ""
     before: Any = None
     after: Any = None
-    after_unknown: Optional[dict[str, Any]] = None
-    replace_paths: list[list[Union[str, int]]] = Field(default_factory=list)
+    after_unknown: dict[str, Any] | None = None
+    replace_paths: list[list[str | int]] = Field(default_factory=list)
     """The attribute paths that forced a replacement, each a list of steps."""
-    before_sensitive: Optional[Union[dict[str, Any], bool]] = None
-    after_sensitive: Optional[Union[dict[str, Any], bool]] = None
+    before_sensitive: dict[str, Any] | bool | None = None
+    after_sensitive: dict[str, Any] | bool | None = None
     """Terraform's own sensitivity map, kept so the viewer can mark a field even
     where the value itself was redacted away."""
     importing: bool = False
@@ -311,7 +318,7 @@ class RunPlan(BaseModel):
     has_changes: bool = False
     unchanged_omitted: int = 0
     """How many unchanged resources a large plan left out of `resource_changes`."""
-    applied_outputs: Optional[list[AppliedOutput]] = None
+    applied_outputs: list[AppliedOutput] | None = None
     """The outputs as the apply left them, `None` until the run is applied and
     on an apply that uploaded none."""
 
@@ -375,7 +382,7 @@ class ApiCredentials(BaseModel):
     expires_at: str
     scopes: list[str]
     """The grant it was minted under, which later narrowing can only reduce."""
-    origin_verify: Optional[str] = None
+    origin_verify: str | None = None
     """The access gate's header value, for `WEBBPULSE_TF_ORIGIN_VERIFY`, where there is a gate."""
 
 
@@ -403,8 +410,8 @@ class AzureWorkloadIdentity(BaseModel):
 class WorkloadIdentity(BaseModel):
     """The identity tokens a workspace's `TFC_GCP_PROVIDER_AUTH` and `TFC_AZURE_PROVIDER_AUTH` ask for."""
 
-    gcp: Optional[GcpWorkloadIdentity] = None
-    azure: Optional[AzureWorkloadIdentity] = None
+    gcp: GcpWorkloadIdentity | None = None
+    azure: AzureWorkloadIdentity | None = None
 
 
 ArtifactKind = Literal["plan", "plan_json", "log", "outputs_json", "workdir"]
@@ -484,12 +491,12 @@ class RunBundle(BaseModel):
     """Which workspace variables are sensitive, read from the same rows as their
     values. A runner given a bundle without it masks every variable value."""
     artifacts: Artifacts
-    registry: Optional[RegistryCredentials] = None
+    registry: RegistryCredentials | None = None
     """The private registry credential for `terraform init`, absent where no registry
     host is configured."""
-    workload_identity: Optional[WorkloadIdentity] = None
+    workload_identity: WorkloadIdentity | None = None
     """Google and Azure identity tokens for this phase, absent unless the workspace asks for them."""
-    api: Optional[ApiCredentials] = None
+    api: ApiCredentials | None = None
     """The run's control plane API token, absent unless an admin granted the workspace's runs scopes."""
     target_addrs: list[str] = []
     """`-target` addresses the plan is limited to."""
@@ -513,12 +520,12 @@ class PhaseResult(BaseModel):
     phase: Phase
     exit_code: int
     changes: RunChanges = RunChanges()
-    error: Optional[str] = Field(default="", max_length=32768)
+    error: str | None = Field(default="", max_length=32768)
     """The failure text, empty when the phase succeeded. Absent, null and empty
     all mean the same thing and all normalise to the empty string, so the
     service always reads a str."""
 
-    error_name: Optional[str] = Field(default=None, pattern=r"^[A-Za-z][A-Za-z0-9]{0,63}$")
+    error_name: str | None = Field(default=None, pattern=r"^[A-Za-z][A-Za-z0-9]{0,63}$")
     """The runner's short error name when the phase failed before it had a result,
     such as `AssumeRoleFailed`. Set, it fails the phase's task with that name and
     `error` as the cause, and records nothing on the run itself."""
@@ -562,7 +569,7 @@ class RunnerCredentials(BaseModel):
 
     aws_credentials: VendedCredentials
     backend_credentials: VendedCredentials
-    workload_identity: Optional[WorkloadIdentity] = None
+    workload_identity: WorkloadIdentity | None = None
     """Fresh Google and Azure identity tokens, absent unless the workspace asks for them."""
 
 
@@ -577,8 +584,11 @@ class RunnerTokenRequest(BaseModel):
     @classmethod
     def _headers_are_bounded(cls, value: dict[str, str]) -> dict[str, str]:
         """Refuse oversized names or values before anything is sent to STS."""
-        if any(len(name) > 64 or len(item) > 4096 for name, item in value.items()):
-            raise ValueError("a header name or value is too long")
+        if any(
+            len(name) > MAX_HEADER_NAME_LENGTH or len(item) > MAX_HEADER_VALUE_LENGTH for name, item in value.items()
+        ):
+            msg = "a header name or value is too long"
+            raise ValueError(msg)
         return value
 
 

@@ -3,12 +3,10 @@
 from __future__ import annotations
 
 import io
-import os
 import shutil
 import subprocess
 import tarfile
-from pathlib import Path
-from typing import Callable
+from typing import TYPE_CHECKING
 
 import pytest
 
@@ -26,6 +24,10 @@ from tests.conftest import (
     make_transport,
 )
 
+if TYPE_CHECKING:
+    from collections.abc import Callable
+    from pathlib import Path
+
 WORKDIR_PATH = "/runs/workdir.tar.gz"
 WORKDIR_URL = "https://artifacts.example.invalid/runs/workdir.tar.gz?sig=7"
 PLAN_URL = "https://artifacts.example.invalid/runs/plan.tfplan?sig=5"
@@ -39,8 +41,8 @@ def archive_names(payload: bytes) -> set[str]:
         return set(archive.getnames())
 
 
+@pytest.mark.usefixtures("aws")
 def test_a_plan_with_changes_archives_the_working_directory(
-    aws: None,
     run_role_arn: str,
     config_tarball: bytes,
     fake_engine: Callable[..., Path],
@@ -68,8 +70,8 @@ def test_a_plan_with_changes_archives_the_working_directory(
     assert SECRET_HCL_TFVAR.encode() not in contents
 
 
+@pytest.mark.usefixtures("aws")
 def test_a_plan_without_changes_archives_nothing(
-    aws: None,
     run_role_arn: str,
     config_tarball: bytes,
     fake_engine: Callable[..., Path],
@@ -85,8 +87,8 @@ def test_a_plan_without_changes_archives_nothing(
     assert "workdir" not in {request["artifact"] for request in recorder.upload_requests}
 
 
+@pytest.mark.usefixtures("aws")
 def test_a_plan_only_run_archives_nothing(
-    aws: None,
     run_role_arn: str,
     config_tarball: bytes,
     fake_engine: Callable[..., Path],
@@ -103,8 +105,8 @@ def test_a_plan_only_run_archives_nothing(
     assert "workdir" not in {request["artifact"] for request in recorder.upload_requests}
 
 
+@pytest.mark.usefixtures("aws")
 def test_the_apply_restores_what_the_plan_generated(
-    aws: None,
     run_role_arn: str,
     config_tarball: bytes,
     fake_engine: Callable[..., Path],
@@ -129,8 +131,8 @@ def test_the_apply_restores_what_the_plan_generated(
     assert (run_directory / "config" / workspace.TFVARS_FILENAME).is_file()
 
 
+@pytest.mark.usefixtures("aws")
 def test_an_apply_without_a_workdir_reads_the_config(
-    aws: None,
     run_role_arn: str,
     config_tarball: bytes,
     fake_engine: Callable[..., Path],
@@ -148,8 +150,8 @@ def test_an_apply_without_a_workdir_reads_the_config(
     assert recorder.phase_results[0]["exit_code"] != 0
 
 
+@pytest.mark.usefixtures("aws")
 def test_a_workdir_that_cannot_be_fetched_fails_by_name(
-    aws: None,
     run_role_arn: str,
     config_tarball: bytes,
     fake_engine: Callable[..., Path],
@@ -172,10 +174,10 @@ def test_pack_workdir_keeps_links_as_links(tmp_path: Path) -> None:
     module = config / ".terraform" / "modules" / "bundle"
     module.mkdir(parents=True)
     (module / "real.txt").write_text("real")
-    os.symlink("real.txt", module / "alias.txt")
+    (module / "alias.txt").symlink_to("real.txt")
     secret = tmp_path / "outside.txt"
     secret.write_text("outside")
-    os.symlink(secret, config / "escape.txt")
+    (config / "escape.txt").symlink_to(secret)
     destination = tmp_path / "workdir.tar.gz"
 
     workspace.pack_workdir(config, config, destination, ".terraform")
@@ -195,7 +197,7 @@ def test_restored_inner_links_unpack(tmp_path: Path) -> None:
     config = tmp_path / "config"
     config.mkdir()
     (config / "real.txt").write_text("real")
-    os.symlink("real.txt", config / "alias.txt")
+    (config / "alias.txt").symlink_to("real.txt")
     destination = tmp_path / "workdir.tar.gz"
     workspace.pack_workdir(config, config, destination, ".terraform")
 
@@ -285,8 +287,8 @@ def test_a_saved_plan_applies_in_the_restored_working_directory(tmp_path: Path) 
     assert (config / ".terraform" / "modules" / "bundle" / "handler.js.tftpl").is_file()
 
 
+@pytest.mark.usefixtures("aws")
 def test_a_refused_workdir_upload_leaves_the_plan_standing(
-    aws: None,
     run_role_arn: str,
     config_tarball: bytes,
     fake_engine: Callable[..., Path],

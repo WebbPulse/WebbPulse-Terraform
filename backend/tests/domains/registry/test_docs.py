@@ -5,12 +5,16 @@ from __future__ import annotations
 import io
 import json
 import tarfile
-from pathlib import Path
+from typing import TYPE_CHECKING
 
 import boto3
+import pytest
 
 from app.domains.registry import docs, service
 from tests.domains.registry.conftest import github_tarball
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 VERSION_URL = "/api/v1/registry/modules/WebbPulse/example/aws/versions"
 
@@ -141,7 +145,8 @@ def test_an_oversized_file_is_skipped(tmp_path, monkeypatch):
     assert docs.extract(_pack(tmp_path, {"main.tf": MAIN}))["parse_errors"] == ["main.tf"]
 
 
-def test_publishing_stores_the_documentation(module, publish, github, settings):
+@pytest.mark.usefixtures("module")
+def test_publishing_stores_the_documentation(publish, github, settings):
     """The docs land beside the tarball when the tag publishes."""
     github.archive = github_tarball({"main.tf": MAIN, "README.md": "hello"})
     publish("1.2.3")
@@ -154,19 +159,22 @@ def test_publishing_stores_the_documentation(module, publish, github, settings):
     assert stored["outputs"][0]["name"] == "arn"
 
 
-def test_a_failed_extraction_still_publishes(module, publish, github, settings, monkeypatch):
+@pytest.mark.usefixtures("module", "github", "settings")
+def test_a_failed_extraction_still_publishes(publish, monkeypatch):
     """The documentation is best effort, never the reason a version fails."""
 
     def explode(*_args, **_kwargs):
         """Fail as a parser bug would."""
-        raise RuntimeError("parser bug")
+        msg = "parser bug"
+        raise RuntimeError(msg)
 
     monkeypatch.setattr(docs, "extract", explode)
 
     assert publish("1.2.3") == {"WebbPulse/example/aws": "published"}
 
 
-def test_the_version_route_serves_the_documentation(auth_client, module, publish, github):
+@pytest.mark.usefixtures("module")
+def test_the_version_route_serves_the_documentation(auth_client, publish, github):
     """The module page's read: the version and its interface."""
     github.archive = github_tarball({"main.tf": MAIN, "modules/child/main.tf": CHILD})
     publish("1.2.3")
@@ -182,7 +190,8 @@ def test_the_version_route_serves_the_documentation(auth_client, module, publish
     assert body["docs"]["submodules"][0]["name"] == "child"
 
 
-def test_a_version_published_before_docs_is_extracted_on_first_view(auth_client, module, publish, github, settings):
+@pytest.mark.usefixtures("module")
+def test_a_version_published_before_docs_is_extracted_on_first_view(auth_client, publish, github, settings):
     """A missing document is extracted from the stored tarball and kept."""
     github.archive = github_tarball({"main.tf": MAIN})
     publish("1.2.3")
@@ -196,7 +205,8 @@ def test_a_version_published_before_docs_is_extracted_on_first_view(auth_client,
     assert s3.head_object(Bucket=settings.ARTIFACTS_BUCKET, Key=key)
 
 
-def test_an_old_shape_is_extracted_again(auth_client, module, publish, github, settings):
+@pytest.mark.usefixtures("module")
+def test_an_old_shape_is_extracted_again(auth_client, publish, github, settings):
     """A document of an older schema is replaced rather than served."""
     github.archive = github_tarball({"main.tf": MAIN})
     publish("1.2.3")
@@ -208,7 +218,8 @@ def test_an_old_shape_is_extracted_again(auth_client, module, publish, github, s
     assert auth_client.get(f"{VERSION_URL}/1.2.3").json()["docs"]["outputs"][0]["name"] == "arn"
 
 
-def test_a_failed_version_has_no_documentation(auth_client, module, publish, github):
+@pytest.mark.usefixtures("module")
+def test_a_failed_version_has_no_documentation(auth_client, publish, github):
     """The page shows the failure instead."""
     github.archive = github_tarball({"README.md": "no terraform"})
     publish("1.2.3")
@@ -219,7 +230,8 @@ def test_a_failed_version_has_no_documentation(auth_client, module, publish, git
     assert body["docs"] is None
 
 
-def test_an_unknown_version_is_a_404(auth_client, module):
+@pytest.mark.usefixtures("module")
+def test_an_unknown_version_is_a_404(auth_client):
     """Nothing sits at the version."""
     response = auth_client.get(f"{VERSION_URL}/9.9.9")
 
@@ -227,12 +239,14 @@ def test_an_unknown_version_is_a_404(auth_client, module):
     assert response.json()["error_code"] == "REGISTRY_NOT_FOUND"
 
 
-def test_a_version_that_is_not_semver_is_refused(auth_client, module):
+@pytest.mark.usefixtures("module")
+def test_a_version_that_is_not_semver_is_refused(auth_client):
     """The path is validated before anything is read."""
     assert auth_client.get(f"{VERSION_URL}/latest").status_code == 422
 
 
-def test_deleting_the_module_removes_its_documentation(auth_client, module, publish, github, settings):
+@pytest.mark.usefixtures("module")
+def test_deleting_the_module_removes_its_documentation(auth_client, publish, github, settings):
     """The docs sit under the module's prefix, so the delete takes them."""
     github.archive = github_tarball({"main.tf": MAIN})
     publish("1.2.3")

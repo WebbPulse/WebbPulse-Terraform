@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
-from pathlib import Path
-from typing import cast
+from http import HTTPStatus
+from typing import TYPE_CHECKING, cast
 
 import httpx
 
 from app.models import ArtifactKind, ArtifactUpload, Bundle, PhaseResult, RefreshedCredentials, RunnerEnv
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 DEFAULT_TIMEOUT = httpx.Timeout(30.0, read=120.0)
 
@@ -20,15 +23,16 @@ class ApiError(RuntimeError):
     """
 
     def __init__(self, message: str, error_code: str = "") -> None:
+        """Carry the API's message and its short error code, empty when it named none."""
         super().__init__(message)
         self.error_code = error_code
 
 
-class HeartbeatRefused(ApiError):
+class HeartbeatRefusedError(ApiError):
     """The control plane says the phase is no longer this task's to run."""
 
 
-class CredentialsRefused(ApiError):
+class CredentialsRefusedError(ApiError):
     """The control plane will not vend this phase another session."""
 
 
@@ -48,9 +52,9 @@ def _error_code(response: httpx.Response) -> str:
         return ""
     if not isinstance(body, dict):
         return ""
-    envelope = cast(dict[str, object], body)
+    envelope = cast("dict[str, object]", body)
     detail = envelope.get("detail")
-    source = cast(dict[str, object], detail) if isinstance(detail, dict) else envelope
+    source = cast("dict[str, object]", detail) if isinstance(detail, dict) else envelope
     code = source.get("error_code")
     return code if isinstance(code, str) else ""
 
@@ -59,6 +63,7 @@ class RunnerApi:
     """Fetches the bundle, moves artifacts over presigned URLs and posts the result."""
 
     def __init__(self, env: RunnerEnv, client: httpx.Client) -> None:
+        """Bind the client to the runner's environment and HTTP client."""
         self._env = env
         self._client = client
         self._token = ""
@@ -78,15 +83,19 @@ class RunnerApi:
         try:
             response = self._client.post(url, json={"headers": signed_headers})
         except httpx.HTTPError as error:
-            raise ApiError(f"run token exchange failed: {type(error).__name__}") from error
-        if response.status_code != 200:
-            raise ApiError(f"run token exchange returned {response.status_code}")
+            msg = f"run token exchange failed: {type(error).__name__}"
+            raise ApiError(msg) from error
+        if response.status_code != HTTPStatus.OK:
+            msg = f"run token exchange returned {response.status_code}"
+            raise ApiError(msg)
         try:
             token = str(response.json()["run_token"])
         except (ValueError, KeyError, TypeError) as error:
-            raise ApiError("run token exchange returned no token") from error
+            msg = "run token exchange returned no token"
+            raise ApiError(msg) from error
         if not token:
-            raise ApiError("run token exchange returned no token")
+            msg = "run token exchange returned no token"
+            raise ApiError(msg)
         self._token = token
         return token
 
@@ -96,13 +105,16 @@ class RunnerApi:
         try:
             response = self._client.get(url, headers=self._headers)
         except httpx.HTTPError as error:
-            raise ApiError(f"bundle fetch failed: {type(error).__name__}") from error
-        if response.status_code != 200:
-            raise ApiError(f"bundle fetch returned {response.status_code}", _error_code(response))
+            msg = f"bundle fetch failed: {type(error).__name__}"
+            raise ApiError(msg) from error
+        if response.status_code != HTTPStatus.OK:
+            msg = f"bundle fetch returned {response.status_code}"
+            raise ApiError(msg, _error_code(response))
         try:
             return Bundle.model_validate(response.json())
         except ValueError as error:
-            raise ApiError("bundle payload was not a valid bundle") from error
+            msg = "bundle payload was not a valid bundle"
+            raise ApiError(msg) from error
 
     def post_phase_result(self, result: PhaseResult) -> None:
         """Report the phase outcome, raising `ApiError` when the API rejects it.
@@ -116,31 +128,35 @@ class RunnerApi:
                 url, headers=self._headers, json=result.model_dump(mode="json", exclude_none=True)
             )
         except httpx.HTTPError as error:
-            raise ApiError(f"phase result post failed: {type(error).__name__}") from error
-        if response.status_code >= 400:
-            raise ApiError(f"phase result post returned {response.status_code}")
+            msg = f"phase result post failed: {type(error).__name__}"
+            raise ApiError(msg) from error
+        if response.status_code >= HTTPStatus.BAD_REQUEST:
+            msg = f"phase result post returned {response.status_code}"
+            raise ApiError(msg)
 
     def heartbeat(self) -> None:
         """Tell the control plane this phase is still running.
 
-        A refusal the run itself caused raises `HeartbeatRefused`; an outage or a
+        A refusal the run itself caused raises `HeartbeatRefusedError`; an outage or a
         server error raises a plain `ApiError`, which the next beat may outlive.
         """
         url = f"{self._env.api_base_url}/api/v1/runs/{self._env.run_id}/heartbeat"
         try:
             response = self._client.post(url, headers=self._headers, json={"phase": self._env.phase})
         except httpx.HTTPError as error:
-            raise ApiError(f"heartbeat failed: {type(error).__name__}") from error
+            msg = f"heartbeat failed: {type(error).__name__}"
+            raise ApiError(msg) from error
         if response.status_code in REFUSED_HEARTBEAT_STATUSES:
             code = _error_code(response)
-            raise HeartbeatRefused(f"heartbeat refused with {response.status_code} {code}".rstrip(), code)
-        if response.status_code >= 400:
-            raise ApiError(f"heartbeat returned {response.status_code}")
+            raise HeartbeatRefusedError(f"heartbeat refused with {response.status_code} {code}".rstrip(), code)
+        if response.status_code >= HTTPStatus.BAD_REQUEST:
+            msg = f"heartbeat returned {response.status_code}"
+            raise ApiError(msg)
 
     def refresh_credentials(self) -> RefreshedCredentials:
         """Ask for fresh run role and state sessions for this phase.
 
-        A refusal the run itself caused raises `CredentialsRefused`; an outage or a
+        A refusal the run itself caused raises `CredentialsRefusedError`; an outage or a
         server error raises a plain `ApiError`, which a later attempt may outlive.
         Nothing about the keys goes into either error.
         """
@@ -148,29 +164,36 @@ class RunnerApi:
         try:
             response = self._client.post(url, headers=self._headers, json={"phase": self._env.phase})
         except httpx.HTTPError as error:
-            raise ApiError(f"credential refresh failed: {type(error).__name__}") from error
+            msg = f"credential refresh failed: {type(error).__name__}"
+            raise ApiError(msg) from error
         if response.status_code in REFUSED_HEARTBEAT_STATUSES:
             code = _error_code(response)
-            raise CredentialsRefused(f"credential refresh refused with {response.status_code} {code}".rstrip(), code)
-        if response.status_code != 200:
-            raise ApiError(f"credential refresh returned {response.status_code}")
+            raise CredentialsRefusedError(
+                f"credential refresh refused with {response.status_code} {code}".rstrip(), code
+            )
+        if response.status_code != HTTPStatus.OK:
+            msg = f"credential refresh returned {response.status_code}"
+            raise ApiError(msg)
         try:
             return RefreshedCredentials.model_validate(response.json())
         except ValueError as error:
-            raise ApiError("credential refresh returned no usable credentials") from error
+            msg = "credential refresh returned no usable credentials"
+            raise ApiError(msg) from error
 
     def download(self, url: str, destination: Path) -> Path:
         """Stream a presigned GET to disk."""
         destination.parent.mkdir(parents=True, exist_ok=True)
         try:
             with self._client.stream("GET", url) as response:
-                if response.status_code != 200:
-                    raise ApiError(f"download returned {response.status_code}")
+                if response.status_code != HTTPStatus.OK:
+                    msg = f"download returned {response.status_code}"
+                    raise ApiError(msg)
                 with destination.open("wb") as handle:
                     for chunk in response.iter_bytes():
                         handle.write(chunk)
         except httpx.HTTPError as error:
-            raise ApiError(f"download failed: {type(error).__name__}") from error
+            msg = f"download failed: {type(error).__name__}"
+            raise ApiError(msg) from error
         return destination
 
     def request_upload(self, artifact: ArtifactKind, size_bytes: int) -> ArtifactUpload:
@@ -184,13 +207,16 @@ class RunnerApi:
         try:
             response = self._client.post(url, headers=self._headers, json=payload)
         except httpx.HTTPError as error:
-            raise ApiError(f"{artifact} upload request failed: {type(error).__name__}") from error
-        if response.status_code >= 400:
-            raise ApiError(f"{artifact} upload request returned {response.status_code}")
+            msg = f"{artifact} upload request failed: {type(error).__name__}"
+            raise ApiError(msg) from error
+        if response.status_code >= HTTPStatus.BAD_REQUEST:
+            msg = f"{artifact} upload request returned {response.status_code}"
+            raise ApiError(msg)
         try:
             return ArtifactUpload.model_validate(response.json())
         except ValueError as error:
-            raise ApiError(f"{artifact} upload request returned no usable url") from error
+            msg = f"{artifact} upload request returned no usable url"
+            raise ApiError(msg) from error
 
     def upload_artifact(self, artifact: ArtifactKind, body: bytes) -> bool:
         """Request a URL for exactly these bytes and PUT them with its headers.
@@ -203,9 +229,11 @@ class RunnerApi:
         try:
             response = self._client.put(upload.url, content=body, headers=upload.headers)
         except httpx.HTTPError as error:
-            raise ApiError(f"{artifact} upload failed: {type(error).__name__}") from error
-        if response.status_code >= 400:
-            raise ApiError(f"{artifact} upload returned {response.status_code}")
+            msg = f"{artifact} upload failed: {type(error).__name__}"
+            raise ApiError(msg) from error
+        if response.status_code >= HTTPStatus.BAD_REQUEST:
+            msg = f"{artifact} upload returned {response.status_code}"
+            raise ApiError(msg)
         return True
 
     def upload_file(self, artifact: ArtifactKind, source: Path) -> bool:

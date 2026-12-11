@@ -13,14 +13,15 @@ import json
 import logging
 
 import pytest
+from botocore.exceptions import ClientError
 from fastapi.testclient import TestClient
 from webbpulse.events import BATCH_FAILURES_KEY, FAILURE_ITEM_KEY, events_path
 
 from app.common.composition.wiring import build_domain_app
 from app.domains.runs import service as runs_service
-from app.domains.runs.consumers import task_failures
+from app.domains.runs.consumers import confirmations, task_failures
 
-TASK_TOKEN = "AAAAKgAAAAIAAAAAAAAAAphase-task-token"
+TASK_TOKEN = "AAAAKgAAAAIAAAAAAAAAAphase-task-token"  # noqa: S105
 STOPPED_REASON = "CannotPullContainerError: ref does not exist"
 CLUSTER_ARN = "arn:aws:ecs:us-west-2:870550636948:cluster/webbpulse-terraform-test-runner"
 
@@ -40,8 +41,6 @@ class RecordingStepFunctions:
         """Record the call, raising the configured error code when there is one."""
         self.calls.append(kwargs)
         if self.error_code:
-            from botocore.exceptions import ClientError
-
             raise ClientError({"Error": {"Code": self.error_code, "Message": "no"}}, "SendTaskFailure")
         return {}
 
@@ -52,7 +51,7 @@ def recorded(monkeypatch):
 
     def install(error_code: str = "") -> RecordingStepFunctions:
         client = RecordingStepFunctions(error_code)
-        monkeypatch.setattr(runs_service, "_stepfunctions", lambda settings: client)
+        monkeypatch.setattr(runs_service, "_stepfunctions", lambda *_args, **_kwargs: client)
         return client
 
     return install
@@ -65,7 +64,7 @@ def events_client(settings):
         yield client
 
 
-def detail(
+def detail(  # noqa: PLR0913
     run_id: str,
     *,
     task_token: str = TASK_TOKEN,
@@ -342,7 +341,6 @@ def test_both_consumers_share_the_one_events_route(events_client, recorded, plan
     stop reaches the stop consumer, which sends nothing because the run has
     already left planning.
     """
-    from app.domains.runs.consumers import confirmations
 
     client = recorded()
     run_id = planned_with_changes["run_id"]
@@ -358,5 +356,5 @@ def test_both_consumers_share_the_one_events_route(events_client, recorded, plan
     response = post_batch(events_client, confirmation, stop)
 
     assert response.json()[BATCH_FAILURES_KEY] == []
-    assert runs_service.get_run(run_id)["confirm_task_token"] == "confirm-token"
+    assert runs_service.get_run(run_id)["confirm_task_token"] == "confirm-token"  # noqa: S105
     assert client.calls == []

@@ -7,6 +7,8 @@ than anything a person could act on.
 
 from __future__ import annotations
 
+import pytest
+
 from app.common.core.auth import (
     RUNS_APPLY,
     RUNS_READ,
@@ -88,7 +90,8 @@ def test_workspace_by_name_renders_the_hcp_resource(auth_client, workspace):
     assert relationships["current-state-version"] == {"data": None}
 
 
-def test_permissions_follow_the_callers_scopes(scoped_client, workspace):
+@pytest.mark.usefixtures("workspace")
+def test_permissions_follow_the_callers_scopes(scoped_client):
     """A read only key may not queue runs; a key with runs:apply may queue applies."""
     name = WORKSPACE_PAYLOAD["name"]
     reader = scoped_client(WORKSPACES_READ).get(f"{ORG}/workspaces/{name}").json()["data"]["attributes"]
@@ -135,7 +138,8 @@ def test_a_login_key_gets_the_create_reason_not_a_scope_error(scoped_client):
     assert "Create it in the WebbPulse Terraform UI" in response.json()["errors"][0]["detail"]
 
 
-def test_workspace_list_filters_and_paginates(auth_client, workspace):
+@pytest.mark.usefixtures("workspace")
+def test_workspace_list_filters_and_paginates(auth_client):
     """`search[name]` narrows the list and `meta.pagination` is what go-tfe pages by."""
     second = auth_client.post("/api/v1/workspaces", json=WORKSPACE_PAYLOAD | {"name": "second"})
     assert second.status_code == 201, second.text

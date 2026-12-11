@@ -13,10 +13,10 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:  # pragma: no cover
-    from ..composition.settings import Settings
+    from app.common.composition.settings import Settings
 
 
-def identity_table_prefix(settings: "Settings") -> str:
+def identity_table_prefix(settings: Settings) -> str:
     """The prefix the identity module's tables carry in this environment.
 
     `IDENTITY_TABLE_PREFIX` first, because the stack slugs production to `prod`

@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
-from typing import Final, Literal, Mapping
+from typing import TYPE_CHECKING, Final, Literal
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
 
 Trigger = Literal[
     "run:created",

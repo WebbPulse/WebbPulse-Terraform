@@ -3,8 +3,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Iterator
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import boto3
 import httpx
@@ -17,6 +16,9 @@ from app.common.notifications import delivery, payloads, sender, store
 from app.common.notifications.triggers import trigger_for
 from app.domains.runs.consumers import dispatch, notifications
 from tests.conftest import REGION, TABLE_PREFIX
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
 WORKSPACE_ID = "ws-01ARZ3NDEKTSV4RRFFQ69G5FAV"
 RUN_ID = "run-01ARZ3NDEKTSV4RRFFQ69G5FAW"
@@ -75,8 +77,8 @@ def _messages(queue_url: str) -> list[dict[str, Any]]:
         if not batch:
             return found
         for message in batch:
-            found.append(json.loads(message["Body"]))
-            client.delete_message(QueueUrl=queue_url, ReceiptHandle=message["ReceiptHandle"])
+            found.append(json.loads(message.get("Body", "")))
+            client.delete_message(QueueUrl=queue_url, ReceiptHandle=message.get("ReceiptHandle", ""))
 
 
 def _configuration(**overrides: Any) -> dict[str, Any]:
@@ -121,7 +123,7 @@ class Receiver:
 def receiver(monkeypatch: pytest.MonkeyPatch) -> Receiver:
     """A receiver every delivery reaches through a public address."""
     target = Receiver()
-    monkeypatch.setattr(sender, "resolve", lambda host, port: ["93.184.216.34"])
+    monkeypatch.setattr(sender, "resolve", lambda *_args, **_kwargs: ["93.184.216.34"])
     monkeypatch.setattr(sender, "_transport", lambda: httpx.MockTransport(target))
     return target
 
@@ -187,8 +189,9 @@ def test_queueing_never_raises(monkeypatch):
     """A queue that cannot be reached loses the notification, never the stream batch."""
     _configuration()
 
-    def refuse(*args: Any, **kwargs: Any) -> None:
-        raise RuntimeError("queue down")
+    def refuse(*_args: Any, **_kwargs: Any) -> None:
+        msg = "queue down"
+        raise RuntimeError(msg)
 
     monkeypatch.setattr(delivery, "enqueue", refuse)
 
@@ -255,14 +258,15 @@ def _message(configuration: dict[str, Any], attempt: int = 1) -> dict[str, Any]:
     }
 
 
-def test_a_transient_failure_is_requeued_with_backoff(queue, receiver, monkeypatch):
+@pytest.mark.usefixtures("queue")
+def test_a_transient_failure_is_requeued_with_backoff(receiver, monkeypatch):
     """A 503 goes back on the queue with the next attempt and the scheduled delay."""
     _seed()
     configuration = _configuration()
     receiver.statuses = [503]
     sent: list[tuple[list[dict[str, Any]], int]] = []
     monkeypatch.setattr(
-        delivery, "enqueue", lambda messages, *, settings, delay_seconds=0: sent.append((messages, delay_seconds))
+        delivery, "enqueue", lambda messages, *, delay_seconds=0, **_kwargs: sent.append((messages, delay_seconds))
     )
 
     delivery.handle_message(_message(configuration))
@@ -311,7 +315,8 @@ def test_a_permanent_refusal_is_not_retried(queue, receiver):
     assert last["status"] == "failed"
 
 
-def test_a_configuration_disabled_since_queueing_sends_nothing(queue, receiver):
+@pytest.mark.usefixtures("queue")
+def test_a_configuration_disabled_since_queueing_sends_nothing(receiver):
     """The message is dropped when the configuration no longer wants it."""
     _seed()
     configuration = _configuration()
@@ -322,7 +327,8 @@ def test_a_configuration_disabled_since_queueing_sends_nothing(queue, receiver):
     assert receiver.requests == []
 
 
-def test_a_deleted_configuration_sends_nothing(queue, receiver):
+@pytest.mark.usefixtures("queue")
+def test_a_deleted_configuration_sends_nothing(receiver):
     """A delete between queueing and delivery ends the delivery quietly."""
     _seed()
     configuration = _configuration()

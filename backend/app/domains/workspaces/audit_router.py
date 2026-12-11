@@ -8,19 +8,22 @@ by the target index, and an action or actor as a filter over those reads.
 
 from __future__ import annotations
 
-from collections.abc import Iterable
 from datetime import datetime
-from typing import Any, Final, Optional
+from typing import TYPE_CHECKING, Annotated, Any, Final
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from webbpulse.audit import AuditEvent as StoredEvent
 from webbpulse.audit import AuditQuery, AuditTarget, audit_csv, iter_events
 from webbpulse.dynamodb import InvalidStartKey
 
-from ...common import audit
-from ...common.core.auth import ADMIN, scopes
-from ...common.db.users import UserRepository
+from app.common import audit
+from app.common.core.auth import ADMIN, scopes
+from app.common.db.users import UserRepository
+
 from .schemas.audit import AuditEventList
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable
 
 router = APIRouter()
 
@@ -32,13 +35,13 @@ EXPORT_LIMIT: Final = 5000
 TARGET_TYPES: Final = (audit.WORKSPACE, audit.API_KEY, audit.DEVICE_GRANT, audit.GITHUB_APP)
 
 
-def _query(
-    since: Optional[datetime],
-    until: Optional[datetime],
-    actor_id: Optional[str],
-    action: Optional[str],
-    target_type: Optional[str],
-    target_id: Optional[str],
+def _query(  # noqa: PLR0917, PLR0913
+    since: datetime | None,
+    until: datetime | None,
+    actor_id: str | None,
+    action: str | None,
+    target_type: str | None,
+    target_id: str | None,
 ) -> AuditQuery:
     """The listing's filters as a store query, or a 422 for one the trail cannot answer."""
     if action and action not in audit.CATALOGUE:
@@ -67,7 +70,7 @@ def _actor_names(events: Iterable[StoredEvent]) -> dict[str, str]:
         return {}
     try:
         users = UserRepository().get_many(subjects)
-    except Exception:
+    except Exception:  # noqa: BLE001
         return {}
     return {subject: user.display_name or user.email for subject, user in users.items()}
 
@@ -103,15 +106,15 @@ TargetId = Query(default=None, max_length=256, description="With `target_type`, 
 
 
 @router.get("/audit-events", response_model=AuditEventList, dependencies=[Depends(scopes(ADMIN))])
-def list_audit_events(
-    since: Optional[datetime] = Since,
-    until: Optional[datetime] = Until,
-    actor_id: Optional[str] = ActorId,
-    action: Optional[str] = Action,
-    target_type: Optional[str] = TargetType,
-    target_id: Optional[str] = TargetId,
-    limit: int = Query(default=PAGE_SIZE, ge=1, le=MAX_PAGE_SIZE),
-    cursor: Optional[str] = Query(default=None, max_length=2048),
+def list_audit_events(  # noqa: PLR0917, PLR0913
+    since: datetime | None = Since,
+    until: datetime | None = Until,
+    actor_id: str | None = ActorId,
+    action: str | None = Action,
+    target_type: str | None = TargetType,
+    target_id: str | None = TargetId,
+    limit: Annotated[int, Query(ge=1, le=MAX_PAGE_SIZE)] = PAGE_SIZE,
+    cursor: Annotated[str | None, Query(max_length=2048)] = None,
 ) -> dict[str, Any]:
     """One page of the audit trail newest first. Admin only.
 
@@ -139,13 +142,13 @@ def list_audit_events(
     dependencies=[Depends(scopes(ADMIN))],
     responses={200: {"content": {"text/csv": {}}, "description": "The matching events as CSV."}},
 )
-def export_audit_events(
-    since: Optional[datetime] = Since,
-    until: Optional[datetime] = Until,
-    actor_id: Optional[str] = ActorId,
-    action: Optional[str] = Action,
-    target_type: Optional[str] = TargetType,
-    target_id: Optional[str] = TargetId,
+def export_audit_events(  # noqa: PLR0917, PLR0913
+    since: datetime | None = Since,
+    until: datetime | None = Until,
+    actor_id: str | None = ActorId,
+    action: str | None = Action,
+    target_type: str | None = TargetType,
+    target_id: str | None = TargetId,
 ) -> Response:
     """The matching events as CSV newest first, at most 5000 rows. Admin only.
 

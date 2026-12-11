@@ -10,7 +10,10 @@ from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
+from webbpulse.dynamodb import new_ulid
 
+from app.common.db import repositories
+from app.common.db.tables import RUNS_COLLECTION
 from app.common.workspaces import run_role_check
 from app.domains.runs import service as runs_service
 from tests.conftest import WORKSPACE_PAYLOAD, runner_token
@@ -88,7 +91,8 @@ def test_setting_the_role_directly_discards_the_staged_one(auth_client, workspac
     assert response.json()["pending_run_role_arn"] is None
 
 
-def test_ordinary_runs_keep_the_current_role(app, auth_client, workspace, uploaded_config_version, state_machine):
+@pytest.mark.usefixtures("state_machine")
+def test_ordinary_runs_keep_the_current_role(app, auth_client, workspace, uploaded_config_version):
     """A staged role no run proved never reaches a normal run or its bundle."""
     workspace_id = workspace["workspace_id"]
     _stage(auth_client, workspace_id)
@@ -98,7 +102,8 @@ def test_ordinary_runs_keep_the_current_role(app, auth_client, workspace, upload
     assert _bundle_role(app, run) == CURRENT
 
 
-def test_a_role_check_run_assumes_the_staged_role(app, auth_client, workspace, uploaded_config_version, state_machine):
+@pytest.mark.usefixtures("state_machine")
+def test_a_role_check_run_assumes_the_staged_role(app, auth_client, workspace, uploaded_config_version):
     """The verification run is plan only and is told to assume the staged role."""
     workspace_id = workspace["workspace_id"]
     _stage(auth_client, workspace_id)
@@ -111,7 +116,8 @@ def test_a_role_check_run_assumes_the_staged_role(app, auth_client, workspace, u
     assert _bundle_role(app, run) == STAGED
 
 
-def test_a_role_check_without_a_staged_role_is_409(auth_client, workspace, uploaded_config_version, state_machine):
+@pytest.mark.usefixtures("state_machine")
+def test_a_role_check_without_a_staged_role_is_409(auth_client, workspace, uploaded_config_version):
     """There is nothing to verify, and the code says so."""
     response = _start_run(
         auth_client, workspace["workspace_id"], uploaded_config_version["config_version_id"], run_role_check=True
@@ -120,7 +126,8 @@ def test_a_role_check_without_a_staged_role_is_409(auth_client, workspace, uploa
     assert response.json()["error_code"] == "PENDING_RUN_ROLE_MISSING"
 
 
-def test_a_role_check_cannot_destroy(auth_client, workspace, uploaded_config_version, state_machine):
+@pytest.mark.usefixtures("state_machine")
+def test_a_role_check_cannot_destroy(auth_client, workspace, uploaded_config_version):
     """A verification run is a plan only run, so a destroy request is refused."""
     _stage(auth_client, workspace["workspace_id"])
     response = _start_run(
@@ -144,8 +151,9 @@ def test_the_check_reports_the_staged_role_separately(auth_client, workspace):
     assert pending["error"] == run_role_check.PENDING_UNVERIFIED_MESSAGE
 
 
+@pytest.mark.usefixtures("state_machine")
 def test_a_proven_role_is_switched_to_when_its_verification_run_finishes(
-    auth_client, workspace, uploaded_config_version, state_machine
+    auth_client, workspace, uploaded_config_version
 ):
     """The verification plan's terminal transition makes the staged role current, with no page visit."""
     workspace_id = workspace["workspace_id"]
@@ -168,9 +176,8 @@ def test_a_proven_role_is_switched_to_when_its_verification_run_finishes(
     assert body["pending"] is None
 
 
-def test_a_refused_verification_run_leaves_the_working_role(
-    auth_client, workspace, uploaded_config_version, state_machine
-):
+@pytest.mark.usefixtures("state_machine")
+def test_a_refused_verification_run_leaves_the_working_role(auth_client, workspace, uploaded_config_version):
     """A verification run the runner could not assume keeps the current role and the staged one apart."""
     workspace_id = workspace["workspace_id"]
     _stage(auth_client, workspace_id)
@@ -186,16 +193,16 @@ def test_a_refused_verification_run_leaves_the_working_role(
     assert pending["status"] == "failed"
 
 
-def test_a_failed_record_never_blocks_the_run_ending(
-    auth_client, workspace, uploaded_config_version, state_machine, monkeypatch
-):
+@pytest.mark.usefixtures("state_machine")
+def test_a_failed_record_never_blocks_the_run_ending(auth_client, workspace, uploaded_config_version, monkeypatch):
     """The run still reaches its terminal status when recording the check raises."""
     workspace_id = workspace["workspace_id"]
     run = _start_run(auth_client, workspace_id, uploaded_config_version["config_version_id"]).json()
 
     def broken(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
         """Fail the way a throttled table would."""
-        raise RuntimeError("throttled")
+        msg = "throttled"
+        raise RuntimeError(msg)
 
     monkeypatch.setattr(run_role_check, "check_run_role", broken)
     _finish_plan(run["run_id"])
@@ -217,10 +224,6 @@ def test_an_unproven_role_is_never_switched_to(auth_client, workspace, settings,
     A run that got past AssumeRole and then failed counts too: a staged role has to
     carry a whole plan before the workspace switches to it.
     """
-    from webbpulse.dynamodb import new_ulid
-
-    from app.common.db import repositories
-    from app.common.db.tables import RUNS_COLLECTION
 
     workspace_id = workspace["workspace_id"]
     _stage(auth_client, workspace_id)

@@ -14,9 +14,9 @@ from typing import Any, Final, Literal
 from boto3.dynamodb.conditions import Attr, Key
 from webbpulse.dynamodb import ConditionFailed
 
-from ..composition.settings import Settings, get_settings
-from ..db import repositories
-from ..db.tables import RUNS_BY_RECENCY_INDEX, RUNS_BY_WORKSPACE_INDEX, RUNS_COLLECTION, SEMAPHORE_RUN_ID
+from app.common.composition.settings import Settings, get_settings
+from app.common.db import repositories
+from app.common.db.tables import RUNS_BY_RECENCY_INDEX, RUNS_BY_WORKSPACE_INDEX, RUNS_COLLECTION, SEMAPHORE_RUN_ID
 
 RunStatus = Literal[
     "pending",
@@ -51,7 +51,7 @@ LATEST_RUN_FIELDS: Final = (
 _ULID_LENGTH: Final = 26
 
 
-class RunStillActive(Exception):
+class RunStillActiveError(Exception):
     """A run on the workspace has not finished, so the workspace cannot go yet."""
 
     def __init__(self, run_id: str, status: str) -> None:
@@ -88,7 +88,7 @@ def _parked_saved_plan(item: dict[str, Any]) -> bool:
 def require_no_active_run(
     workspace_id: str, *, ignore_plan_only: bool = False, settings: Settings | None = None
 ) -> None:
-    """Raise `RunStillActive` for the newest run on the workspace that is not finished.
+    """Raise `RunStillActiveError` for the newest run on the workspace that is not finished.
 
     A status outside `TERMINAL_RUN_STATUSES` counts as still going, including one
     this module does not know, so a new status fails closed. `ignore_plan_only`
@@ -102,7 +102,7 @@ def require_no_active_run(
             continue
         status = str(item.get("status", ""))
         if status not in TERMINAL_RUN_STATUSES:
-            raise RunStillActive(str(item["run_id"]), status)
+            raise RunStillActiveError(str(item["run_id"]), status)
 
 
 def delete_workspace_runs(workspace_id: str, *, settings: Settings | None = None) -> int:
@@ -111,7 +111,7 @@ def delete_workspace_runs(workspace_id: str, *, settings: Settings | None = None
     Each delete is conditional on the row still belonging to this workspace and
     still being finished, so a run created after `require_no_active_run` looked is
     never removed out from under its execution: its delete fails the condition and
-    this raises `RunStillActive` for it instead. A row already gone by then is
+    this raises `RunStillActiveError` for it instead. A row already gone by then is
     skipped rather than refused. The run's artifacts are purged by the workspace
     cleanup and its logs are left to the log group retention.
     """
@@ -129,7 +129,7 @@ def delete_workspace_runs(workspace_id: str, *, settings: Settings | None = None
             current = repository.get({"run_id": run_id})
             if current is None:
                 continue
-            raise RunStillActive(run_id, str(current.get("status", ""))) from error
+            raise RunStillActiveError(run_id, str(current.get("status", ""))) from error
         deleted += 1
     return deleted
 

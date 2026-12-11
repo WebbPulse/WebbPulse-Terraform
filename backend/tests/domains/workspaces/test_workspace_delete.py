@@ -16,6 +16,7 @@ from botocore.exceptions import ClientError
 
 from app.common.db import repositories
 from app.common.db.tables import SEMAPHORE_RUN_ID
+from app.domains.workspaces import service
 from app.domains.workspaces.state_versions import state_key
 from tests.conftest import REGION, STATE_BUCKET
 
@@ -187,7 +188,6 @@ def test_delete_removes_only_this_workspaces_finished_runs(auth_client, workspac
 
 def test_delete_is_retryable_after_a_partial_failure(auth_client, workspace, monkeypatch):
     """A failure after the checks leaves the row, so a second delete finishes the job."""
-    from app.domains.workspaces import service
 
     workspace_id = workspace["workspace_id"]
     add_variable(auth_client, workspace_id)
@@ -195,9 +195,10 @@ def test_delete_is_retryable_after_a_partial_failure(auth_client, workspace, mon
     seed_run(workspace_id, "run-01JBQ0000000000000000000R1", "applied")
     original = service.delete_workspace_runs
 
-    def failing(*args, **kwargs):
+    def failing(*_args, **_kwargs):
         """Fail the runs delete once, as a throttled call would."""
-        raise RuntimeError("simulated")
+        msg = "simulated"
+        raise RuntimeError(msg)
 
     monkeypatch.setattr(service, "delete_workspace_runs", failing)
     with pytest.raises(RuntimeError):

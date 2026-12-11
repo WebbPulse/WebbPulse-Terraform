@@ -59,7 +59,8 @@ def test_marking_an_address_verified_persists(users: UserRepository) -> None:
     _create(users)
     assert users.update("user-1", email_verified=True).email_verified is True
     stored = users.get("user-1")
-    assert stored is not None and stored.email_verified is True
+    assert stored is not None
+    assert stored.email_verified is True
 
 
 def test_changing_the_address_moves_the_index(users: UserRepository) -> None:
@@ -127,7 +128,7 @@ def test_a_reserved_domain_address_round_trips(users: UserRepository) -> None:
 )
 def test_a_malformed_address_is_still_refused(address: str) -> None:
     """Relaxing the reserved domain check must not let a non address onto the row."""
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="email"):
         User(id="user-1", email=address)
 
 

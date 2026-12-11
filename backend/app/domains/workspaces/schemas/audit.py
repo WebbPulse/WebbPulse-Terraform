@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any, Optional
+from typing import Any
 
 from pydantic import BaseModel
 
@@ -22,7 +22,7 @@ class AuditEvent(BaseModel):
     """The subject that made the change: a user id, or a run id for a run's token."""
     actor_kind: str
     """`user`, `api_key` or `run_token`."""
-    actor_name: Optional[str] = None
+    actor_name: str | None = None
     """The person's display name or email where the subject is a known user."""
     source: str
     """`web`, `api` or `cli`."""
@@ -35,9 +35,9 @@ class AuditEvent(BaseModel):
     target_label: str
     payload: dict[str, Any]
     """The action's allowlisted fields. A variable's value or a key's plaintext is never among them."""
-    before: Optional[dict[str, Any]] = None
+    before: dict[str, Any] | None = None
     """The changed fields' values before an edit."""
-    after: Optional[dict[str, Any]] = None
+    after: dict[str, Any] | None = None
     """The changed fields' values after an edit."""
 
 
@@ -52,7 +52,7 @@ class AuditEventList(BaseModel):
     """One page of the trail, newest first."""
 
     items: list[AuditEvent]
-    next_cursor: Optional[str] = None
+    next_cursor: str | None = None
     """Pass back as `cursor` with the same filters for the next page; absent on the last."""
     event_types: list[AuditEventType]
     """Every action the trail records, so a filter can offer them all."""

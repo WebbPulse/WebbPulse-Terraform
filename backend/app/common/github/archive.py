@@ -7,16 +7,19 @@ only to codeload. A failure either way comes back as this module's retryable err
 
 from __future__ import annotations
 
-from pathlib import Path
+from typing import TYPE_CHECKING
 
 from webbpulse.integrations.github import GitHubAppClient, GitHubError
 
+if TYPE_CHECKING:
+    from pathlib import Path
 
-class TarballUnavailable(Exception):
+
+class TarballUnavailableError(Exception):
     """GitHub did not hand over an archive within the size limit, so the caller retries."""
 
 
-class TagsUnavailable(Exception):
+class TagsUnavailableError(Exception):
     """GitHub did not list the repository's tags, so the caller retries."""
 
 
@@ -30,16 +33,17 @@ def list_tags(
     """Each tag of `repository` as `(name, commit sha)`, reading at most `max_pages` pages.
 
     Raises:
-        TagsUnavailable: The API refused or did not answer.
+        TagsUnavailableError: The API refused or did not answer.
     """
     try:
         listed = app.list_tags(repository, max_pages=max_pages, installation_id=installation_id)
     except (GitHubError, ValueError) as error:
-        raise TagsUnavailable(f"listing the tags of {repository} failed: {error}") from error
+        msg = f"listing the tags of {repository} failed: {error}"
+        raise TagsUnavailableError(msg) from error
     return [(tag.name, tag.sha) for tag in listed]
 
 
-def download_tarball(
+def download_tarball(  # noqa: PLR0913
     app: GitHubAppClient,
     *,
     installation_id: int | str | None,
@@ -51,14 +55,15 @@ def download_tarball(
     """Fetch the archive of `repository` at `ref` into `target`, returning its size.
 
     Raises:
-        TarballUnavailable: The API or codeload refused, the redirect pointed
+        TarballUnavailableError: The API or codeload refused, the redirect pointed
             somewhere unexpected, or the archive outgrew `max_bytes`.
     """
     try:
         download = app.download_tarball(repository, ref, target, max_bytes=max_bytes, installation_id=installation_id)
     except (GitHubError, ValueError) as error:
-        raise TarballUnavailable(f"fetching the archive of {repository} failed: {error}") from error
+        msg = f"fetching the archive of {repository} failed: {error}"
+        raise TarballUnavailableError(msg) from error
     return download.size
 
 
-__all__ = ["TagsUnavailable", "TarballUnavailable", "download_tarball", "list_tags"]
+__all__ = ["TagsUnavailableError", "TarballUnavailableError", "download_tarball", "list_tags"]
