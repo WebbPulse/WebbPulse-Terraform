@@ -62,7 +62,6 @@ export {
   RequireGuest,
   type RequireAuthProps,
 } from './RequireAuth';
-export { useDeviceHandOff } from './deviceHandOff';
 export { RelativeTime, type RelativeTimeProps } from './RelativeTime';
 export {
   RouteErrorBoundary,
