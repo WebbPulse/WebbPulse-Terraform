@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from collections.abc import Mapping
 from datetime import timedelta
 from typing import TYPE_CHECKING, Any, Final
@@ -1675,9 +1676,11 @@ def fail_phase_task(  # noqa: PLR0913
     return True
 
 
-EXPLAINED_FAILURES: Final = frozenset({"ConfigUnpackFailed"})
+EXPLAINED_FAILURES: Final = frozenset({"ConfigUnpackFailed", "InitFailed"})
 """Runner failures whose cause is written onto the run's error, since the name alone
-does not say what to fix and the cause carries no secret or file content."""
+does not say what to fix and the cause carries no secret or file content. An `init`
+failure's cause is the runner's own line naming the exit code and any upstream
+registry outage, never the engine's output."""
 
 EXPLAINED_CAUSE_MAX_LENGTH: Final = 1024
 """How much of an explained cause the run's error keeps."""
@@ -1714,6 +1717,54 @@ def explain_runner_failure(run_id: str, error_name: str, cause: str, *, settings
     except ConditionFailed:
         return False
     return True
+
+
+FAILURE_LOG_EVENTS: Final = 1000
+"""How many of a failed phase's last log events are searched for its error."""
+
+FAILURE_LINE_MAX_LENGTH: Final = 300
+"""How much of a failed phase's error summary a report keeps."""
+
+_DIAGNOSTIC: Final = re.compile(r"^[\u2502|]?\s*Error:\s*(?P<summary>\S.*)$")
+"""The engine's error diagnostic line, framed in its box or bare, and its summary."""
+
+
+def failure_line(run_id: str, phase: Phase, *, settings: Settings | None = None) -> str | None:
+    """The summary of the first error diagnostic in a phase's last log events, or None.
+
+    Only the diagnostic's one line summary is kept, never the detail lines under it,
+    which can quote configuration. The engine prints sensitive values redacted, and
+    the summary names what failed rather than any value.
+
+    Args:
+        run_id: The run.
+        phase: The phase whose log is read.
+        settings: The settings; the cached ones when omitted.
+
+    Returns:
+        The summary, whitespace collapsed and capped at `FAILURE_LINE_MAX_LENGTH`,
+        or None when the phase logged no error or has no log.
+    """
+    resolved = settings or get_settings()
+    if not resolved.RUNNER_LOG_GROUP:
+        return None
+    try:
+        response = _logs(resolved).get_log_events(
+            logGroupName=resolved.RUNNER_LOG_GROUP,
+            logStreamName=log_stream_name(run_id, phase),
+            limit=FAILURE_LOG_EVENTS,
+            startFromHead=False,
+        )
+    except ClientError as error:
+        if error.response.get("Error", {}).get("Code") == "ResourceNotFoundException":
+            return None
+        raise
+    for event in response.get("events", []):
+        for line in str(event.get("message", "")).splitlines():
+            match = _DIAGNOSTIC.match(line.strip())
+            if match:
+                return " ".join(match.group("summary").split())[:FAILURE_LINE_MAX_LENGTH]
+    return None
 
 
 def run_logs(
@@ -2389,6 +2440,8 @@ __all__ = [
     "ERROR_MAX_LENGTH",
     "EXPLAINED_CAUSE_MAX_LENGTH",
     "EXPLAINED_FAILURES",
+    "FAILURE_LINE_MAX_LENGTH",
+    "FAILURE_LOG_EVENTS",
     "MAX_RUN_PAGE_SIZE",
     "NON_TERMINAL_STATUSES",
     "RUN_ID_PREFIX",
@@ -2425,6 +2478,7 @@ __all__ = [
     "discard_run",
     "explain_runner_failure",
     "fail_phase_task",
+    "failure_line",
     "finish_run",
     "get_run",
     "is_parked_saved_plan",

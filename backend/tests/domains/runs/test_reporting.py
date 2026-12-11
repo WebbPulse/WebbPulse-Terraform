@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any
 
+import boto3
 import httpx
 import pytest
 from boto3.dynamodb.types import TypeSerializer
@@ -28,7 +29,9 @@ from app.common.composition import settings as settings_module
 from app.common.db import repositories
 from app.common.github import loader
 from app.domains.runs import reporting
+from app.domains.runs import service as runs_service
 from app.domains.runs.consumers import dispatch, reports
+from tests.conftest import ARTIFACTS_BUCKET, REGION, RUNNER_LOG_GROUP
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -260,6 +263,7 @@ def test_each_status_maps_to_a_check_state(status, expected):
 def test_counts_are_worded_like_hcp_terraform():
     """Planned counts, no changes, and an apply's own counts once applied."""
     assert reporting.counts_line({"status": "planning"}) == "Plan not finished yet."
+    assert reporting.counts_line({"status": "errored"}) == "Plan did not finish."
     planned = {"status": "planned_and_finished", "changes": {"add": 2, "change": 1, "destroy": 0}}
     assert reporting.counts_line(planned) == "Terraform plan: 2 to add, 1 to change, 0 to destroy."
     assert reporting.counts_line({"status": "planned", "changes": {"add": 0}}) == "Terraform plan: no changes."
@@ -1137,3 +1141,126 @@ def test_a_planned_pull_request_run_passes_the_aggregate(pr_ready, settings):
     reporting.report_run("run-1", settings=settings)
     [overall] = pr_ready.named(CHECK)
     assert (overall["status"], overall["conclusion"]) == ("completed", "success")
+
+
+def upload_plan(run_id: str, resource_changes: list[dict[str, Any]]) -> None:
+    """Put a plan JSON carrying `resource_changes` where the runner uploads it."""
+    boto3.client("s3", region_name=REGION).put_object(
+        Bucket=ARTIFACTS_BUCKET,
+        Key=runs_service.plan_json_key(run_id),
+        Body=json.dumps({"resource_changes": resource_changes}).encode(),
+        ContentType="application/json",
+    )
+
+
+def planned(address: str, actions: list[str], **change: Any) -> dict[str, Any]:
+    """One raw `resource_changes` entry of a `terraform show -json` document."""
+    return {"address": address, "mode": "managed", "change": {"actions": actions, **change}}
+
+
+def test_a_finished_plan_lists_each_changed_address_in_its_check(pr_ready, settings):
+    """The check text names every change by action, replace first, and never a value, sensitive or not."""
+    store_run(
+        settings,
+        "run-1",
+        "ws-1",
+        "planned_and_finished",
+        source="vcs_pr",
+        message="Pull request #7 at aaaaaaa",
+        changes={"add": 2, "change": 1, "destroy": 1},
+    )
+    upload_plan(
+        "run-1",
+        [
+            planned("aws_s3_bucket.logs", ["create"], after={"bucket": "visible-name"}),
+            planned("aws_db_instance.main", ["delete", "create"], after={"password": "hunter2"}),
+            planned("aws_iam_role.ci", ["update"]),
+            planned("aws_s3_bucket.same", ["no-op"]),
+        ],
+    )
+    reporting.report_run("run-1", settings=settings)
+
+    [own] = pr_ready.named("webbpulse-terraform/network")
+    text = own["output"]["text"]
+    assert text.startswith("Pull request #7 at aaaaaaa\n\n### Replace (1)\n\n- `-/+ aws_db_instance.main`")
+    assert text.index("### Update (1)") < text.index("### Create (1)")
+    assert "- `+ aws_s3_bucket.logs`" in text
+    assert "aws_s3_bucket.same" not in text
+    assert "hunter2" not in text
+    assert "visible-name" not in text
+
+
+def test_a_run_whose_plan_has_not_finished_keeps_its_message_as_the_text(pr_ready, settings):
+    """Before the plan finishes, or without its plan JSON, the text is the run's message alone."""
+    store_run(settings, "run-1", "ws-1", "planning", source="vcs_pr", message="Pull request #7 at aaaaaaa")
+    reporting.report_run("run-1", settings=settings)
+    [own] = pr_ready.named("webbpulse-terraform/network")
+    assert own["output"]["text"] == "Pull request #7 at aaaaaaa"
+
+
+@pytest.mark.usefixtures("runner_log_group")
+def test_an_errored_run_names_its_cause_in_the_check(pr_ready, settings):
+    """The summary says the plan did not finish, keeps the run's error and quotes the log's first error."""
+    store_run(
+        settings,
+        "run-1",
+        "ws-1",
+        "errored",
+        source="vcs_pr",
+        error="The run failed with InitFailed: init exited 1 after 3 attempts: registry.terraform.io failed (502).",
+    )
+    write_log(
+        "run-1",
+        "plan",
+        [
+            "Initializing provider plugins...",
+            "╷",
+            "│ Error: Failed to query available provider packages",
+            "│ ",
+            "│ Could not retrieve the list of available versions: 502 Bad Gateway",
+            "╵",
+            "Error: a later error",
+        ],
+    )
+    reporting.report_run("run-1", settings=settings)
+
+    [own] = pr_ready.named("webbpulse-terraform/network")
+    summary = own["output"]["summary"]
+    assert summary.startswith("Plan did not finish.\n\nThe run failed with InitFailed: init exited 1")
+    assert summary.endswith("First error in the plan log: `Failed to query available provider packages`")
+    assert "502 Bad Gateway" not in summary
+
+
+@pytest.mark.usefixtures("runner_log_group")
+def test_an_errored_apply_is_explained_from_the_apply_log(push_ready, settings):
+    """A run that errored applying is explained from its apply log, not its clean plan log."""
+    store_run(settings, "run-1", "ws-1", "errored", changes={"add": 1, "change": 0, "destroy": 0})
+    write_log("run-1", "plan", ["Plan: 1 to add, 0 to change, 0 to destroy."])
+    write_log("run-1", "apply", ["Error: creating S3 Bucket (logs): BucketAlreadyExists"])
+    reporting.report_run("run-1", settings=settings)
+
+    [own] = push_ready.named("webbpulse-terraform/network")
+    assert own["output"]["summary"].endswith(
+        "First error in the apply log: `creating S3 Bucket (logs): BucketAlreadyExists`"
+    )
+
+
+def test_an_errored_run_without_a_log_still_reports_its_error(push_ready, settings):
+    """No log group or stream leaves the summary at the counts and the run's error."""
+    store_run(settings, "run-1", "ws-1", "errored", error="The run failed with InitFailed.")
+    reporting.report_run("run-1", settings=settings)
+    [own] = push_ready.named("webbpulse-terraform/network")
+    assert own["output"]["summary"] == "Plan did not finish.\n\nThe run failed with InitFailed."
+
+
+def write_log(run_id: str, phase: str, messages: list[str]) -> None:
+    """Put `messages` on the runner's log stream for one phase, as the runner writes them."""
+    client = boto3.client("logs", region_name=REGION)
+    stream = f"{run_id}/{phase}"
+    client.create_log_stream(logGroupName=RUNNER_LOG_GROUP, logStreamName=stream)
+    first = int(time.time() * 1000)
+    client.put_log_events(
+        logGroupName=RUNNER_LOG_GROUP,
+        logStreamName=stream,
+        logEvents=[{"timestamp": first + index, "message": message} for index, message in enumerate(messages)],
+    )
