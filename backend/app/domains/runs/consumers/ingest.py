@@ -504,7 +504,9 @@ def handle_record(record: Mapping[str, Any], *, settings: Settings | None = None
     record and a size the record does not declare are logged and dropped. A
     matched workspace whose configuration keeps it from running is skipped rather
     than failing its siblings, and the skip is reported as a failure. An upload that
-    starts no run and was not superseded is reported from here.
+    starts no run and was not superseded is reported from here. A push whose run the
+    control plane refuses to let apply, as when the workspace's tracked branch moved
+    after the match, is skipped with the refusal as its reason rather than retried.
 
     Raises:
         MalformedIngest: The body is not a usable object created event.
@@ -574,6 +576,17 @@ def handle_record(record: Mapping[str, Any], *, settings: Settings | None = None
             run_id = _run_for_workspace(workspace, upload, skipped=skipped, settings=resolved)
         except workspace_reads.RunRoleMissing:
             skipped.append(_skip(workspace, NO_RUN_ROLE_REASON))
+            continue
+        except service.ConfigVersionPlanOnly as error:
+            skipped.append(_skip(workspace, str(error)))
+            _log.warning(
+                "Skipped a workspace whose run on this upload could only plan.",
+                extra={
+                    "event": "runs.ingest.plan_only",
+                    "workspace_id": str(workspace["workspace_id"]),
+                    "upload_id": upload_id,
+                },
+            )
             continue
         if run_id is None:
             superseded = True

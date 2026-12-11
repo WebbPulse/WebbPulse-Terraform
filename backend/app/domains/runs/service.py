@@ -630,6 +630,37 @@ def _refuse_unapplicable(
     raise ConfigVersionPlanOnly(refusal)
 
 
+def _refuse_unconfirmable(
+    run: Mapping[str, Any],
+    *,
+    actor: Optional[Mapping[str, Any]],
+    settings: Settings,
+) -> None:
+    """Raise when confirming this run would apply a config version that may only be planned.
+
+    A config version or workspace that can no longer be read is refused too, since
+    nothing then shows the code is the tracked branch's.
+
+    Args:
+        run: The stored run row about to be confirmed.
+        actor: Who asked for the confirmation, recorded on the refusal's log line.
+        settings: The settings the reads use.
+
+    Raises:
+        ConfigVersionPlanOnly: The config version may only be planned, or is gone.
+    """
+    workspace_id = str(run.get("workspace_id", ""))
+    config_version_id = str(run.get("config_version_id", ""))
+    try:
+        workspace = workspace_reads.get_workspace(workspace_id, settings=settings)
+        config_version = workspace_reads.get_config_version(workspace_id, config_version_id, settings=settings)
+    except (workspace_reads.WorkspaceNotFound, workspace_reads.ConfigVersionNotFound) as error:
+        raise ConfigVersionPlanOnly(
+            "That run's configuration version can no longer be read, so it cannot be applied."
+        ) from error
+    _refuse_unapplicable(config_version, workspace, actor=actor)
+
+
 def _requested_auto_apply(payload: Mapping[str, Any], workspace: Mapping[str, Any]) -> bool:
     """Whether the run asks to apply on its own: the payload's own choice, else the workspace's.
 
@@ -886,9 +917,14 @@ def confirm_run(
     A saved plan is checked first: one whose state moved on is discarded, and one
     whose workspace has another run executing waits for it.
 
+    The config version is checked again with `apply_refusal`, so a run created before
+    that check existed, or whose workspace has since been bound to a repository or
+    moved its tracked branch, never applies code that may only be planned.
+
     Raises:
         RunNotFound: No such run.
         RunNotConfirmable: The run is not awaiting a confirmation.
+        ConfigVersionPlanOnly: The run's config version may only be planned.
         SavedPlanStale: The saved plan's state changed, so it was discarded.
         WorkspaceBusy: Another run is executing on the saved plan's workspace.
     """
@@ -899,6 +935,7 @@ def confirm_run(
     token = str(run.get("confirm_task_token", ""))
     if not token:
         raise RunNotConfirmable(run_id)
+    _refuse_unconfirmable(run, actor=actor, settings=resolved)
     if is_parked_saved_plan(run):
         if discard_if_stale(run, settings=resolved) is not None:
             raise SavedPlanStale(run_id)
@@ -975,6 +1012,14 @@ def auto_confirm_run(run_id: str, *, settings: Settings | None = None) -> dict[s
     try:
         confirmed = confirm_run(run_id, actor=AUTO_APPLY_ACTOR, settings=resolved)
     except RunNotConfirmable:
+        return None
+    except ConfigVersionPlanOnly:
+        _update_run(
+            run_id,
+            {"auto_apply": False},
+            settings=resolved,
+            expected_statuses=frozenset(CONFIRMABLE_STATUSES),
+        )
         return None
     except Exception:
         _log.exception(

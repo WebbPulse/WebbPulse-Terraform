@@ -337,6 +337,19 @@ def test_a_workspace_with_no_run_role_is_skipped(settings, bind, state_machine, 
     assert reported == []
 
 
+def test_a_push_the_control_plane_refuses_to_apply_is_skipped(settings, bind, state_machine, reported, monkeypatch):
+    """A refused run is reported as a skip with the refusal as its reason, not retried forever."""
+    workspace = bind()
+    refusal = "That configuration version came from branch main, not the workspace's tracked branch release."
+    monkeypatch.setattr(runs_service, "apply_refusal", lambda config_version, workspace: refusal)
+
+    assert deliver(upload(settings, claims(), tarball()), settings) == []
+
+    assert runs_on(workspace, settings) == []
+    [(_, skipped)] = reported
+    assert skipped == [{"workspace_id": workspace["workspace_id"], "workspace_name": "infra", "reason": refusal}]
+
+
 def test_an_upload_matching_nothing_is_reported_as_no_runs_needed(settings, bind, state_machine, reported):
     """No bound workspace matches the changed paths, so the consumer reports the upload itself."""
     bind(trigger_patterns=["stacks/**"])
