@@ -235,6 +235,7 @@ def run_resource(run: Mapping[str, Any], held: Iterable[str]) -> dict[str, Any]:
         "auto-apply": bool(run.get("auto_apply", False)),
         "commit-sha": commit_sha(run),
         "created-at": timestamp(run.get("created_at")),
+        "error-message": str(run.get("error") or "") or None,
         "has-changes": has_changes(run),
         "is-destroy": bool(run.get("is_destroy", False)),
         "message": str(run.get("message") or ""),
@@ -330,16 +331,45 @@ def _transcript(run_id: str, phase: Phase, settings: Settings) -> str | None:
     return response["Body"].read().decode("utf-8", errors="replace")
 
 
+def failure_summary(run: Mapping[str, Any], phase: Phase) -> str | None:
+    """The run's error as a log line, when `phase` is the one that errored and the run says why.
+
+    Args:
+        run: The stored run.
+        phase: The phase whose log is being read.
+
+    Returns:
+        `Error: <the run's error>` on one line, or None when the phase did not error
+        or the run carries no error.
+    """
+    current = plan_status(run) if phase == "plan" else apply_status(run)
+    error = " ".join(str(run.get("error") or "").split())
+    if current != "errored" or not error:
+        return None
+    return f"Error: {error}"
+
+
+def _with_failure(text: str, summary: str | None) -> str:
+    """The log text ending in the failure summary, unless it is absent or already there."""
+    if not summary or summary in text:
+        return text
+    separator = "" if not text or text.endswith("\n") else "\n"
+    return f"{text}{separator}{summary}\n"
+
+
 def log_window(run: Mapping[str, Any], phase: Phase, offset: int, limit: int, settings: Settings) -> bytes:
     """`limit` bytes of the phase's log stream from `offset`, framed by STX and, once done, ETX.
 
     A running phase is read from CloudWatch, which the runner writes line by line. A
     finished one is read from its uploaded transcript, which is the same lines, so the
-    offsets the CLI already holds stay valid across the switch.
+    offsets the CLI already holds stay valid across the switch. An errored phase ends
+    with the run's error, so a phase that failed before the engine wrote anything, or
+    whose task was killed, still says why.
     """
     run_id = str(run["run_id"])
     done = phase_done(run, phase)
     text = (_transcript(run_id, phase, settings) if done else None) or _cloudwatch_text(run_id, phase, settings)
+    text = _with_failure(text, failure_summary(run, phase))
     if phase == "apply" and (text or done):
         text = APPLY_LOG_PREAMBLE + text
     stream = STX + text.encode("utf-8") + (ETX if done else b"")
