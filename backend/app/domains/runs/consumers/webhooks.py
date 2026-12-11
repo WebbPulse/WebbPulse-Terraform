@@ -30,6 +30,12 @@ One that cannot merge, whose archive the repack refuses, or that fails its last
 receive before the dead letter queue gets a failing check on its head for each such
 workspace, and a failing aggregate, rather than leaving the check "expected".
 
+A pull request whose base branch no bound workspace plans, but which is the branch
+of another open pull request, is a stacked pull request. Its base chain is walked
+through the open pull requests below it, up to `MAX_STACK_DEPTH`, and recorded on the
+upload, so reporting concludes its aggregate neutral, naming the chain, rather than
+a green "No runs needed" that reads like a passed plan.
+
 A pull request moved to another base branch is planned again like a new push to it,
 and every bound workspace the new base no longer plans has its check on the head
 replaced by a neutral one saying so, so no result planned against the old base is
@@ -65,7 +71,14 @@ from app.common.github.repack import ArchiveRejectedError
 from app.common.github.webhooks import PUSH, WEBHOOK_KIND, parse_message
 from app.common.workspaces import vcs as workspace_vcs
 from app.domains.runs import reporting
-from app.domains.runs.vcs import INGEST_CONTENT_TYPE, RECORD_TTL, UPLOAD_ID_PREFIX, crockford, ingest_key
+from app.domains.runs.vcs import (
+    INGEST_CONTENT_TYPE,
+    PULL_REQUEST_EVENT,
+    RECORD_TTL,
+    UPLOAD_ID_PREFIX,
+    crockford,
+    ingest_key,
+)
 
 from . import ingest
 
@@ -90,6 +103,9 @@ EXHAUSTED_REASON: Final = "The delivery failed on every attempt ({error}) and wa
 
 MERGEABLE_ATTEMPTS: Final = 4
 MERGEABLE_WAIT_SECONDS: Final = 2.0
+
+MAX_STACK_DEPTH: Final = 10
+"""How many open pull requests below one the base chain walk follows before giving up."""
 
 RESERVED_PARTS: Final = frozenset({".webbpulse"})
 """Top level directories the repack writes itself, so a repository's own are left out."""
@@ -222,6 +238,79 @@ def _runs_on(workspace: Mapping[str, Any], upload: Mapping[str, Any], paths: lis
 def _matched(workspaces: Iterable[Mapping[str, Any]], upload: Mapping[str, Any], paths: list[str] | None) -> bool:
     """Whether any bound workspace would run on this upload, by the ingest consumer's own rules."""
     return any(_runs_on(workspace, upload, paths) for workspace in workspaces)
+
+
+def _plans_into(workspaces: Iterable[Mapping[str, Any]], upload: Mapping[str, Any], branch: str) -> bool:
+    """Whether any bound workspace plans a pull request into `branch`, by the ingest consumer's own rules."""
+    retargeted = {**upload, "base_branch": branch}
+    return any(
+        ingest._eligible(workspace, retargeted)  # noqa: SLF001
+        for workspace in workspaces
+    )
+
+
+def _open_pull_with_head(reader: reporting.GitHubReader, branch: str) -> PullRequest | None:
+    """The open pull request whose head is `branch` in the reader's repository, or `None` when there is none.
+
+    The branch's tip commit belongs to that pull request, so the pull requests GitHub
+    lists for the tip are searched for an open one headed by the branch.
+
+    Raises:
+        GitHubError: GitHub refused a read.
+        ValueError: The branch is not a name GitHub can be asked about.
+    """
+    tip = reader.client.get_commit(reader.repository, branch, installation_id=reader.installation)
+    listed = reader.client.list_commit_pull_requests(
+        reader.repository, tip.sha, max_pages=1, installation_id=reader.installation
+    )
+    return next((pull for pull in listed if pull.state == "open" and pull.head_ref == branch), None)
+
+
+def stack_below(
+    reader: reporting.GitHubReader, workspaces: Iterable[Mapping[str, Any]], upload: Mapping[str, Any]
+) -> reporting.PullRequestStack | None:
+    """The base chain of a pull request no bound workspace plans, or `None` when it is not stacked.
+
+    From the pull request's base branch, each branch that is an open pull request's
+    head is followed to that pull request's base, until a branch some bound workspace
+    plans, a branch no open pull request is headed by, `MAX_STACK_DEPTH` hops or a
+    loop. A GitHub refusal ends the walk as unreadable rather than as not stacked, so
+    a stack is never reported as needing no runs because a read failed.
+
+    Args:
+        reader: The App reader on the pull request's repository.
+        workspaces: The workspaces bound to the repository.
+        upload: The pull request's ingest record, naming its number and base branch.
+
+    Returns:
+        The chain, or `None` for a push, an unbound repository, a base some workspace
+        plans, or a base that is no open pull request's branch.
+    """
+    bound = list(workspaces)
+    branch = str(upload.get("base_branch") or "")
+    if upload.get("event") != PULL_REQUEST_EVENT or not bound or not branch or _plans_into(bound, upload, branch):
+        return None
+    below: list[reporting.StackLink] = []
+    seen = {int(upload["pr_number"])}
+    for _ in range(MAX_STACK_DEPTH):
+        try:
+            pull = _open_pull_with_head(reader, branch)
+        except (GitHubError, ValueError) as error:
+            _log.warning(
+                "Could not read a pull request's base chain.",
+                extra={"event": "runs.webhook.stack_unreadable", "branch": branch, "error_type": type(error).__name__},
+            )
+            return {"below": below, "ends_at": branch, "outcome": "unreadable"}
+        if pull is None:
+            return {"below": below, "ends_at": branch, "outcome": "untracked"} if below else None
+        if pull.number in seen:
+            return {"below": below, "ends_at": branch, "outcome": "too_deep"}
+        seen.add(pull.number)
+        below.append({"number": pull.number, "branch": branch})
+        branch = pull.base_ref
+        if _plans_into(bound, upload, branch):
+            return {"below": below, "ends_at": branch, "outcome": "tracked"}
+    return {"below": below, "ends_at": branch, "outcome": "too_deep"}
 
 
 def retire_unplanned(
@@ -513,6 +602,9 @@ def _handle(message: Mapping[str, Any], upload_id: str, resolved_settings: Setti
             return None
         if not _matched(bound, item, resolved["paths"]):
             item["report_only"] = True
+            stack = stack_below(reader, bound, item)
+            if stack is not None:
+                item["stack"] = stack
             if _put_record(item, resolved_settings):
                 reporting.report_upload(item, [], settings=resolved_settings)
             _log.info("No bound workspace runs on a delivery.", extra={"event": "runs.webhook.no_match", **extra})
@@ -537,6 +629,7 @@ __all__ = [
     "BASE_CHANGED_OUTPUT",
     "KIND",
     "MAX_RECEIVES",
+    "MAX_STACK_DEPTH",
     "MAX_TARBALL_BYTES",
     "ArchiveRejectedError",
     "MergeStatePendingError",
@@ -548,5 +641,6 @@ __all__ = [
     "report_dropped",
     "resolve",
     "retire_unplanned",
+    "stack_below",
     "upload_id_for",
 ]

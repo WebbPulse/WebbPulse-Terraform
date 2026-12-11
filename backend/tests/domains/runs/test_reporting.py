@@ -14,6 +14,7 @@ import logging
 import re
 import time
 from dataclasses import dataclass, field
+from decimal import Decimal
 from typing import TYPE_CHECKING, Any
 
 import httpx
@@ -1012,6 +1013,40 @@ def test_an_upload_with_no_runs_needed_passes_the_aggregate(pr_ready, settings):
     assert overall["output"]["title"] == "No runs needed"
     assert len(pr_ready.check_runs) == 1
     assert 7 not in pr_ready.comments
+
+
+def test_a_stacked_upload_concludes_the_aggregate_neutral(pr_ready, settings):
+    """A stacked pull request names its chain on a neutral aggregate, never a green "No runs needed"."""
+    stack = {
+        "below": [{"number": Decimal(6), "branch": "tw/b"}, {"number": Decimal(5), "branch": "tw/a"}],
+        "ends_at": "main",
+        "outcome": "tracked",
+    }
+    assert reporting.report_upload(pr_upload(stack=stack), [], settings=settings) is True
+    [overall] = pr_ready.named(CHECK)
+    assert (overall["status"], overall["conclusion"]) == ("completed", "neutral")
+    assert overall["output"]["title"] == reporting.STACKED_TITLE
+    assert "Stacked on #6 (`tw/b`) → #5 (`tw/a`)." in overall["output"]["summary"]
+    assert "retargeted onto `main`" in overall["output"]["summary"]
+    assert len(pr_ready.check_runs) == 1
+
+
+def test_an_unreadable_chain_concludes_the_aggregate_neutral(pr_ready, settings):
+    """A chain GitHub would not answer for is still neutral, with the branch it stopped at."""
+    stack = {"below": [], "ends_at": "tw/b", "outcome": "unreadable"}
+    assert reporting.report_upload(pr_upload(stack=stack), [], settings=settings) is True
+    [overall] = pr_ready.named(CHECK)
+    assert overall["conclusion"] == "neutral"
+    assert overall["output"]["title"] == reporting.STACKED_UNKNOWN_TITLE
+    assert "`tw/b`" in overall["output"]["summary"]
+
+
+@pytest.mark.parametrize("stack", [{"outcome": "sideways", "below": []}, {"outcome": "tracked"}, "tw/b"])
+def test_a_malformed_stack_is_ignored(pr_ready, settings, stack):
+    """A stack the record cannot be read back from falls back to "No runs needed"."""
+    assert reporting.report_upload(pr_upload(stack=stack), [], settings=settings) is True
+    [overall] = pr_ready.named(CHECK)
+    assert overall["conclusion"] == "success"
 
 
 def test_a_push_with_no_runs_needed_passes_the_aggregate(push_ready, settings):

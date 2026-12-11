@@ -71,9 +71,12 @@ class FakeGitHub:
     archive: bytes = field(default_factory=github_tarball)
     redirect: str = CODELOAD
     check_runs: list[dict[str, Any]] = field(default_factory=list)
+    branch_tips: dict[str, str] = field(default_factory=dict)
+    commit_pulls: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
+    commit_pulls_status: int = 200
     requests: list[httpx.Request] = field(default_factory=list)
 
-    def handle(self, request: httpx.Request) -> httpx.Response:  # noqa: PLR0911
+    def handle(self, request: httpx.Request) -> httpx.Response:  # noqa: C901, PLR0911
         """Answer one request as GitHub would."""
         self.requests.append(request)
         path = request.url.path
@@ -97,6 +100,12 @@ class FakeGitHub:
             name = request.url.params.get("check_name")
             found = [run for run in self.check_runs if run["head_sha"] == match.group(1) and run["name"] == name]
             return httpx.Response(200, json={"total_count": len(found), "check_runs": found})
+        if match := re.fullmatch(rf"{base}/commits/(\w+)/pulls", path):
+            if self.commit_pulls_status != 200:
+                return httpx.Response(self.commit_pulls_status, json={"message": "Server Error"})
+            return httpx.Response(200, json=self.commit_pulls.get(match.group(1), []))
+        if (match := re.fullmatch(rf"{base}/commits/(.+)", path)) and request.method == "GET":
+            return httpx.Response(200, json={"sha": self.branch_tips.get(match.group(1), BASE_SHA), "parents": []})
         if path == f"{base}/check-runs" and request.method == "POST":
             created = {"id": len(self.check_runs) + 1, "app": {"id": APP_ID}} | json.loads(request.content)
             self.check_runs.append(created)
@@ -364,8 +373,133 @@ def test_a_pull_request_into_staging_never_plans_a_workspace_tracking_main(setti
     record = repositories.vcs_uploads(settings).get({"upload_id": upload_id}) or {}
     assert record["base_branch"] == "staging"
     assert record["report_only"] is True
+    assert "stack" not in record
     assert reported == [(upload_id, [])]
     assert fake.tarball_fetches() == 0
+
+
+TIP_A = "1" * 40
+TIP_B = "2" * 40
+
+
+def open_pull(number: int, head: str, base: str, *, state: str = "open") -> dict[str, Any]:
+    """A pull request as GitHub lists it for a commit."""
+    return {"number": number, "state": state, "head": {"ref": head, "sha": "f" * 40}, "base": {"ref": base}}
+
+
+def stacked(settings, bind, github, base: str, **fake_fields: Any) -> tuple[FakeGitHub, dict[str, Any]]:
+    """Bind `prod` on main, then consume pull request 7 into `base` with the fake answering `fake_fields`.
+
+    Returns:
+        The fake GitHub and the upload record written.
+    """
+    bind("prod", tracked_branch="main")
+    fake = github()
+    fake.pulls = [{"state": "open", "head": {"sha": HEAD_SHA}, "mergeable": True, "merge_commit_sha": MERGE_SHA}]
+    fake.files = [{"filename": "main.tf"}]
+    for name, value in fake_fields.items():
+        setattr(fake, name, value)
+    upload_id = consumed(pr_message() | {"base_branch": base, "default_branch": "main"}, settings)
+    return fake, repositories.vcs_uploads(settings).get({"upload_id": upload_id}) or {}
+
+
+def test_a_stack_whose_chain_reaches_a_tracked_branch_records_it(settings, bind, github, reported):
+    """Two open pull requests down, the chain reaches main, which prod plans; nothing is fetched."""
+    fake, record = stacked(
+        settings,
+        bind,
+        github,
+        "tw/b",
+        branch_tips={"tw/b": TIP_B, "tw/a": TIP_A},
+        commit_pulls={
+            TIP_B: [open_pull(4, "tw/b", "main", state="closed"), open_pull(6, "tw/b", "tw/a")],
+            TIP_A: [open_pull(6, "tw/b", "tw/a"), open_pull(5, "tw/a", "main")],
+        },
+    )
+    assert record["report_only"] is True
+    assert record["stack"] == {
+        "below": [{"number": 6, "branch": "tw/b"}, {"number": 5, "branch": "tw/a"}],
+        "ends_at": "main",
+        "outcome": "tracked",
+    }
+    assert len(reported) == 1
+    assert fake.tarball_fetches() == 0
+
+
+@pytest.mark.usefixtures("reported")
+def test_a_stack_whose_chain_ends_at_an_untracked_branch_records_it(settings, bind, github):
+    """The pull request below targets a branch no workspace plans and no open pull request heads."""
+    _, record = stacked(
+        settings,
+        bind,
+        github,
+        "tw/b",
+        branch_tips={"tw/b": TIP_B},
+        commit_pulls={TIP_B: [open_pull(6, "tw/b", "feature")]},
+    )
+    assert record["stack"] == {"below": [{"number": 6, "branch": "tw/b"}], "ends_at": "feature", "outcome": "untracked"}
+
+
+@pytest.mark.usefixtures("reported")
+def test_a_base_no_open_pull_request_heads_is_not_a_stack(settings, bind, github):
+    """A closed pull request headed by the base does not make a stack, so the upload stays "No runs needed"."""
+    _, record = stacked(
+        settings,
+        bind,
+        github,
+        "tw/b",
+        branch_tips={"tw/b": TIP_B},
+        commit_pulls={TIP_B: [open_pull(6, "tw/b", "main", state="closed")]},
+    )
+    assert "stack" not in record
+
+
+@pytest.mark.usefixtures("reported")
+def test_a_looping_chain_stops(settings, bind, github):
+    """Two pull requests based on each other's branches end the walk instead of looping."""
+    _, record = stacked(
+        settings,
+        bind,
+        github,
+        "tw/b",
+        branch_tips={"tw/b": TIP_B, "tw/a": TIP_A},
+        commit_pulls={TIP_B: [open_pull(6, "tw/b", "tw/a")], TIP_A: [open_pull(5, "tw/a", "tw/b")]},
+    )
+    assert record["stack"]["outcome"] == "too_deep"
+    assert [link["number"] for link in record["stack"]["below"]] == [6, 5]
+
+
+@pytest.mark.usefixtures("reported")
+def test_a_chain_past_the_depth_bound_stops(settings, bind, github, monkeypatch):
+    """The walk follows at most `MAX_STACK_DEPTH` pull requests."""
+    monkeypatch.setattr(webhooks, "MAX_STACK_DEPTH", 1)
+    _, record = stacked(
+        settings,
+        bind,
+        github,
+        "tw/b",
+        branch_tips={"tw/b": TIP_B, "tw/a": TIP_A},
+        commit_pulls={TIP_B: [open_pull(6, "tw/b", "tw/a")], TIP_A: [open_pull(5, "tw/a", "main")]},
+    )
+    assert record["stack"] == {"below": [{"number": 6, "branch": "tw/b"}], "ends_at": "tw/a", "outcome": "too_deep"}
+
+
+@pytest.mark.usefixtures("reported")
+def test_an_unreadable_chain_is_recorded_rather_than_passed(settings, bind, github):
+    """GitHub refusing the lookup records the chain as unreadable, never as not stacked."""
+    _, record = stacked(settings, bind, github, "tw/b", commit_pulls_status=500)
+    assert record["stack"] == {"below": [], "ends_at": "tw/b", "outcome": "unreadable"}
+
+
+@pytest.mark.usefixtures("state_machine")
+def test_a_planned_base_never_walks_the_chain(settings, bind, github):
+    """A pull request into a tracked branch plans, and asks GitHub nothing about stacks."""
+    bind("prod", tracked_branch="main")
+    fake = github()
+    fake.pulls = [{"state": "open", "head": {"sha": HEAD_SHA}, "mergeable": True, "merge_commit_sha": MERGE_SHA}]
+    fake.files = [{"filename": "main.tf"}]
+    consumed(pr_message(), settings)
+    assert not any(request.url.path.endswith("/pulls") for request in fake.requests)
 
 
 def planned_check(name: str) -> dict[str, Any]:
