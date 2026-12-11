@@ -359,6 +359,29 @@ jobs:
       codeartifact-domain-owner: ${{ vars.CODEARTIFACT_DOMAIN_OWNER }}
       role-to-assume: ${{ vars.CI_AWS_ROLE_ARN }}
 
+  path-case:
+    name: Path case collisions
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: No two tracked paths or module specifiers differ only in letter case
+        run: |
+          collisions="$(git ls-files | sed -E 's/\.d\.[cm]?ts$//; s/\.[cm]?[jt]sx?$//' | tr '[:upper:]' '[:lower:]' | sort | uniq -d)"
+          if [ -n "$collisions" ]; then
+            echo "::error::These paths collide on a case-insensitive disk, ignoring letter case and JS or TS extensions:"
+            while IFS= read -r collision; do
+              git ls-files | grep -i -E "^${collision}(\.d)?(\.[cm]?[jt]sx?)?$"
+            done <<< "$collisions"
+            exit 1
+          fi
+
   dependency-pins:
     name: Dependency pins
     permissions:
@@ -397,6 +420,7 @@ jobs:
       - runner-image
       - terraform-fmt
       - e2e-local
+      - path-case
       - dependency-pins
       - standards
       - workflow-lint
