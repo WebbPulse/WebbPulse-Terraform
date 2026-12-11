@@ -1,15 +1,11 @@
-"""The notification sender's address choice for dual-stack receivers."""
+"""The notification sender's address choice for dual-stack receivers, and what it refuses."""
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
-
 import httpx
+import pytest
 
 from app.common.notifications import sender
-
-if TYPE_CHECKING:
-    import pytest
 
 URL = "https://receiver.example.com/hook?token=t"
 IPV6 = "2600:1f14:50b:9a01::1"
@@ -94,3 +90,86 @@ def test_the_host_header_names_the_receiver_not_the_address(monkeypatch: pytest.
     assert sender.post(URL, b"{}", {}).ok
     assert seen[0].headers["host"] == "receiver.example.com"
     assert seen[0].url.query == b"token=t"
+
+
+@pytest.mark.parametrize(
+    ("url", "error"),
+    [
+        ("https://[::ffff:169.254.169.254]/latest", sender.BLOCKED_ADDRESS),
+        ("https://2130706433/hook", sender.INVALID_URL),
+        ("http://receiver.example.com/hook", sender.INVALID_URL),
+    ],
+)
+def test_an_unsafe_url_is_refused_before_any_connection(monkeypatch: pytest.MonkeyPatch, url: str, error: str) -> None:
+    """A mapped metadata address, a numeric host or plain HTTP never reaches the network."""
+    tried = _transport(monkeypatch, unreachable=set())
+
+    result = sender.post(url, b"{}", {})
+
+    assert result.status_code is None
+    assert result.error == error
+    assert not result.retryable
+    assert tried == []
+
+
+def test_a_name_resolving_to_a_mapped_private_address_is_blocked(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An IPv4-mapped IPv6 answer carrying the metadata address refuses the delivery."""
+    monkeypatch.setattr(sender, "resolve", lambda *_args, **_kwargs: ["::ffff:169.254.169.254"])
+    tried = _transport(monkeypatch, unreachable=set())
+
+    result = sender.post(URL, b"{}", {})
+
+    assert result.error == sender.BLOCKED_ADDRESS
+    assert tried == []
+
+
+def test_an_unresolvable_name_is_a_retryable_dns_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A name the resolver cannot answer is `dns_failed`, which a later attempt may clear."""
+
+    def fail(*_args: object, **_kwargs: object) -> list[str]:
+        """Fail the lookup the way `getaddrinfo` does."""
+        message = "Name or service not known"
+        raise OSError(message)
+
+    monkeypatch.setattr(sender, "resolve", fail)
+    tried = _transport(monkeypatch, unreachable=set())
+
+    result = sender.post(URL, b"{}", {})
+
+    assert result.error == sender.DNS_FAILED
+    assert result.retryable
+    assert tried == []
+
+
+def test_a_redirect_is_refused_and_not_followed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A 3xx is reported as `redirect_refused` with no excerpt, and its location is never fetched."""
+    monkeypatch.setattr(sender, "resolve", lambda *_args, **_kwargs: [IPV4_LOW])
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        """Answer every request with a redirect inside."""
+        seen.append(request)
+        return httpx.Response(302, headers={"Location": "https://169.254.169.254/"}, text="moved")
+
+    monkeypatch.setattr(sender, "_transport", lambda: httpx.MockTransport(handler))
+
+    result = sender.post(URL, b"{}", {})
+
+    assert result.status_code == 302
+    assert result.error == sender.REDIRECT_REFUSED
+    assert result.response_excerpt is None
+    assert len(seen) == 1
+
+
+def test_a_long_answer_is_cut_to_the_excerpt(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A large error body is read only as far as the excerpt needs, never refused as too large."""
+    monkeypatch.setattr(sender, "resolve", lambda *_args, **_kwargs: [IPV4_LOW])
+    monkeypatch.setattr(
+        sender, "_transport", lambda: httpx.MockTransport(lambda _request: httpx.Response(500, text="x" * 2_000_000))
+    )
+
+    result = sender.post(URL, b"{}", {})
+
+    assert result.status_code == 500
+    assert result.error == sender.HTTP_ERROR
+    assert result.response_excerpt == "x" * sender.EXCERPT_CHARACTERS

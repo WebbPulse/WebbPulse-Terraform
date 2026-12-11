@@ -9,13 +9,13 @@ the scheme and host only, and whether a token is set.
 
 from __future__ import annotations
 
-import ipaddress
 from collections.abc import Iterable, Mapping
 from typing import Any, Final, Literal
 from urllib.parse import urlsplit
 
 from boto3.dynamodb.conditions import Attr, Key
 from webbpulse.dynamodb import ConditionFailed, Repository, new_ulid, now_iso
+from webbpulse.http.safe_client import UnsafeDestination, parse_destination
 from webbpulse.identity.crypto import EnvelopeDecryptionFailed, SealedSecret
 
 from app.common.composition.settings import Settings, get_settings
@@ -24,8 +24,8 @@ from app.common.db import repositories
 
 from .triggers import ALL_TRIGGERS
 
-MAX_PORT: Final = 65535
-"""The highest TCP port a webhook URL may name."""
+PRIVATE_NAME_SUFFIXES: Final = (".internal", ".local")
+"""Names that only resolve inside a private network, refused even before delivery."""
 
 DestinationType = Literal["slack", "discord", "generic"]
 """Where a configuration delivers. HCP's email and Microsoft Teams destinations are not offered."""
@@ -114,52 +114,42 @@ def mask_url(url: str) -> str:
     return f"{parts.scheme}://{host}{port}/****"
 
 
-def validate_url(destination_type: str, url: str) -> str:  # noqa: C901
+def validate_url(destination_type: str, url: str) -> str:
     """The URL trimmed, or `InvalidConfigurationError` naming what is wrong without quoting it.
 
-    Every destination needs HTTPS. Slack and Discord URLs must be their own incoming
-    webhook endpoints, which also keeps those destinations from being pointed anywhere
-    else. A host that is a literal private address is refused here; a name resolving to
-    one is refused at delivery.
+    The scheme, host, credential, port and address checks are `webbpulse.http`'s
+    `parse_destination`, the same rule the sender's client applies at delivery, so a
+    literal non-public address, a mapped or embedded one included, and a numeric host
+    in a non-standard form are refused here. A name resolving to a non-public address
+    is refused at delivery. Slack and Discord URLs must be their own incoming webhook
+    endpoints, which also keeps those destinations from being pointed anywhere else,
+    and names that only resolve on a private network are refused as well.
+
+    Args:
+        destination_type: `slack`, `discord` or `generic`.
+        url: The URL as the caller supplied it.
+
+    Returns:
+        The URL without surrounding whitespace.
+
+    Raises:
+        InvalidConfigurationError: The URL is refused; the message never quotes it.
     """
     trimmed = url.strip()
     if not trimmed or len(trimmed) > MAX_URL_LENGTH:
         msg = f"The URL must be 1 to {MAX_URL_LENGTH} characters."
         raise InvalidConfigurationError(msg)
     try:
-        parts = urlsplit(trimmed)
-        port = parts.port
-    except ValueError as error:
-        msg = "The URL is not a valid URL."
-        raise InvalidConfigurationError(msg) from error
-    if parts.scheme != "https" or not parts.hostname:
-        msg = "The URL must be an https:// URL with a host."
-        raise InvalidConfigurationError(msg)
-    if parts.username is not None or parts.password is not None:
-        msg = "The URL must not carry a user name or password."
-        raise InvalidConfigurationError(msg)
-    if any(character.isspace() for character in trimmed):
-        msg = "The URL must not contain spaces."
-        raise InvalidConfigurationError(msg)
+        destination = parse_destination(trimmed)
+    except UnsafeDestination as error:
+        raise InvalidConfigurationError(str(error)) from error
     if destination_type == "slack" and not trimmed.startswith(SLACK_PREFIXES):
         msg = "A Slack URL must be an incoming webhook URL on https://hooks.slack.com/."
         raise InvalidConfigurationError(msg)
     if destination_type == "discord" and not trimmed.startswith(DISCORD_PREFIXES):
         msg = "A Discord URL must be a channel webhook URL on https://discord.com/api/webhooks/."
         raise InvalidConfigurationError(msg)
-    if port is not None and not 1 <= port <= MAX_PORT:
-        msg = "The URL's port is out of range."
-        raise InvalidConfigurationError(msg)
-    try:
-        literal = ipaddress.ip_address(parts.hostname)
-    except ValueError:
-        literal = None
-    if literal is not None and not literal.is_global:
-        msg = "The URL must not point at a private, loopback or link-local address."
-        raise InvalidConfigurationError(msg)
-    if parts.hostname.lower() in {"localhost", "localhost.localdomain"} or parts.hostname.lower().endswith(
-        (".localhost", ".internal", ".local")
-    ):
+    if destination.host == "localhost.localdomain" or destination.host.endswith(PRIVATE_NAME_SUFFIXES):
         msg = "The URL must point at a public host."
         raise InvalidConfigurationError(msg)
     return trimmed
