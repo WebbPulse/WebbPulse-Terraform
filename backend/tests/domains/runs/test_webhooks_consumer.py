@@ -737,3 +737,96 @@ def test_a_malformed_message_is_refused(settings):
     """A body lacking its event's fields parks on the dead letter queue."""
     with pytest.raises(MalformedDeliveryError):
         consume({"kind": WEBHOOK_KIND, "event": "push"}, settings)
+
+
+def rerun_message(delivery: str = "d-rerun", workspace: str | None = "a") -> dict[str, Any]:
+    """A re-run of pull request 7's head, received after `pr_message`, scoped to `workspace` when given."""
+    check = f"webbpulse-terraform/{workspace}" if workspace else "webbpulse-terraform"
+    return pr_message(delivery) | {
+        "rerun_check": check,
+        "rerun_workspace": workspace,
+        "received_at_ms": 1_790_000_060_000,
+    }
+
+
+def open_head(fake: FakeGitHub, head: str = HEAD_SHA, state: str = "open") -> None:
+    """Answer pull request 7 as open at `head`, mergeable, with one changed file."""
+    fake.pulls = [{"state": state, "head": {"sha": head}, "mergeable": True, "merge_commit_sha": MERGE_SHA}]
+    fake.files = [{"filename": "main.tf"}]
+
+
+@pytest.mark.usefixtures("state_machine")
+def test_a_workspace_check_rerun_plans_that_workspace_alone(settings, bind, github):
+    """Re-running `webbpulse-terraform/a` plans the same head on `a` and leaves `b` alone."""
+    a = bind("a")
+    bind("b")
+    open_head(github())
+    upload_id = consumed(rerun_message(), settings)
+    record = repositories.vcs_uploads(settings).get({"upload_id": upload_id}) or {}
+    assert record["rerun_workspace"] == "a"
+    [run_id] = ingested(settings, upload_id)
+    run = runs_service.get_run(run_id, settings=settings)
+    assert run["workspace_id"] == a["workspace_id"]
+    assert run["source"] == "vcs_pr"
+    assert run["vcs"]["head_sha"] == HEAD_SHA
+
+
+@pytest.mark.usefixtures("state_machine")
+def test_a_suite_rerun_replans_every_workspace(settings, bind, github):
+    """Re-running every check plans each workspace the pull request triggers."""
+    bind("a")
+    bind("b")
+    open_head(github())
+    assert len(ingested(settings, consumed(rerun_message(workspace=None), settings))) == 2
+
+
+@pytest.mark.usefixtures("state_machine")
+def test_a_rerun_supersedes_the_plan_it_replaces(settings, bind, github):
+    """The earlier plan of the same head is marked superseded by the re-run, so the aggregate counts the new one."""
+    bind("a")
+    fake = github()
+    open_head(fake)
+    [first] = ingested(settings, consumed(pr_message(), settings))
+    [second] = ingested(settings, consumed(rerun_message(), settings))
+    assert second > first
+    old = runs_service.get_run(first, settings=settings)
+    assert old["superseded_by"] == {"run_id": second, "sha": HEAD_SHA}
+    assert fake.tarball_fetches() == 2
+
+
+def test_a_rerun_of_a_commit_the_pull_request_moved_past_is_concluded_neutral(settings, bind, github, reported):
+    """A re-run of an old head plans nothing and its check turns neutral, naming the new head."""
+    bind("a")
+    fake = github()
+    open_head(fake, head="f" * 40)
+    fake.check_runs = [planned_check("a") | {"conclusion": "failure"}]
+    assert consume(rerun_message(), settings) is None
+    old, new = fake.checks_named("webbpulse-terraform/a")
+    assert new["head_sha"] == HEAD_SHA
+    assert new["status"] == "completed"
+    assert new["conclusion"] == "neutral"
+    assert new["output"]["title"] == webhooks.MOVED_ON_TITLE
+    assert "fffffff" in new["output"]["summary"]
+    assert old["output"]["title"] == reporting.SUPERSEDED.title
+    assert fake.tarball_fetches() == 0
+    assert reported == []
+
+
+def test_a_rerun_on_a_closed_pull_request_posts_nothing(settings, bind, github, reported):
+    """A closed pull request is not planned and its checks are left as they were."""
+    bind("a")
+    fake = github()
+    open_head(fake, state="closed")
+    assert consume(rerun_message(), settings) is None
+    assert fake.check_runs == []
+    assert reported == []
+
+
+def test_a_rerun_of_a_workspace_no_longer_planned_is_dropped(settings, bind, github, reported):
+    """A scoped re-run whose workspace the pull request no longer triggers neither plans nor rewrites the aggregate."""
+    bind("a", working_directory="infra")
+    fake = github()
+    open_head(fake)
+    assert consume(rerun_message(), settings) is None
+    assert reported == []
+    assert fake.tarball_fetches() == 0

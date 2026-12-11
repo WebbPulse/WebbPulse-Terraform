@@ -41,6 +41,12 @@ and every bound workspace the new base no longer plans has its check on the head
 replaced by a neutral one saying so, so no result planned against the old base is
 left standing.
 
+A re-run of one of the App's checks arrives as a pull request message naming the
+check. It plans the head again on a fresh upload, scoped to one workspace when a
+workspace check was re-run, and the older plans of that head are superseded the way a
+new commit supersedes them. A head the pull request has moved past is not planned:
+the re-run check concludes neutral, naming the new head.
+
 The upload id is derived from the delivery id, so a redelivered message lands on
 the same record and the same key, and one already written is not written again.
 """
@@ -119,6 +125,9 @@ BASE_CHANGED_OUTPUT: Final = CheckRunOutput(
 )
 """What a workspace's check says once the pull request's new base no longer plans it."""
 
+MOVED_ON_TITLE: Final = "Pull request has moved on"
+"""What a re-run check says when its commit is no longer the pull request's head."""
+
 sleep: Callable[[float], None] = time.sleep
 """How the merge state wait pauses. The seam the tests replace."""
 
@@ -163,7 +172,7 @@ def _record(upload_id: str, message: Mapping[str, Any], resolved: Mapping[str, A
     else:
         item["pr_number"] = int(message["pr_number"])
         item["head_sha"] = str(resolved["head_sha"])
-        for field in ("base_sha", "base_branch", "default_branch"):
+        for field in ("base_sha", "base_branch", "default_branch", "rerun_check", "rerun_workspace"):
             if message.get(field):
                 item[field] = str(message[field])
     return item
@@ -365,6 +374,51 @@ def retire_unplanned(
     return retired
 
 
+def report_moved_on(reader: reporting.GitHubReader, message: Mapping[str, Any]) -> bool:
+    """Conclude a re-run check neutral when its commit is no longer the open pull request's head.
+
+    GitHub never reopens a completed check run, so a new completed check of the same
+    name carries the neutral conclusion and the one re-run is retired to point at it.
+    A closed pull request, or one whose head is still the commit, is left alone.
+
+    Args:
+        reader: The App reader on the pull request's repository.
+        message: The parsed re-run delivery, naming the check and the commit it ran on.
+
+    Returns:
+        True when the check was concluded neutral.
+
+    Raises:
+        GitHubError: GitHub refused a read or a write, so SQS retries.
+    """
+    head = str(message["head_sha"])
+    name = str(message["rerun_check"])
+    pull = reader.client.get_pull_request(
+        reader.repository, int(message["pr_number"]), installation_id=reader.installation
+    )
+    if (pull.state or "open") != "open" or pull.head_sha == head:
+        return False
+    existing = reporting.find_check_run(reader, head, name, None)
+    reader.client.create_check_run(
+        reader.repository,
+        name=name,
+        head_sha=head,
+        status="completed",
+        conclusion="neutral",
+        output=CheckRunOutput(
+            title=MOVED_ON_TITLE,
+            summary=(
+                f"Pull request #{message['pr_number']} has moved on to {pull.head_sha[:7]}, "
+                f"so {head[:7]} is not planned again. Its checks on the new head are the ones that count."
+            ),
+        ),
+        installation_id=reader.installation,
+    )
+    if existing is not None:
+        reporting.retire_check_run(reader, existing[0])
+    return True
+
+
 def _pull_request_upload(upload_id: str, message: Mapping[str, Any]) -> dict[str, Any]:
     """The upload a pull request delivery names before any commit is resolved, reporting on its head."""
     upload: dict[str, Any] = {
@@ -526,6 +580,17 @@ def _ingest(reader: reporting.GitHubReader, item: dict[str, Any], paths: list[st
         )
 
 
+def _bound_workspaces(message: Mapping[str, Any], settings: Settings) -> list[dict[str, Any]]:
+    """The workspaces bound to the delivery's repository, recording its id on any that lack it."""
+    bound = workspace_vcs.bound_workspaces(str(message["repo"]), str(message["repository_id"]), settings=settings)
+    for workspace in bound:
+        if workspace.get("vcs_repository_id") is None:
+            workspace_vcs.record_repository_id(
+                str(workspace["workspace_id"]), str(message["repository_id"]), settings=settings
+            )
+    return bound
+
+
 def handle_record(record: Mapping[str, Any], *, settings: Settings | None = None) -> str | None:
     """Ingest one queued delivery. Returns the upload id, or `None` when it was dropped.
 
@@ -578,17 +643,16 @@ def _handle(message: Mapping[str, Any], upload_id: str, resolved_settings: Setti
             _log.info("Dropped a pull request that cannot merge.", extra={"event": "runs.webhook.unmergeable", **extra})
             return None
         if resolved is None:
+            if message.get("rerun_check") and report_moved_on(reader, message):
+                _log.info(
+                    "Refused a re-run of a commit the pull request has moved past.",
+                    extra={"event": "runs.webhook.rerun_moved_on", "check_name": message["rerun_check"], **extra},
+                )
+                return None
             _log.info("Dropped a delivery GitHub has moved past.", extra={"event": "runs.webhook.moot", **extra})
             return None
         item = _record(upload_id, message, resolved)
-        bound = workspace_vcs.bound_workspaces(
-            str(message["repo"]), str(message["repository_id"]), settings=resolved_settings
-        )
-        for workspace in bound:
-            if workspace.get("vcs_repository_id") is None:
-                workspace_vcs.record_repository_id(
-                    str(workspace["workspace_id"]), str(message["repository_id"]), settings=resolved_settings
-                )
+        bound = _bound_workspaces(message, resolved_settings)
         if message.get("base_changed"):
             retired = retire_unplanned(reader, bound, item, resolved["paths"])
             _log.info(
@@ -598,6 +662,12 @@ def _handle(message: Mapping[str, Any], upload_id: str, resolved_settings: Setti
         if message["event"] == PUSH and not _tracked(bound, str(message["branch"])):
             _log.info(
                 "Dropped a push to a branch no workspace tracks.", extra={"event": "runs.webhook.untracked", **extra}
+            )
+            return None
+        if item.get("rerun_workspace") and not _matched(bound, item, resolved["paths"]):
+            _log.info(
+                "Dropped a re-run of a workspace the pull request no longer plans.",
+                extra={"event": "runs.webhook.rerun_unmatched", "workspace": item["rerun_workspace"], **extra},
             )
             return None
         if not _matched(bound, item, resolved["paths"]):
@@ -631,6 +701,7 @@ __all__ = [
     "MAX_RECEIVES",
     "MAX_STACK_DEPTH",
     "MAX_TARBALL_BYTES",
+    "MOVED_ON_TITLE",
     "ArchiveRejectedError",
     "MergeStatePendingError",
     "TarballUnavailableError",
@@ -639,6 +710,7 @@ __all__ = [
     "handle_record",
     "repack",
     "report_dropped",
+    "report_moved_on",
     "resolve",
     "retire_unplanned",
     "stack_below",

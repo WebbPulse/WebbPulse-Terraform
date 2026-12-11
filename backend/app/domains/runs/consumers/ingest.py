@@ -194,7 +194,13 @@ def paths_match(patterns: Iterable[str], paths: list[str] | None) -> bool:
 
 
 def _eligible(workspace: Mapping[str, Any], upload: Mapping[str, Any]) -> bool:
-    """Whether this upload's event is one this workspace runs on."""
+    """Whether this upload's event is one this workspace runs on.
+
+    A re-run of one workspace's check (`rerun_workspace`) runs on that workspace alone.
+    """
+    scoped = upload.get("rerun_workspace")
+    if scoped and str(workspace.get("name", workspace.get("workspace_id"))) != str(scoped):
+        return False
     if upload["event"] == PUSH_EVENT:
         tracked = workspace.get("tracked_branch")
         return bool(tracked) and str(tracked) == str(upload.get("branch", ""))

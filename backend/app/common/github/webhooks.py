@@ -15,6 +15,12 @@ queue through `tag_message`, and the registry function reads it back with
 `parse_tag_message`; a published release goes the same way through
 `release_message` and `parse_release_message`. Both sides live here so the functions share the shape without
 importing each other.
+
+A person pressing "Re-run" on one of the App's `webbpulse-terraform` checks, or "Re-run
+all checks" on its suite, arrives as `check_run` or `check_suite` `rerequested`, which
+GitHub sends only to the App that owns the check. It is queued as the pull request
+message the check's head belongs to, so it plans again through the same path a push to
+the pull request takes, under the same fork rule.
 """
 
 from __future__ import annotations
@@ -64,6 +70,17 @@ PUSH: Final = "push"
 PULL_REQUEST: Final = "pull_request"
 PING: Final = "ping"
 RELEASE: Final = "release"
+CHECK_RUN: Final = "check_run"
+CHECK_SUITE: Final = "check_suite"
+
+RERUN_EVENTS: Final = frozenset({CHECK_RUN, CHECK_SUITE})
+"""The check events a person's "Re-run" arrives as."""
+
+REREQUESTED: Final = "rerequested"
+"""The check action GitHub sends the owning App when a person asks for its check again."""
+
+CHECK_NAME: Final = "webbpulse-terraform"
+"""The aggregate check's name, and the prefix of every workspace check the App posts."""
 
 PULL_REQUEST_ACTIONS: Final = frozenset({"opened", "synchronize", "reopened"})
 """The pull request actions that change what a speculative plan would read."""
@@ -83,6 +100,8 @@ EVENT_TIME_FIELDS: Final = {
     PUSH: ("repository", "pushed_at"),
     PULL_REQUEST: ("pull_request", "updated_at"),
     RELEASE: ("release", "published_at"),
+    CHECK_RUN: ("check_run", "completed_at"),
+    CHECK_SUITE: ("check_suite", "updated_at"),
 }
 """Where each acted on event carries the time GitHub recorded it."""
 
@@ -153,7 +172,8 @@ def delivery_message(event: str, delivery: str, payload: Mapping[str, Any]) -> d
     on. A base branch change is marked `base_changed`, so the consumer also retires the
     checks of workspaces the new base no longer plans; a title or body edit is ignored.
     A pull request from a fork is ignored, because its speculative plan would run fork
-    code under the workspace's run role.
+    code under the workspace's run role. A re-run of one of the App's checks is queued
+    as its pull request's message, through `rerun_message`.
     """
     if not _DELIVERY.match(delivery):
         return None
@@ -170,33 +190,132 @@ def delivery_message(event: str, delivery: str, payload: Mapping[str, Any]) -> d
             return None
         return {**base, "ref": ref, "sha": sha, "branch": branch.group("branch"), "paths": _push_paths(payload)}
     if event == PULL_REQUEST:
-        base_changed = _base_changed(payload)
-        if str(payload.get("action")) not in PULL_REQUEST_ACTIONS and not base_changed:
-            return None
-        pull = payload.get("pull_request") or {}
-        head = pull.get("head") or {}
-        base_ref = pull.get("base") or {}
-        head_repository = (head.get("repo") or {}).get("id")
-        if str(head_repository or "") != base["repository_id"]:
-            _log.info(
-                "Ignored a pull request from a fork.", extra={"event": "github.webhook.fork", "delivery": delivery}
-            )
-            return None
-        number = pull.get("number") or payload.get("number")
-        head_sha = str(head.get("sha") or "")
-        if not isinstance(number, int) or number <= 0 or not _SHA.match(head_sha):
-            return None
-        return {
-            **base,
-            "ref": f"refs/pull/{number}/merge",
-            "pr_number": number,
-            "head_sha": head_sha,
-            "base_sha": str(base_ref.get("sha") or "") or None,
-            "base_branch": str(base_ref.get("ref") or "") or None,
-            "default_branch": str((payload.get("repository") or {}).get("default_branch") or "") or None,
-            "base_changed": base_changed,
-        }
+        return _pull_request_message(delivery, base, payload)
+    if event in RERUN_EVENTS:
+        return rerun_message(event, delivery, base, payload)
     return None
+
+
+def _pull_request_message(delivery: str, base: Mapping[str, Any], payload: Mapping[str, Any]) -> dict[str, Any] | None:
+    """The queued message for a pull request delivery, or `None` when the bridge ignores it."""
+    base_changed = _base_changed(payload)
+    if str(payload.get("action")) not in PULL_REQUEST_ACTIONS and not base_changed:
+        return None
+    pull = payload.get("pull_request") or {}
+    head = pull.get("head") or {}
+    base_ref = pull.get("base") or {}
+    head_repository = (head.get("repo") or {}).get("id")
+    if str(head_repository or "") != base["repository_id"]:
+        _log.info("Ignored a pull request from a fork.", extra={"event": "github.webhook.fork", "delivery": delivery})
+        return None
+    number = pull.get("number") or payload.get("number")
+    head_sha = str(head.get("sha") or "")
+    if not isinstance(number, int) or number <= 0 or not _SHA.match(head_sha):
+        return None
+    return {
+        **base,
+        "ref": f"refs/pull/{number}/merge",
+        "pr_number": number,
+        "head_sha": head_sha,
+        "base_sha": str(base_ref.get("sha") or "") or None,
+        "base_branch": str(base_ref.get("ref") or "") or None,
+        "default_branch": str((payload.get("repository") or {}).get("default_branch") or "") or None,
+        "base_changed": base_changed,
+    }
+
+
+def _rerun_check(event: str, check: Mapping[str, Any]) -> tuple[str, str | None] | None:
+    """The check a re-run names and the workspace it is scoped to, or `None` for another App's check.
+
+    A workspace check `webbpulse-terraform/<name>` scopes the re-run to that workspace;
+    the aggregate, or the whole suite, re-plans every workspace the pull request triggers.
+    """
+    if event == CHECK_SUITE:
+        return CHECK_NAME, None
+    name = str(check.get("name") or "")
+    if name == CHECK_NAME:
+        return name, None
+    workspace = name.removeprefix(f"{CHECK_NAME}/")
+    if workspace == name or not workspace:
+        return None
+    return name, workspace
+
+
+def _rerun_pull(check: Mapping[str, Any], repository_id: str, head_sha: str) -> Mapping[str, Any] | None:
+    """The pull request of the same repository a re-run check belongs to, or `None` when there is none.
+
+    GitHub lists no pull request for a check whose head is a fork's branch, and one
+    whose head or base is another repository is never taken, so a fork's code is never
+    planned. The pull request whose head is still the check's commit is preferred; any
+    other is taken so the consumer can say the pull request has moved on.
+    """
+    same: list[Mapping[str, Any]] = []
+    for pull in check.get("pull_requests") or []:
+        if not isinstance(pull, Mapping):
+            continue
+        head = pull.get("head") or {}
+        base = pull.get("base") or {}
+        if str((head.get("repo") or {}).get("id") or "") != repository_id:
+            continue
+        if str((base.get("repo") or {}).get("id") or "") != repository_id:
+            continue
+        if isinstance(pull.get("number"), int) and pull["number"] > 0:
+            same.append(pull)
+    return next((pull for pull in same if str((pull.get("head") or {}).get("sha")) == head_sha), None) or (
+        same[0] if same else None
+    )
+
+
+def rerun_message(
+    event: str, delivery: str, base: Mapping[str, Any], payload: Mapping[str, Any]
+) -> dict[str, Any] | None:
+    """The pull request message a `rerequested` check or suite queues, or `None` when there is nothing to re-plan.
+
+    The message plans the check's head again on a fresh upload, `rerun_check` naming
+    the check asked for and `rerun_workspace` the one workspace a workspace check
+    scopes it to. Any other action, a check another App posted, a head that is not a
+    commit, and a check with no pull request of the same repository are ignored.
+
+    Args:
+        event: `check_run` or `check_suite`.
+        delivery: The delivery id.
+        base: The fields every message carries.
+        payload: The signed delivery.
+
+    Returns:
+        The queued message, or `None`.
+    """
+    if str(payload.get("action")) != REREQUESTED:
+        return None
+    check = payload.get(event)
+    if not isinstance(check, Mapping):
+        return None
+    named = _rerun_check(event, check)
+    head_sha = str(check.get("head_sha") or "")
+    if named is None or not _SHA.match(head_sha):
+        return None
+    pull = _rerun_pull(check, str(base["repository_id"]), head_sha)
+    if pull is None:
+        _log.info(
+            "Ignored a re-run with no pull request of the same repository.",
+            extra={"event": "github.webhook.rerun_unplannable", "delivery": delivery},
+        )
+        return None
+    number = int(pull["number"])
+    base_ref = pull.get("base") or {}
+    return {
+        **base,
+        "event": PULL_REQUEST,
+        "ref": f"refs/pull/{number}/merge",
+        "pr_number": number,
+        "head_sha": head_sha,
+        "base_sha": str(base_ref.get("sha") or "") or None,
+        "base_branch": str(base_ref.get("ref") or "") or None,
+        "default_branch": str((payload.get("repository") or {}).get("default_branch") or "") or None,
+        "base_changed": False,
+        "rerun_check": named[0],
+        "rerun_workspace": named[1],
+    }
 
 
 def _base_changed(payload: Mapping[str, Any]) -> bool:
@@ -387,6 +506,9 @@ def parse_message(record: Mapping[str, Any]) -> dict[str, Any]:
 
 
 __all__ = [
+    "CHECK_NAME",
+    "CHECK_RUN",
+    "CHECK_SUITE",
     "DELIVERY_HEADER",
     "EDITED",
     "EVENT_HEADER",
@@ -396,6 +518,8 @@ __all__ = [
     "PUSH",
     "RELEASE",
     "RELEASE_KIND",
+    "REREQUESTED",
+    "RERUN_EVENTS",
     "SIGNATURE_HEADER",
     "TAG_KIND",
     "WEBHOOK_KIND",
@@ -406,6 +530,7 @@ __all__ = [
     "parse_release_message",
     "parse_tag_message",
     "release_message",
+    "rerun_message",
     "semver_version",
     "tag_message",
     "webhook_secret",
