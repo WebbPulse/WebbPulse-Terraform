@@ -358,7 +358,9 @@ jobs:
     name: Dependency pins
     permissions:
       contents: read
-    uses: WebbPulse/.github/.github/workflows/dependency-pins.yml@v3
+    uses: WebbPulse/.github/.github/workflows/dependency-pins.yml@e754c2053e5b6411c0ab7faf47aa1f2dfb898dff # v3.54.0
+    with:
+      tooling-ref: e754c2053e5b6411c0ab7faf47aa1f2dfb898dff
 
   standards:
     name: Standards
@@ -387,7 +389,7 @@ jobs:
     if: always()
     steps:
       - name: Fail unless every upstream job passed, and every job whose area changed ran
-        uses: WebbPulse/.github/actions/all-needs-passed@v3
+        uses: WebbPulse/.github/actions/all-needs-passed@e754c2053e5b6411c0ab7faf47aa1f2dfb898dff # v3.54.0
         with:
           needs-json: ${{ toJSON(needs) }}
           required-when-changed: |
