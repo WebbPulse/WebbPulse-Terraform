@@ -34,6 +34,8 @@ from app.models import (
 from tests.conftest import (
     LOG_GROUP,
     PLAN_JSON_NO_CHANGES,
+    PLAN_JSON_OUTPUTS_ONLY,
+    PLAN_JSON_UNCHANGED_OUTPUTS,
     PLAN_JSON_WITH_CHANGES,
     PROVIDER_SECRET_ACCESS_KEY,
     PROVIDER_SESSION_TOKEN,
@@ -227,6 +229,20 @@ def test_parse_changes_counts_each_action() -> None:
 def test_parse_changes_on_an_empty_plan() -> None:
     """An empty resource_changes list is no changes."""
     changes, has_changes = parse_changes(json.dumps(PLAN_JSON_NO_CHANGES))
+    assert changes.model_dump() == {"add": 0, "change": 0, "destroy": 0}
+    assert has_changes is False
+
+
+def test_parse_changes_counts_a_changed_output_as_a_change() -> None:
+    """A plan that only adds an output has changes, though it counts no resources."""
+    changes, has_changes = parse_changes(json.dumps(PLAN_JSON_OUTPUTS_ONLY))
+    assert changes.model_dump() == {"add": 0, "change": 0, "destroy": 0}
+    assert has_changes is True
+
+
+def test_parse_changes_ignores_unchanged_outputs() -> None:
+    """Outputs whose only action is no-op are not changes."""
+    changes, has_changes = parse_changes(json.dumps(PLAN_JSON_UNCHANGED_OUTPUTS))
     assert changes.model_dump() == {"add": 0, "change": 0, "destroy": 0}
     assert has_changes is False
 

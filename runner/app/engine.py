@@ -489,29 +489,31 @@ def build_environment(
     return environment
 
 
-def parse_changes(plan_json: str) -> tuple[Changes, bool]:  # noqa: C901
-    """Count adds, changes and destroys from the plan JSON's resource_changes."""
-    try:
-        document: object = json.loads(plan_json)
-    except json.JSONDecodeError:
-        return Changes(), False
-    if not isinstance(document, dict):
-        return Changes(), False
-    entries: object = cast("dict[str, object]", document).get("resource_changes")
+def _actions(change_block: object) -> list[object] | None:
+    """The `actions` list of one plan JSON change object, or `None` when it has none."""
+    if not isinstance(change_block, dict):
+        return None
+    raw_actions: object = cast("dict[str, object]", change_block).get("actions")
+    if not isinstance(raw_actions, list):
+        return None
+    return cast("list[object]", raw_actions)
+
+
+def _resource_actions(entry: object) -> list[object] | None:
+    """The actions of one `resource_changes` entry, which nests its change object under `change`."""
+    if not isinstance(entry, dict):
+        return None
+    return _actions(cast("dict[str, object]", entry).get("change"))
+
+
+def _count_resources(entries: object) -> Changes:
+    """Count adds, changes and destroys across the plan JSON's `resource_changes` entries."""
     if not isinstance(entries, list):
-        return Changes(), False
+        return Changes()
     add = change = destroy = 0
-    for raw_entry in cast("list[object]", entries):
-        if not isinstance(raw_entry, dict):
-            continue
-        change_block: object = cast("dict[str, object]", raw_entry).get("change")
-        if not isinstance(change_block, dict):
-            continue
-        raw_actions: object = cast("dict[str, object]", change_block).get("actions")
-        if not isinstance(raw_actions, list):
-            continue
-        actions = cast("list[object]", raw_actions)
-        if actions in (["no-op"], ["read"]):
+    for entry in cast("list[object]", entries):
+        actions = _resource_actions(entry)
+        if actions is None or actions in (["no-op"], ["read"]):
             continue
         if actions == ["create"]:
             add += 1
@@ -522,8 +524,44 @@ def parse_changes(plan_json: str) -> tuple[Changes, bool]:  # noqa: C901
         elif "create" in actions and "delete" in actions:
             add += 1
             destroy += 1
-    counts = Changes(add=add, change=change, destroy=destroy)
-    return counts, bool(add or change or destroy)
+    return Changes(add=add, change=change, destroy=destroy)
+
+
+def _outputs_change(entries: object) -> bool:
+    """Whether any change object of the plan JSON's `output_changes` map does something other than `no-op`."""
+    if not isinstance(entries, dict):
+        return False
+    for entry in cast("dict[str, object]", entries).values():
+        actions = _actions(entry)
+        if actions is not None and actions != ["no-op"]:
+            return True
+    return False
+
+
+def parse_changes(plan_json: str) -> tuple[Changes, bool]:
+    """Count resource changes from a plan's JSON and say whether the plan changes anything.
+
+    Terraform omits `resource_changes` from a plan that changes no resource, and a
+    plan that changes only root module outputs still has changes: applying it is
+    what writes those outputs to state.
+
+    Args:
+        plan_json: The engine's `show -json` rendering of the saved plan.
+
+    Returns:
+        The add, change and destroy counts from `resource_changes`, and whether a
+        resource or an output changes. Unparseable JSON counts as no changes.
+    """
+    try:
+        document: object = json.loads(plan_json)
+    except json.JSONDecodeError:
+        return Changes(), False
+    if not isinstance(document, dict):
+        return Changes(), False
+    plan = cast("dict[str, object]", document)
+    counts = _count_resources(plan.get("resource_changes"))
+    resources_change = bool(counts.add or counts.change or counts.destroy)
+    return counts, resources_change or _outputs_change(plan.get("output_changes"))
 
 
 def parse_apply_changes(lines: Sequence[str]) -> Changes | None:

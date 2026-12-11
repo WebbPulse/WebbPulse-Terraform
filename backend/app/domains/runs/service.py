@@ -1486,6 +1486,10 @@ def record_phase_result(
     successful plan finishes the run when it was `plan_only` or found no changes,
     and otherwise leaves it `awaiting_confirmation` for a human.
 
+    A plan has changes when the runner says so or when it counts a resource
+    change, so a plan changing only outputs applies. The verdict is stored as
+    `has_changes`, because the counts alone cannot show it.
+
     `changes` stays what the plan found. An apply's counts go to `apply_changes`
     instead, so the run keeps the plan it confirmed next to what the apply did.
 
@@ -1532,11 +1536,18 @@ def record_phase_result(
     if phase == "apply":
         return finish_run(run_id, "applied", apply_changes=changes, settings=resolved)
 
-    has_changes = any(int(changes.get(field, 0)) for field in ("add", "change", "destroy"))
+    counted = any(int(changes.get(field, 0)) for field in ("add", "change", "destroy"))
+    has_changes = bool(result.get("has_changes")) or counted
     if bool(run.get("plan_only", False)) or not has_changes:
-        return finish_run(run_id, "planned_and_finished", changes=changes, settings=resolved)
+        return finish_run(
+            run_id,
+            "planned_and_finished",
+            changes=changes,
+            extra={"has_changes": has_changes},
+            settings=resolved,
+        )
 
-    changes_update: dict[str, Any] = {"status": "awaiting_confirmation", "changes": changes}
+    changes_update: dict[str, Any] = {"status": "awaiting_confirmation", "changes": changes, "has_changes": True}
     saved = bool(run.get("save_plan", False))
     if saved:
         try:
