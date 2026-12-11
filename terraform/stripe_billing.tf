@@ -40,12 +40,37 @@ locals {
   stripe_webhook_secret_parameter_name = "/${local.prefix}/stripe/webhook-signing-secret"
   stripe_webhook_url                   = "${trimsuffix(local.api_url, "/")}/api/v1/billing/stripe/webhook"
 
+  stripe_plan = {
+    base_cents_per_month             = 2000
+    included_resources               = 500
+    concurrent_runs                  = 2
+    seats                            = 5
+    overage_cents_per_resource_month = 10
+    hours_per_billed_resource_month  = 730
+    longest_month_hours              = 744
+  }
+
+  stripe_included_resource_hours = local.stripe_plan.included_resources * local.stripe_plan.longest_month_hours
+
+  stripe_overage_cents_per_resource_hour = format("%.12f", local.stripe_plan.overage_cents_per_resource_month / local.stripe_plan.hours_per_billed_resource_month)
+
   stripe_products = {
     plan = {
       name        = "WebbPulse Terraform"
       description = "Hosted Terraform control plane: remote state, plans and applies on managed runners, and VCS-driven workspaces."
       tax_code    = "txcd_10103001"
       url         = "https://${local.host}"
+      marketing_features = [
+        "${local.stripe_plan.included_resources} resources under management included",
+        "${local.stripe_plan.concurrent_runs} concurrent runs",
+        "${local.stripe_plan.seats} seats",
+        "$0.10 per additional resource per month, billed by the hour",
+      ]
+      metadata = {
+        included_resources = tostring(local.stripe_plan.included_resources)
+        concurrent_runs    = tostring(local.stripe_plan.concurrent_runs)
+        seats              = tostring(local.stripe_plan.seats)
+      }
     }
   }
 
@@ -64,7 +89,26 @@ locals {
     }
   }
 
-  stripe_prices = {}
+  stripe_prices = {
+    plan_monthly = {
+      product     = "plan"
+      nickname    = "WebbPulse Terraform monthly"
+      lookup_key  = "tf_plan_monthly"
+      unit_amount = local.stripe_plan.base_cents_per_month
+      recurring   = { interval = "month" }
+    }
+    resource_hours_overage = {
+      product    = "plan"
+      nickname   = "Resources under management above ${local.stripe_plan.included_resources}"
+      lookup_key = "tf_resource_hours_overage"
+      tiers_mode = "graduated"
+      tiers = [
+        { up_to = tostring(local.stripe_included_resource_hours), unit_amount = 0 },
+        { up_to = "inf", unit_amount_decimal = local.stripe_overage_cents_per_resource_hour },
+      ]
+      recurring = { interval = "month", meter = "resource_hours" }
+    }
+  }
 
   stripe_portal = {
     headline             = "Manage your WebbPulse Terraform subscription"
