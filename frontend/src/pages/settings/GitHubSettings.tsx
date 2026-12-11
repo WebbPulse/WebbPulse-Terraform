@@ -1,5 +1,6 @@
 /** Global settings for GitHub: create the App, point its webhook here, install it and see what it reaches. Admin only. */
 
+import { Dialog } from '@webbpulse/ui';
 import { useState } from 'react';
 import {
   useMutationWithRefetch,
@@ -17,7 +18,6 @@ import {
 import {
   Button,
   CopyButton,
-  Dialog,
   EmptyState,
   ErrorNotice,
   Field,
@@ -599,8 +599,11 @@ function Installations({ app }: { app: GitHubAppStatus }): React.ReactElement {
       )}
       <Dialog
         open={removing !== null}
-        onClose={() => {
-          setRemoving(null);
+        hideClose
+        onOpenChange={(next) => {
+          if (!next) {
+            setRemoving(null);
+          }
         }}
         title="Remove this installation?"
         description="This only forgets it here. The App stays installed on GitHub until it is uninstalled there."

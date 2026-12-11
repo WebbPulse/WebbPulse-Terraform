@@ -1,5 +1,6 @@
 /** Account settings for API keys: list the caller's keys, mint one and revoke one. */
 
+import { Dialog } from '@webbpulse/ui';
 import { useState } from 'react';
 import {
   useMutationWithRefetch,
@@ -16,7 +17,6 @@ import {
 import {
   Button,
   CopyButton,
-  Dialog,
   EmptyState,
   ErrorNotice,
   Field,
@@ -335,7 +335,12 @@ function CreateKeyDialog({
   return (
     <Dialog
       open
-      onClose={onClose}
+      hideClose
+      onOpenChange={(next) => {
+        if (!next) {
+          onClose();
+        }
+      }}
       title="Create an API key"
       description="The key acts as you. Its secret is shown once, right after it is created."
     >
@@ -491,7 +496,12 @@ function RevokeKeyDialog({
   return (
     <Dialog
       open
-      onClose={onClose}
+      hideClose
+      onOpenChange={(next) => {
+        if (!next) {
+          onClose();
+        }
+      }}
       title="Revoke API key"
       description="Anything using this key stops working on its next request. This cannot be undone."
     >

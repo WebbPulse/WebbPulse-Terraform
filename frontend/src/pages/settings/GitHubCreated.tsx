@@ -1,11 +1,12 @@
 /** Where GitHub returns after creating the App: store its credentials, then finish setup. */
 
+import { Spinner } from '@webbpulse/ui';
 import { useCallback } from 'react';
 import { Link } from 'react-router-dom';
 import { useMutationWithRefetch } from '@webbpulse/api-client/react';
 
 import { api, type GitHubAppStatus } from '../../api';
-import { Button, ErrorNotice, PageHeader, Spinner } from '../../components';
+import { Button, ErrorNotice, PageHeader } from '../../components';
 import { FinishSetup } from './FinishSetup';
 import { GITHUB_APP_KEY } from './GitHubSettings';
 import { goTo } from './githubNavigation';
@@ -38,7 +39,7 @@ export function GitHubCreated(): React.ReactElement {
       <PageHeader title="Finish setup" crumbs={CRUMBS} />
       {result.isLoading ? (
         <div className="flex items-center gap-2 text-sm text-text-faint">
-          <Spinner label="Storing the App credentials" className="size-4" />
+          <Spinner label="Storing the App credentials" size="sm" />
           Storing the App credentials
         </div>
       ) : result.data === null ? (

@@ -1,11 +1,12 @@
 /** Every run across every workspace, newest first. */
 
+import { Spinner } from '@webbpulse/ui';
 import { usePolledQuery } from '@webbpulse/api-client/react';
 import { useQueryAuth } from '@webbpulse/auth/react';
 
 import { api, type Run } from '../api';
 import { listRunHistory } from '../api/runHistory';
-import { ErrorNotice, PageHeader, RunList, Spinner } from '../components';
+import { ErrorNotice, PageHeader, RunList } from '../components';
 
 /** The runs and the names of the workspaces they belong to. */
 interface EveryRun {
@@ -46,7 +47,7 @@ export function Runs(): React.ReactElement {
       <ErrorNotice error={query.error} />
       {query.isLoading ? (
         <div className="flex items-center gap-2 text-sm text-text-faint">
-          <Spinner label="Loading runs" className="size-4" />
+          <Spinner label="Loading runs" size="sm" />
           Loading runs
         </div>
       ) : (

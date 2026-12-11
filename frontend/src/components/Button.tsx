@@ -1,9 +1,9 @@
 /** The one button, in the few variants the app needs. */
 
+import { Spinner } from '@webbpulse/ui';
 import type { ButtonHTMLAttributes, ReactNode } from 'react';
 
 import { buttonClass, type ButtonVariant } from './buttonClass';
-import { Spinner } from './Spinner';
 
 export type { ButtonVariant } from './buttonClass';
 
@@ -37,7 +37,7 @@ export function Button({
       className={`${buttonClass(variant, size)} ${className}`}
       {...rest}
     >
-      {busy ? <Spinner label={busyLabel} className="size-3.5" /> : null}
+      {busy ? <Spinner label={busyLabel} size="sm" /> : null}
       {children}
     </button>
   );

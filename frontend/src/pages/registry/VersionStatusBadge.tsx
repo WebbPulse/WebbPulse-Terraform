@@ -1,7 +1,9 @@
 /** The pill that says where a module version's publishing stands. */
 
+import { Badge } from '@webbpulse/ui';
+
 import type { ModuleVersionStatus } from '../../api';
-import { STATUS_CLASSES, STATUS_LABELS } from './moduleText';
+import { STATUS_LABELS, STATUS_VARIANTS } from './moduleText';
 
 /** A tone-soft pill for one version status. */
 export function VersionStatusBadge({
@@ -10,12 +12,12 @@ export function VersionStatusBadge({
   status: ModuleVersionStatus;
 }): React.ReactElement {
   return (
-    <span
+    <Badge
+      variant={STATUS_VARIANTS[status]}
       data-testid="version-status"
       data-status={status}
-      className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-medium whitespace-nowrap ${STATUS_CLASSES[status]}`}
     >
       {STATUS_LABELS[status]}
-    </span>
+    </Badge>
   );
 }

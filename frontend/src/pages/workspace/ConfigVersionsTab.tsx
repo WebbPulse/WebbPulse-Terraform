@@ -1,5 +1,6 @@
 /** The configuration versions list: upload a tarball, then start a run from it. */
 
+import { Spinner } from '@webbpulse/ui';
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { invalidateQueries } from '@webbpulse/api-client/react';
@@ -17,7 +18,6 @@ import {
   EmptyState,
   ErrorNotice,
   RelativeTime,
-  Spinner,
   Table,
   Td,
   Th,
@@ -68,7 +68,7 @@ export function ConfigVersionsTab({
       )}
       {isLoading ? (
         <div className="flex items-center gap-2 text-sm text-text-faint">
-          <Spinner label="Loading configuration versions" className="size-4" />
+          <Spinner label="Loading configuration versions" size="sm" />
           Loading configuration versions
         </div>
       ) : (
@@ -213,7 +213,7 @@ function StartRunButtons({
   return (
     <span className="inline-flex flex-wrap items-center justify-end gap-2">
       <ErrorNotice error={error} />
-      {busy ? <Spinner label="Starting the run" className="size-3.5" /> : null}
+      {busy ? <Spinner label="Starting the run" size="sm" /> : null}
       <Button
         size="sm"
         disabled={busy || !connected}

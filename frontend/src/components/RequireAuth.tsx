@@ -1,5 +1,6 @@
 /** The route guard every authenticated route sits behind. */
 
+import { Spinner } from '@webbpulse/ui';
 import { Navigate, useLocation } from 'react-router-dom';
 import { useAuth } from '@webbpulse/auth/react';
 import { useEffect, useMemo, type ReactNode } from 'react';
@@ -12,7 +13,6 @@ import {
   type DeviceHandOff,
   type ReturnState,
 } from './returnPath';
-import { Spinner } from './Spinner';
 
 /** Props for {@link RequireAuth}. */
 export interface RequireAuthProps {

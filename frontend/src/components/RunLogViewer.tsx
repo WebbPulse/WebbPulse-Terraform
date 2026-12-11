@@ -1,12 +1,12 @@
 /** The log viewer, tailing one phase of a run's CloudWatch stream. */
 
+import { Spinner } from '@webbpulse/ui';
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { api, type RunLogLine, type RunPhase } from '../api';
 import { Button } from './Button';
 import { CopyButton } from './CopyButton';
 import { ErrorNotice } from './ErrorNotice';
-import { Spinner } from './Spinner';
 
 /** Props for {@link RunLogViewer}. */
 export interface RunLogViewerProps {
@@ -190,7 +190,8 @@ export function RunLogViewer({
           <div className="flex items-center gap-2 px-3 pb-3 text-xs text-code-muted">
             <Spinner
               label="Loading the logs"
-              className="size-3.5 border-code-line border-t-code-text"
+              size="sm"
+              className="text-code-text [--wp-color-border:var(--color-code-line)]"
             />
             Loading the logs
           </div>

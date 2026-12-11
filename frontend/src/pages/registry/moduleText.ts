@@ -1,5 +1,7 @@
 /** The addresses, snippets and labels the registry pages share. */
 
+import type { BadgeVariant } from '@webbpulse/ui';
+
 import type { Module, ModuleVersion, ModuleVersionStatus } from '../../api';
 
 /** The refetch key of the module list. */
@@ -82,11 +84,11 @@ export function hasPending(versions: readonly ModuleVersion[]): boolean {
   return versions.some((version) => version.status === 'pending');
 }
 
-/** The pill classes for each version status. */
-export const STATUS_CLASSES: Record<ModuleVersionStatus, string> = {
-  published: 'border-success-line bg-success-soft text-success',
-  pending: 'border-running-line bg-running-soft text-running',
-  failed: 'border-danger-line bg-danger-soft text-danger',
+/** The shared badge variant for each version status. */
+export const STATUS_VARIANTS: Record<ModuleVersionStatus, BadgeVariant> = {
+  published: 'success',
+  pending: 'info',
+  failed: 'destructive',
 };
 
 /** The label for each version status. */

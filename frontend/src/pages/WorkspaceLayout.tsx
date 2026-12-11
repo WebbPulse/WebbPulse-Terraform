@@ -1,5 +1,6 @@
 /** The frame every workspace page shares: its header, its queries and its routes. */
 
+import { Spinner } from '@webbpulse/ui';
 import { useEffect, useRef, useState } from 'react';
 import { Outlet, useParams } from 'react-router-dom';
 import { invalidateQueries, usePolledQuery } from '@webbpulse/api-client/react';
@@ -22,7 +23,6 @@ import {
   ErrorNotice,
   PageHeader,
   RelativeTime,
-  Spinner,
   useWorkspaceNav,
 } from '../components';
 import { useRunRoleCheck, useSwitchToVerifiedRole } from './useRunRoleCheck';
@@ -89,7 +89,7 @@ export function WorkspaceLayout(): React.ReactElement {
   if (query.isLoading) {
     return (
       <div className="flex items-center gap-2 text-sm text-text-faint">
-        <Spinner label="Loading the workspace" className="size-4" />
+        <Spinner label="Loading the workspace" size="sm" />
         Loading the workspace
       </div>
     );

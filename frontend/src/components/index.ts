@@ -9,7 +9,6 @@ export { buttonClass } from './buttonClass';
 export { CodeBlock, type CodeBlockProps } from './CodeBlock';
 export { CopyButton, type CopyButtonProps } from './CopyButton';
 export { DestroyBadge, type DestroyBadgeProps } from './DestroyBadge';
-export { Dialog, type DialogProps } from './Dialog';
 export { Disclosure, type DisclosureProps } from './Disclosure';
 export { EmptyState, type EmptyStateProps } from './EmptyState';
 export { ErrorNotice, type ErrorNoticeProps } from './ErrorNotice';
@@ -91,7 +90,6 @@ export {
   type Segment,
   type SegmentedControlProps,
 } from './SegmentedControl';
-export { Spinner, type SpinnerProps } from './Spinner';
 export {
   ConfirmIdentityDialog,
   StepUpBoundary,
@@ -102,7 +100,6 @@ export {
 } from './StepUpBoundary';
 export { StateBadge, type StateBadgeProps } from './StateBadge';
 export { Table, Td, Th, Tr, type TableProps, type TrProps } from './Table';
-export { Tabs, type TabItem, type TabsProps } from './Tabs';
 export { useNow } from './useNow';
 export { WorkspaceNav, type WorkspaceNavProps } from './WorkspaceNav';
 export {

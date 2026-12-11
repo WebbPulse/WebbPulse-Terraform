@@ -1,5 +1,6 @@
 /** The destroy plan section of the destruction and deletion page. */
 
+import { Dialog } from '@webbpulse/ui';
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { invalidateQueries } from '@webbpulse/api-client/react';
@@ -7,7 +8,6 @@ import { invalidateQueries } from '@webbpulse/api-client/react';
 import { RUN_ROLE_MISSING_MESSAGE, api, isRunRoleMissing } from '../../../api';
 import {
   Button,
-  Dialog,
   ErrorNotice,
   Field,
   INPUT_CLASS,
@@ -48,8 +48,11 @@ export function DestroyPlanSection(): React.ReactElement {
       {confirming && latest !== null ? (
         <Dialog
           open
-          onClose={() => {
-            setConfirming(false);
+          hideClose
+          onOpenChange={(next) => {
+            if (!next) {
+              setConfirming(false);
+            }
           }}
           title="Queue destroy plan"
           description="The plan destroys every resource this workspace manages once confirmed."

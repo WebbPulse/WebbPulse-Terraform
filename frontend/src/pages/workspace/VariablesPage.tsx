@@ -1,5 +1,6 @@
 /** The variables page: the table, and an inline form that adds or edits one. */
 
+import { Spinner } from '@webbpulse/ui';
 import { useState } from 'react';
 import {
   useMutationWithRefetch,
@@ -19,7 +20,6 @@ import {
   ErrorNotice,
   Field,
   INPUT_CLASS,
-  Spinner,
   Table,
   Td,
   Th,
@@ -89,7 +89,7 @@ export function VariablesPage(): React.ReactElement {
         )}
         {query.isLoading ? (
           <div className="flex items-center gap-2 text-sm text-text-faint">
-            <Spinner label="Loading variables" className="size-4" />
+            <Spinner label="Loading variables" size="sm" />
             Loading variables
           </div>
         ) : (

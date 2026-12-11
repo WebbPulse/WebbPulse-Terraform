@@ -1,5 +1,6 @@
 /** The run page: its header, its progress, its plan and its raw logs. */
 
+import { Dialog, Spinner, Tabs } from '@webbpulse/ui';
 import { useCallback, useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 
@@ -16,7 +17,6 @@ import { fetchRunPlan, type RunPlan } from '../api/runPlan';
 import {
   Button,
   DestroyBadge,
-  Dialog,
   ErrorNotice,
   Field,
   INPUT_CLASS,
@@ -27,9 +27,7 @@ import {
   RunLogs,
   RunSourceLine,
   RunTimeline,
-  Spinner,
   StateBadge,
-  Tabs,
   elapsedBetween,
   formatDuration,
   isDestroyRun,
@@ -54,7 +52,7 @@ export function RunDetail(): React.ReactElement {
   if (query.isLoading) {
     return (
       <div className="flex items-center gap-2 text-sm text-text-faint">
-        <Spinner label="Loading the run" className="size-4" />
+        <Spinner label="Loading the run" size="sm" />
         Loading the run
       </div>
     );
@@ -143,20 +141,27 @@ function RunBody({
           <Tabs<BodyTab>
             label="Run views"
             value={tab}
-            onChange={setTab}
+            onValueChange={setTab}
             tabs={[
-              { id: 'plan', label: 'Plan' },
-              { id: 'log', label: 'Raw log' },
+              {
+                value: 'plan',
+                label: 'Plan',
+                content: (
+                  <PlanPanel run={run} planStatus={plan} decision={decision} />
+                ),
+              },
+              {
+                value: 'log',
+                label: 'Raw log',
+                content: (
+                  <>
+                    {decision}
+                    <RunLogs run={run} />
+                  </>
+                ),
+              },
             ]}
           />
-          {tab === 'plan' ? (
-            <PlanPanel run={run} planStatus={plan} decision={decision} />
-          ) : (
-            <>
-              {decision}
-              <RunLogs run={run} />
-            </>
-          )}
         </div>
       </div>
     </div>
@@ -341,7 +346,7 @@ function PlanPanel({
   } else if (shown === null && loading) {
     body = (
       <div className="flex items-center gap-2 text-sm text-text-faint">
-        <Spinner label="Loading the plan" className="size-4" />
+        <Spinner label="Loading the plan" size="sm" />
         Loading the plan
       </div>
     );
@@ -706,7 +711,12 @@ function DecisionDialog({
   return (
     <Dialog
       open
-      onClose={close}
+      hideClose
+      onOpenChange={(next) => {
+        if (!next) {
+          close();
+        }
+      }}
       title={words.title}
       description={words.description}
     >
