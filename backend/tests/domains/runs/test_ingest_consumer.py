@@ -13,7 +13,7 @@ from datetime import datetime, timezone
 import boto3
 import pytest
 from fastapi.testclient import TestClient
-from vcs_helpers import BASE_SHA, HEAD_SHA, REPO, claims, pr_claims, tarball
+from vcs_helpers import BASE_SHA, HEAD_SHA, REPO, REPOSITORY_ID, claims, pr_claims, tarball
 from webbpulse.events import BATCH_FAILURES_KEY, events_path
 
 from app.common.composition.wiring import build_domain_app
@@ -739,6 +739,7 @@ def test_the_config_version_carries_the_readme_and_the_commit(settings, bind, st
     assert row["readme"]["path"] == "stacks/app/README.md"
     assert row["readme"]["content"] == "# App\n"
     assert row["vcs"]["repo"] == REPO
+    assert row["vcs"]["repository_id"] == REPOSITORY_ID
     assert row["vcs"]["sha"] == HEAD_SHA
     assert row["vcs"]["branch"] == "main"
     assert row["vcs"]["pr_number"] is None

@@ -326,6 +326,7 @@ def _ensure_config_version(
         "created_at": str(upload["created_at"]),
         "vcs": {
             "repo": str(upload["repo"]),
+            "repository_id": str(upload["repository_id"]),
             "sha": str(upload["sha"]),
             "branch": upload.get("branch") or None,
             "pr_number": int(upload["pr_number"]) if upload.get("pr_number") else None,
