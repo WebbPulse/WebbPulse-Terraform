@@ -222,3 +222,47 @@ def test_a_key_holds_nothing_once_its_owner_cannot_sign_in(app, change):
         else:
             UserRepository().update("user-gone", **change)
         assert caller.get("/api/v1/workspaces").status_code in (401, 403)
+
+
+DECLARED_GUARDED_OPERATIONS = [
+    ("get", "/api/v1/workspaces"),
+    ("put", "/api/v1/workspaces/{workspace_id}/variables/{key}"),
+    ("post", "/api/v1/runs"),
+    ("post", "/api/v1/runs/{run_id}/confirm"),
+    ("get", "/api/v1/api-keys"),
+    ("get", "/api/v1/projects"),
+    ("get", "/api/v1/audit-events"),
+    ("post", "/api/v1/legal/acceptance"),
+    ("get", "/api/v1/github/installations"),
+    ("get", "/api/v1/registry/modules"),
+    ("post", "/api/v1/workspaces/{workspace_id}/notification-configurations"),
+]
+
+RUNNER_TOKEN_OPERATIONS = [
+    ("get", "/api/v1/runs/{run_id}/bundle"),
+    ("post", "/api/v1/runs/{run_id}/heartbeat"),
+    ("post", "/api/v1/runs/{run_id}/runner-token"),
+]
+
+
+@pytest.mark.parametrize(("method", "path"), DECLARED_GUARDED_OPERATIONS)
+def test_a_claims_guarded_operation_declares_the_bearer_requirement(app, method, path):
+    """The OpenAPI document marks a claims-guarded operation as protected.
+
+    The shared e2e coverage group reads `requires_auth` from this requirement and checks it
+    against the gateway's identity routes, so an unmarked guarded operation fails staging.
+    """
+    operation = app.openapi()["paths"][path][method]
+    assert operation.get("security") == [{"IdentityBearer": []}]
+
+
+@pytest.mark.parametrize(("method", "path"), RUNNER_TOKEN_OPERATIONS)
+def test_a_runner_token_operation_declares_no_bearer_requirement(app, method, path):
+    """A route the gateway leaves open, checked by its run token, stays unmarked."""
+    assert not app.openapi()["paths"][path][method].get("security")
+
+
+def test_the_bearer_scheme_is_published_as_http_bearer(app):
+    """The requirement names a scheme the document defines as an HTTP bearer credential."""
+    scheme = app.openapi()["components"]["securitySchemes"]["IdentityBearer"]
+    assert (scheme["type"], scheme["scheme"]) == ("http", "bearer")
