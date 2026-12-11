@@ -638,6 +638,33 @@ def test_sensitive_values_never_reach_any_log(
             assert secret not in haystack, f"{secret[:8]}... leaked into a log"
 
 
+def test_only_sensitive_variable_values_are_masked_in_the_plan_log(
+    aws: None,
+    run_role_arn: str,
+    config_tarball: bytes,
+    fake_engine: Callable[..., Path],
+    tmp_path: Path,
+) -> None:
+    """A bundle that flags its sensitive variables shows the others, such as `staging`, in the log."""
+    fake_engine()
+    payload = bundle_payload(run_role_arn) | {
+        "environment_variables": {"PROVIDER_VALUE": SECRET_ENVVAR, "PROVIDER_STAGE": "staging"},
+        "sensitive_variables": {"terraform": ["db_password"], "env": ["PROVIDER_VALUE"]},
+    }
+    recorder = ApiRecorder()
+    clients = make_clients(make_transport(payload, config_tarball, recorder))
+
+    assert run(make_env("plan"), clients, tmp_path) == 0
+
+    messages = log_stream_messages(f"{RUN_ID}/plan")
+    uploaded = recorder.uploads["/runs/plan.log"].decode()
+    assert "env PROVIDER_STAGE=staging" in messages
+    assert "env PROVIDER_STAGE=staging" in uploaded
+    for haystack in [*messages, uploaded]:
+        assert SECRET_ENVVAR not in haystack
+        assert SECRET_TFVAR not in haystack
+
+
 def test_missing_environment_is_rejected() -> None:
     """A missing runner protocol variable is a hard failure before any AWS call."""
     with pytest.raises(RunnerEnvError):

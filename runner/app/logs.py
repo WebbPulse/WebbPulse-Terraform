@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sys
 import threading
 import time
@@ -18,6 +19,30 @@ MIN_REDACTABLE_LENGTH = 4
 MAX_BATCH_EVENTS = 500
 
 
+def encoded_forms(secret: str) -> list[str]:
+    """The ways one value can appear in a log line, the value itself first.
+
+    The log is scrubbed a line at a time, so a multi-line value is also covered by
+    each of its lines. The engine and the providers print strings JSON or HCL
+    quoted, which escapes quotes, backslashes, control characters and template
+    sequences, so those spellings are covered too.
+
+    Args:
+        secret: The value to mask.
+
+    Returns:
+        The value, each of its non-blank lines stripped, and its JSON and HCL
+        escaped bodies, without duplicates.
+    """
+    forms = [secret]
+    forms.extend(line.strip() for line in secret.splitlines())
+    json_ascii = json.dumps(secret)[1:-1]
+    json_unicode = json.dumps(secret, ensure_ascii=False)[1:-1]
+    hcl = json_unicode.replace("${", "$${").replace("%{", "%%{")
+    forms.extend([json_ascii, json_unicode, hcl])
+    return list(dict.fromkeys(form for form in forms if form))
+
+
 class Redactor:
     """Replaces known sensitive values with a placeholder before anything is emitted.
 
@@ -32,12 +57,20 @@ class Redactor:
             self.add(secret)
 
     def add(self, secret: str | None) -> None:
-        """Register one more value to mask, ignoring values too short to be meaningful."""
-        if not secret or len(secret) < MIN_REDACTABLE_LENGTH:
+        """Register one more value to mask, with every encoded form of it.
+
+        Forms too short to be meaningful are ignored, as is an empty value.
+
+        Args:
+            secret: The value to mask.
+        """
+        if not secret:
             return
+        forms = [form for form in encoded_forms(secret) if len(form) >= MIN_REDACTABLE_LENGTH]
         with self._lock:
-            if secret not in self._secrets:
-                self._secrets = sorted([*self._secrets, secret], key=len, reverse=True)
+            new = [form for form in forms if form not in self._secrets]
+            if new:
+                self._secrets = sorted([*self._secrets, *new], key=len, reverse=True)
 
     def extend(self, secrets: Iterable[str]) -> None:
         """Register several values to mask."""
