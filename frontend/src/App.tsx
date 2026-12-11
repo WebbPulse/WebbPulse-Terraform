@@ -5,6 +5,7 @@ import { AuthProvider } from '@webbpulse/auth/react';
 
 import { api } from './api';
 import {
+  ClearCacheOnUserChange,
   Layout,
   LegalAcceptancePrompt,
   RequireAuth,
@@ -124,6 +125,7 @@ export function App(): React.ReactElement {
   return (
     <BrowserRouter useTransitions={false}>
       <AuthProvider client={api.getAuthClient()}>
+        <ClearCacheOnUserChange />
         <StepUpBoundary>
           <AppRoutes />
         </StepUpBoundary>
