@@ -13,7 +13,8 @@ workspaces service passes its own writer in when it wants it.
 
 from __future__ import annotations
 
-from typing import Any, Callable, Final
+from dataclasses import dataclass
+from typing import Any, Callable, Final, TypedDict
 
 from boto3.dynamodb.conditions import Key
 
@@ -32,6 +33,31 @@ CONFIG_SOURCE_VCS_PR: Final = "vcs_pr"
 VCS_CONFIG_SOURCES: Final = frozenset({"vcs", CONFIG_SOURCE_VCS_PUSH, CONFIG_SOURCE_VCS_PR})
 """The config version sources ingest writes from a signed GitHub delivery. `vcs` is the
 single source rows carried before ingest told a push from a pull request."""
+
+
+class SensitiveVariableKeys(TypedDict):
+    """The keys of the variables the runner masks, by the bundle's two categories.
+
+    `terraform` covers both the literal and the HCL terraform variables, since an
+    HCL variable is a terraform variable whose value is an expression.
+    """
+
+    terraform: list[str]
+    env: list[str]
+
+
+@dataclass(frozen=True, slots=True)
+class ResolvedVariables:
+    """One workspace's variables with their plaintext values, and which of them are sensitive.
+
+    Attributes:
+        values: The values by bucket, `terraform`, `env` and `hcl`, keyed by variable key.
+        sensitive: The keys whose values are sensitive, read from the same rows the
+            values were.
+    """
+
+    values: dict[str, dict[str, str]]
+    sensitive: SensitiveVariableKeys
 
 
 class WorkspaceNotFound(Exception):
@@ -89,6 +115,50 @@ def list_variables(workspace_id: str, *, settings: Settings | None = None) -> li
     return list(repositories.variables(resolved).iter_query(Key("workspace_id").eq(workspace_id)))
 
 
+def resolve_variables(workspace_id: str, *, settings: Settings | None = None) -> ResolvedVariables:
+    """Every variable on one workspace with its plaintext value and its sensitivity.
+
+    The one place a sealed value is opened, and it feeds the run bundle alone. Each
+    key's sensitivity is decided by the same row its value comes from, in the same
+    pass, so a value and its flag cannot come from different sources. A key is
+    listed as sensitive unless its row was read as plain, so a key whose
+    sensitivity is not established is masked rather than shown.
+
+    Args:
+        workspace_id: The workspace whose variables are read.
+        settings: The deployment settings, read from the environment when omitted.
+
+    Returns:
+        The values, split as `resolved_variables` documents, and the sensitive keys
+        by category.
+
+    Raises:
+        WorkspaceNotFound: No workspace with this id.
+    """
+    resolved = settings or get_settings()
+    values: dict[str, dict[str, str]] = {"terraform": {}, "env": {}, "hcl": {}}
+    plain: set[tuple[str, str]] = set()
+    for item in list_variables(workspace_id, settings=resolved):
+        key = str(item["key"])
+        category = str(item.get("category", "terraform"))
+        sensitive = bool(item.get("sensitive", False))
+        if sensitive:
+            value = variable_cipher.open_sealed(item, workspace_id=workspace_id, key=key, settings=resolved)
+        else:
+            value = str(item.get("value", ""))
+            plain.add((category, key))
+        bucket = "hcl" if category == "terraform" and bool(item.get("hcl", False)) else category
+        values.setdefault(bucket, {})[key] = value
+    terraform_keys = [*values["terraform"], *values["hcl"]]
+    return ResolvedVariables(
+        values=values,
+        sensitive=SensitiveVariableKeys(
+            terraform=sorted(key for key in terraform_keys if ("terraform", key) not in plain),
+            env=sorted(key for key in values["env"] if ("env", key) not in plain),
+        ),
+    )
+
+
 def resolved_variables(
     workspace_id: str,
     *,
@@ -96,12 +166,12 @@ def resolved_variables(
 ) -> dict[str, dict[str, str]]:
     """Every variable on one workspace with its plaintext value, split by category.
 
-    The one place a sealed value is opened, and it feeds the run bundle alone. The
-    return shape is `{"terraform": {...}, "env": {...}, "hcl": {...}}`. The first
+    The return shape is `{"terraform": {...}, "env": {...}, "hcl": {...}}`. The first
     two are what the runner needs to build its variable file and its process
     environment; `hcl` holds the terraform variables whose value is an HCL
     expression rather than a literal, under the same keys, so the runner can put
-    each one in the file the engine parses it from.
+    each one in the file the engine parses it from. Values are opened by
+    `resolve_variables`.
 
     A key never appears in both `terraform` and `hcl`: an HCL variable is routed
     to `hcl` alone, so a runner that ignored the new bucket would drop it rather
@@ -110,20 +180,7 @@ def resolved_variables(
     A row written before the flag existed carries no `hcl` attribute and reads as
     a literal, which is what it has always been.
     """
-    resolved = settings or get_settings()
-    out: dict[str, dict[str, str]] = {"terraform": {}, "env": {}, "hcl": {}}
-    for item in list_variables(workspace_id, settings=resolved):
-        key = str(item["key"])
-        category = str(item.get("category", "terraform"))
-        if bool(item.get("sensitive", False)):
-            value = variable_cipher.open_sealed(item, workspace_id=workspace_id, key=key, settings=resolved)
-        else:
-            value = str(item.get("value", ""))
-        if category == "terraform" and bool(item.get("hcl", False)):
-            out["hcl"][key] = value
-            continue
-        out.setdefault(category, {})[key] = value
-    return out
+    return resolve_variables(workspace_id, settings=settings).values
 
 
 def s3_client(settings: Settings) -> Any:
