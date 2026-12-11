@@ -17,6 +17,7 @@ import { EngineFields } from '../EngineFields';
 import { engineVersionProblem } from '../engineVersions';
 import { ProjectSettings } from './ProjectSettings';
 import { RemoteStateSettings } from './RemoteStateSettings';
+import { RunApiAccessSettings } from './RunApiAccessSettings';
 
 /** The engine to edit, defaulted the way the backend defaults an absent one. */
 function engineOf(workspace: Workspace): Engine {
@@ -34,6 +35,7 @@ export function GeneralSettings(): React.ReactElement {
       <SettingsForm workspace={workspace} queryKey={keys.workspace} />
       <ProjectSettings workspace={workspace} queryKey={keys.workspace} />
       <RemoteStateSettings workspace={workspace} queryKey={keys.workspace} />
+      <RunApiAccessSettings workspace={workspace} queryKey={keys.workspace} />
     </div>
   );
 }
