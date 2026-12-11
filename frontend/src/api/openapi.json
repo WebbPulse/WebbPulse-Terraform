@@ -6334,6 +6334,13 @@
         "title": "WorkspaceUpdate",
         "type": "object"
       }
+    },
+    "securitySchemes": {
+      "IdentityBearer": {
+        "description": "An identity access token or a `wpk_` API key, presented as a Bearer credential.",
+        "scheme": "bearer",
+        "type": "http"
+      }
     }
   },
   "info": {
@@ -7480,6 +7487,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "IdentityBearer": []
+          }
+        ],
         "summary": "List Api Keys",
         "tags": [
           "workspaces"
@@ -7520,6 +7532,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "IdentityBearer": []
+          }
+        ],
         "summary": "Create Api Key",
         "tags": [
           "workspaces"
@@ -7566,6 +7583,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "IdentityBearer": []
+          }
+        ],
         "summary": "Revoke Api Key",
         "tags": [
           "workspaces"
@@ -7743,6 +7765,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "IdentityBearer": []
+          }
+        ],
         "summary": "List Audit Events",
         "tags": [
           "workspaces"
@@ -7887,6 +7914,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "IdentityBearer": []
+          }
+        ],
         "summary": "Export Audit Events",
         "tags": [
           "workspaces"
@@ -7919,6 +7951,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "IdentityBearer": []
+          }
+        ],
         "summary": "Get App",
         "tags": [
           "github"
@@ -7961,6 +7998,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "IdentityBearer": []
+          }
+        ],
         "summary": "Convert Manifest",
         "tags": [
           "github"
@@ -8003,6 +8045,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "IdentityBearer": []
+          }
+        ],
         "summary": "Start Manifest",
         "tags": [
           "github"
@@ -8035,6 +8082,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "IdentityBearer": []
+          }
+        ],
         "summary": "Configure Webhook",
         "tags": [
           "github"
@@ -8067,6 +8119,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "IdentityBearer": []
+          }
+        ],
         "summary": "Start Install",
         "tags": [
           "github"
@@ -8099,6 +8156,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "IdentityBearer": []
+          }
+        ],
         "summary": "List Installations",
         "tags": [
           "github"
@@ -8139,6 +8201,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "IdentityBearer": []
+          }
+        ],
         "summary": "Record Installation",
         "tags": [
           "github"
@@ -8177,6 +8244,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "IdentityBearer": []
+          }
+        ],
         "summary": "Remove Installation",
         "tags": [
           "github"
@@ -8222,6 +8294,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "IdentityBearer": []
+          }
+        ],
         "summary": "Refresh Installation",
         "tags": [
           "github"
@@ -8267,6 +8344,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "IdentityBearer": []
+          }
+        ],
         "summary": "List Repositories",
         "tags": [
           "github"
@@ -8299,6 +8381,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "IdentityBearer": []
+          }
+        ],
         "summary": "Read Legal Acceptance",
         "tags": [
           "workspaces"
@@ -8339,6 +8426,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "IdentityBearer": []
+          }
+        ],
         "summary": "Accept Legal Documents",
         "tags": [
           "workspaces"
@@ -8381,6 +8473,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "IdentityBearer": []
+          }
+        ],
         "summary": "Create Authorization",
         "tags": [
           "workspaces"
@@ -8413,6 +8510,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "IdentityBearer": []
+          }
+        ],
         "summary": "List Projects",
         "tags": [
           "workspaces"
@@ -8453,6 +8555,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "IdentityBearer": []
+          }
+        ],
         "summary": "Create Project",
         "tags": [
           "workspaces"
@@ -8492,6 +8599,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "IdentityBearer": []
+          }
+        ],
         "summary": "Delete Project",
         "tags": [
           "workspaces"
@@ -8536,6 +8648,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "IdentityBearer": []
+          }
+        ],
         "summary": "Get Project",
         "tags": [
           "workspaces"
@@ -8590,6 +8707,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "IdentityBearer": []
+          }
+        ],
         "summary": "Update Project",
         "tags": [
           "workspaces"
@@ -8622,6 +8744,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "IdentityBearer": []
+          }
+        ],
         "summary": "List Modules",
         "tags": [
           "registry"
@@ -8658,6 +8785,11 @@
             "description": "The App is not installed on the repository, or the address is not valid."
           }
         },
+        "security": [
+          {
+            "IdentityBearer": []
+          }
+        ],
         "summary": "Create Module",
         "tags": [
           "registry"
@@ -8724,6 +8856,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "IdentityBearer": []
+          }
+        ],
         "summary": "Delete Module",
         "tags": [
           "registry"
@@ -8795,6 +8932,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "IdentityBearer": []
+          }
+        ],
         "summary": "Get Module",
         "tags": [
           "registry"
@@ -8871,6 +9013,11 @@
             "description": "The sync could not be queued."
           }
         },
+        "security": [
+          {
+            "IdentityBearer": []
+          }
+        ],
         "summary": "Resync Module",
         "tags": [
           "registry"
@@ -8956,6 +9103,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "IdentityBearer": []
+          }
+        ],
         "summary": "Get Version",
         "tags": [
           "registry"
@@ -8988,6 +9140,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "IdentityBearer": []
+          }
+        ],
         "summary": "List Providers",
         "tags": [
           "registry"
@@ -9024,6 +9181,11 @@
             "description": "The App is not installed on the repository, or it is not a provider repository."
           }
         },
+        "security": [
+          {
+            "IdentityBearer": []
+          }
+        ],
         "summary": "Create Provider",
         "tags": [
           "registry"
@@ -9078,6 +9240,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "IdentityBearer": []
+          }
+        ],
         "summary": "Delete Provider",
         "tags": [
           "registry"
@@ -9137,6 +9304,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "IdentityBearer": []
+          }
+        ],
         "summary": "Get Provider",
         "tags": [
           "registry"
@@ -9201,6 +9373,11 @@
             "description": "The sync could not be queued."
           }
         },
+        "security": [
+          {
+            "IdentityBearer": []
+          }
+        ],
         "summary": "Resync Provider",
         "tags": [
           "registry"
@@ -9307,6 +9484,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "IdentityBearer": []
+          }
+        ],
         "summary": "List Runs",
         "tags": [
           "runs"
@@ -9347,6 +9529,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "IdentityBearer": []
+          }
+        ],
         "summary": "Create Run",
         "tags": [
           "runs"
@@ -9393,6 +9580,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "IdentityBearer": []
+          }
+        ],
         "summary": "Get Run",
         "tags": [
           "runs"
@@ -9535,6 +9727,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "IdentityBearer": []
+          }
+        ],
         "summary": "Cancel Run",
         "tags": [
           "runs"
@@ -9598,6 +9795,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "IdentityBearer": []
+          }
+        ],
         "summary": "Confirm Run",
         "tags": [
           "runs"
@@ -9714,6 +9916,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "IdentityBearer": []
+          }
+        ],
         "summary": "Discard Run",
         "tags": [
           "runs"
@@ -9834,6 +10041,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "IdentityBearer": []
+          }
+        ],
         "summary": "Run Logs",
         "tags": [
           "runs"
@@ -9933,6 +10145,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "IdentityBearer": []
+          }
+        ],
         "summary": "Run Plan",
         "tags": [
           "runs"
@@ -10088,6 +10305,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "IdentityBearer": []
+          }
+        ],
         "summary": "List Workspaces",
         "tags": [
           "workspaces"
@@ -10128,6 +10350,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "IdentityBearer": []
+          }
+        ],
         "summary": "Create Workspace",
         "tags": [
           "workspaces"
@@ -10179,6 +10406,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "IdentityBearer": []
+          }
+        ],
         "summary": "Delete Workspace",
         "tags": [
           "workspaces"
@@ -10223,6 +10455,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "IdentityBearer": []
+          }
+        ],
         "summary": "Get Workspace",
         "tags": [
           "workspaces"
@@ -10277,6 +10514,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "IdentityBearer": []
+          }
+        ],
         "summary": "Update Workspace",
         "tags": [
           "workspaces"
@@ -10323,6 +10565,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "IdentityBearer": []
+          }
+        ],
         "summary": "List Config Versions",
         "tags": [
           "workspaces"
@@ -10377,6 +10624,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "IdentityBearer": []
+          }
+        ],
         "summary": "Create Config Version",
         "tags": [
           "workspaces"
@@ -10435,6 +10687,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "IdentityBearer": []
+          }
+        ],
         "summary": "Get Config Version",
         "tags": [
           "workspaces"
@@ -10481,6 +10738,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "IdentityBearer": []
+          }
+        ],
         "summary": "List Notification Configurations",
         "tags": [
           "workspaces"
@@ -10535,6 +10797,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "IdentityBearer": []
+          }
+        ],
         "summary": "Create Notification Configuration",
         "tags": [
           "workspaces"
@@ -10586,6 +10853,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "IdentityBearer": []
+          }
+        ],
         "summary": "Delete Notification Configuration",
         "tags": [
           "workspaces"
@@ -10642,6 +10914,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "IdentityBearer": []
+          }
+        ],
         "summary": "Get Notification Configuration",
         "tags": [
           "workspaces"
@@ -10708,6 +10985,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "IdentityBearer": []
+          }
+        ],
         "summary": "Update Notification Configuration",
         "tags": [
           "workspaces"
@@ -10766,6 +11048,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "IdentityBearer": []
+          }
+        ],
         "summary": "Verify Notification Configuration",
         "tags": [
           "workspaces"
@@ -10812,6 +11099,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "IdentityBearer": []
+          }
+        ],
         "summary": "Read Workspace Outputs",
         "tags": [
           "workspaces"
@@ -10858,6 +11150,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "IdentityBearer": []
+          }
+        ],
         "summary": "Read Run Role Check",
         "tags": [
           "workspaces"
@@ -10902,6 +11199,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "IdentityBearer": []
+          }
+        ],
         "summary": "Check Run Role",
         "tags": [
           "workspaces"
@@ -10958,6 +11260,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "IdentityBearer": []
+          }
+        ],
         "summary": "Start Run Role Quick Setup",
         "tags": [
           "workspaces"
@@ -11033,6 +11340,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "IdentityBearer": []
+          }
+        ],
         "summary": "List State Versions",
         "tags": [
           "workspaces"
@@ -11091,6 +11403,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "IdentityBearer": []
+          }
+        ],
         "summary": "Get State Version",
         "tags": [
           "workspaces"
@@ -11149,6 +11466,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "IdentityBearer": []
+          }
+        ],
         "summary": "Download State Version",
         "tags": [
           "workspaces"
@@ -11195,6 +11517,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "IdentityBearer": []
+          }
+        ],
         "summary": "List Variables",
         "tags": [
           "workspaces"
@@ -11246,6 +11573,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "IdentityBearer": []
+          }
+        ],
         "summary": "Delete Variable",
         "tags": [
           "workspaces"
@@ -11302,6 +11634,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "IdentityBearer": []
+          }
+        ],
         "summary": "Get Variable",
         "tags": [
           "workspaces"
@@ -11368,6 +11705,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "IdentityBearer": []
+          }
+        ],
         "summary": "Put Variable",
         "tags": [
           "workspaces"
