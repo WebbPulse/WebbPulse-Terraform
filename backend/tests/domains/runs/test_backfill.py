@@ -5,6 +5,7 @@ import boto3
 from app.common.db.tables import RUNS, local_table_name
 from scripts.backfill_run_collection import backfill
 from tests.conftest import ENVIRONMENT, REGION
+from tests.domains.runs.aws_calls import recorded_operations, writes
 
 
 def test_backfill_is_bounded_resumable_and_idempotent(auth_client, created_run):
@@ -14,20 +15,25 @@ def test_backfill_is_bounded_resumable_and_idempotent(auth_client, created_run):
     legacy = {key: value for key, value in original.items() if key not in ("collection", "actor")}
     table.put_item(Item=legacy)
     assert auth_client.get("/api/v1/runs").json()["items"] == []
-    dry = backfill(table)
+    with recorded_operations(table.meta.client) as operations:
+        dry = backfill(table)
+    assert "Scan" in operations
+    assert writes(operations) == []
     assert dry["eligible"] == 1
     assert dry["updated"] == 0
     assert table.get_item(Key={"run_id": legacy["run_id"]}).get("Item") == legacy
 
     after = None
     updated = 0
-    for _ in range(10):
-        result = backfill(table, write=True, page_size=1, max_pages=1, after=after)
-        assert result["scanned"] <= 1
-        updated += result["updated"]
-        after = result["next_after"]
-        if after is None:
-            break
+    with recorded_operations(table.meta.client) as operations:
+        for _ in range(10):
+            result = backfill(table, write=True, page_size=1, max_pages=1, after=after)
+            assert result["scanned"] <= 1
+            updated += result["updated"]
+            after = result["next_after"]
+            if after is None:
+                break
+    assert writes(operations) == ["UpdateItem"]
     assert after is None
     assert updated == 1
     assert table.get_item(Key={"run_id": legacy["run_id"]}).get("Item") == {**legacy, "collection": "run"}
