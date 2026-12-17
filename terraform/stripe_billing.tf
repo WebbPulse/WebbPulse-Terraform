@@ -1,5 +1,5 @@
 variable "stripe_billing_enabled" {
-  description = "Declare WebbPulse Terraform's Stripe catalog, meters, webhook endpoint and customer portal through the shared stripe-billing module. Needs the Terraform restricted key in the SecureString parameter named by stripe_api_key_parameter_name first: the stripe provider reads it with an ephemeral resource, so a missing parameter fails the plan. Off by default and in production until the Stripe account is activated (OWN-6) and the staging flow passes."
+  description = "Declare WebbPulse Terraform's Stripe catalog, meters and customer portal through the shared stripe-billing module. Needs the Terraform restricted key in the SecureString parameter named by stripe_api_key_parameter_name first: the stripe provider reads it with an ephemeral resource, so a missing parameter fails the plan. Off by default and in production until the Stripe account is activated (OWN-6) and the staging flow passes."
   type        = bool
   default     = false
 
@@ -38,7 +38,6 @@ locals {
 
   stripe_api_key_parameter_name        = coalesce(var.stripe_api_key_parameter_name, "/${local.prefix}/stripe/terraform-api-key")
   stripe_webhook_secret_parameter_name = "/${local.prefix}/stripe/webhook-signing-secret"
-  stripe_webhook_url                   = "${trimsuffix(local.api_url, "/")}/api/v1/billing/stripe/webhook"
 
   stripe_plan = {
     base_cents_per_month             = 2000
@@ -139,16 +138,13 @@ removed {
 
 module "stripe_billing" {
   source  = "terraform.webbpulse.com/WebbPulse/platform-modules/aws//modules/stripe-billing"
-  version = "~> 2.60"
+  version = "~> 2.83"
   count   = local.stripe_billing_count
 
   product           = "tf"
   environment       = local.env_slug
   stripe_account_id = var.stripe_account_id
   live_mode         = local.stripe_live_mode
-
-  stripe_webhook_url                   = local.stripe_webhook_url
-  stripe_webhook_secret_parameter_name = local.stripe_webhook_secret_parameter_name
 
   products = local.stripe_products
   meters   = local.stripe_meters
@@ -157,14 +153,13 @@ module "stripe_billing" {
 }
 
 output "stripe_billing" {
-  description = "WebbPulse Terraform's Stripe ids for the app's settings: account, product, price lookup keys, meter event names, webhook endpoint, the signing secret's parameter and the portal configuration. Null while stripe_billing_enabled is false."
+  description = "WebbPulse Terraform's Stripe ids for the app's settings: account, product, price lookup keys, meter event names, the webhook signing secret's parameter and the portal configuration. Null while stripe_billing_enabled is false."
   value = var.stripe_billing_enabled ? {
     stripe_account_id             = module.stripe_billing[0].stripe_account_id
     product_ids                   = module.stripe_billing[0].product_ids
     price_lookup_keys             = module.stripe_billing[0].price_lookup_keys
     meter_event_names             = module.stripe_billing[0].meter_event_names
-    webhook_endpoint_id           = module.stripe_billing[0].webhook_endpoint_id
-    webhook_secret_parameter_name = module.stripe_billing[0].webhook_secret_parameter_name
+    webhook_secret_parameter_name = local.stripe_webhook_secret_parameter_name
     portal_configuration_id       = module.stripe_billing[0].portal_configuration_id
   } : null
 }
