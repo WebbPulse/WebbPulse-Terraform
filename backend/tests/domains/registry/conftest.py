@@ -33,6 +33,7 @@ REPO = "WebbPulse/terraform-aws-example"
 REPOSITORY_ID = 515151
 INSTALLATION_ID = 7001
 SHA = "d" * 40
+BRANCH_HEAD = "e" * 40
 CODELOAD = "https://codeload.github.com/WebbPulse/terraform-aws-example/legacy.tar.gz/sha"
 REPOSITORY = {"id": REPOSITORY_ID, "full_name": REPO, "default_branch": "main"}
 OTHER = {"id": 515152, "full_name": "WebbPulse/modules", "default_branch": "main"}
@@ -83,6 +84,11 @@ class FakeGitHub:
     failure: int | None = None
     tags: list[tuple[str, str]] = field(default_factory=list)
     tags_status: int = 200
+    comparison: str = "behind"
+    compare_status: int = 200
+    compare_headers: dict[str, str] = field(default_factory=dict)
+    listing_status: int = 200
+    branch_head: str = BRANCH_HEAD
 
     def handle(self, request: httpx.Request) -> httpx.Response:  # noqa: PLR0911
         """Answer one request as GitHub would."""
@@ -101,21 +107,56 @@ class FakeGitHub:
         if re.fullmatch(r"/app/installations/\d+/access_tokens", path):
             return httpx.Response(201, json={"token": "ghs_test", "expires_at": "2099-01-01T00:00:00Z"})
         if path == "/installation/repositories":
-            return httpx.Response(200, json={"total_count": len(self.repositories), "repositories": self.repositories})
+            return self.listing()
+        return self.repository_read(request)
+
+    def repository_read(self, request: httpx.Request) -> httpx.Response:
+        """Answer a read under one repository's path as GitHub would."""
+        path = request.url.path
         if re.fullmatch(r"/repos/[^/]+/[^/]+/tags", path):
-            if self.tags_status != 200:
-                return httpx.Response(self.tags_status, json={"message": "failed"})
-            size = int(request.url.params.get("per_page", "30"))
-            page = int(request.url.params.get("page", "1"))
-            listed = self.tags[(page - 1) * size : page * size]
-            return httpx.Response(200, json=[{"name": name, "commit": {"sha": sha}} for name, sha in listed])
+            return self.tag_page(request)
+        if re.fullmatch(r"/repos/[^/]+/[^/]+/compare/.+", path):
+            return self.compare()
+        if re.fullmatch(r"/repos/[^/]+/[^/]+/commits/refs/heads/.+", path):
+            return httpx.Response(200, json={"sha": self.branch_head, "commit": {"message": ""}, "parents": []})
         if re.fullmatch(r"/repos/[^/]+/[^/]+/tarball/\w+", path):
             return httpx.Response(302, headers={"Location": self.redirect})
         return httpx.Response(404, json={"message": "Not Found"})
 
+    def tag_page(self, request: httpx.Request) -> httpx.Response:
+        """Answer one page of the repository's tags."""
+        if self.tags_status != 200:
+            return httpx.Response(self.tags_status, json={"message": "failed"})
+        size = int(request.url.params.get("per_page", "30"))
+        page = int(request.url.params.get("page", "1"))
+        listed = self.tags[(page - 1) * size : page * size]
+        return httpx.Response(200, json=[{"name": name, "commit": {"sha": sha}} for name, sha in listed])
+
+    def listing(self) -> httpx.Response:
+        """Answer the installation's repository listing, or fail it with `listing_status`."""
+        if self.listing_status != 200:
+            return httpx.Response(self.listing_status, json={"message": "failed"})
+        return httpx.Response(200, json={"total_count": len(self.repositories), "repositories": self.repositories})
+
+    def compare(self) -> httpx.Response:
+        """Answer a compare of the default branch with a commit, as `comparison` says it stands."""
+        if self.compare_status != 200:
+            return httpx.Response(self.compare_status, headers=self.compare_headers, json={"message": "failed"})
+        return httpx.Response(200, json={"status": self.comparison, "ahead_by": 0, "behind_by": 0})
+
     def tag_pages(self) -> int:
         """How many pages of tags were requested."""
         return sum(1 for request in self.requests if request.url.path.endswith("/tags"))
+
+    def comparisons(self) -> list[str]:
+        """The `base...head` spec of each compare request."""
+        return [
+            request.url.path.split("/compare/", 1)[1] for request in self.requests if "/compare/" in request.url.path
+        ]
+
+    def paths(self, marker: str) -> list[str]:
+        """The path of each API request whose path contains `marker`."""
+        return [request.url.path for request in self.requests if marker in request.url.path]
 
     def tarball_fetches(self) -> int:
         """How many times an archive was requested from the API."""
