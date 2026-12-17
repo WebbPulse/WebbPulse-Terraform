@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import logging
 from contextlib import contextmanager
-from typing import TYPE_CHECKING, Annotated, Any
+from typing import TYPE_CHECKING, Annotated, Any, Final, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, Response, status
 from webbpulse.identity.claims import AuthorizerClaims
@@ -30,6 +30,7 @@ from app.common.core.auth import (
     bound_workspace_id,
     ensure_recent_auth,
     holds_factory_grant,
+    run_api_binding,
     run_api_workspace_binding,
     scopes,
     sudo,
@@ -99,7 +100,19 @@ ORGANIZATION_ID_UNSET_CODE = "ORGANIZATION_ID_UNSET"
 deployment with no organization id to bound it."""
 
 RUN_API_TOKEN_FIELD = "run_api_token_scopes"  # noqa: S105
-"""The PATCH field that grants a workspace's runs control plane API scopes, admin and step-up only."""
+"""The PATCH field that grants a workspace's runs control plane API scopes, admin and step-up but for read-only."""
+
+FACTORY_RUN_API_TOKEN_SCOPES: Final = frozenset({WORKSPACES_READ})
+"""The one grant the factory may set, or clear, on a workspace without admin and step-up."""
+
+RUN_API_SCOPES_FACTORY_READ_ONLY_CODE = "RUN_API_SCOPES_FACTORY_READ_ONLY"
+"""The stable code the factory is refused with when a grant change reaches past `workspaces:read`."""
+
+RUN_API_SCOPES_CHANGED_CODE = "RUN_API_SCOPES_CHANGED"
+"""The stable code a grant change conflicts with when the stored grant moved after it was authorized."""
+
+GrantAuthority = Literal["admin", "factory"]
+"""Which path authorized a change to a workspace's run API token grant."""
 
 AUTO_APPLY_FIELD = "auto_apply"
 """The field that lets a plan apply without a confirmation, admin only."""
@@ -374,7 +387,12 @@ def update_workspace(
     `ORGANIZATION_ID_UNSET`.
 
     Changing `run_api_token_scopes` hands every later run of this workspace a key on
-    this API, so it takes `admin` as well as the step-up.
+    this API, so it takes `admin` as well as the step-up. The one exception is a run
+    token holding the factory grant and `workspaces:write`, which may move a grant
+    between values within `["workspaces:read"]`, the empty grant included; any other
+    change from it is a 403 `RUN_API_SCOPES_FACTORY_READ_ONLY`. The grant is written only
+    if it still holds the value the change was authorized against, or the edit is a 409
+    `RUN_API_SCOPES_CHANGED`; a resent grant is held to the same condition.
 
     Changing `auto_apply` turns `runs:write` into the power to apply, so it takes
     `admin`, or a run token holding the factory grant, and is recorded as the
@@ -386,30 +404,28 @@ def update_workspace(
     exist, or the edit is a 422 `REMOTE_STATE_CONSUMER_NOT_FOUND`.
     """
     changes = payload.model_dump(exclude_unset=True)
+    expected_grant: list[str] | None = None
+    grant_authority: GrantAuthority | None = None
     try:
-        existing = service.get_workspace(workspace_id)
-        gated = (*RUN_ROLE_FIELDS, *PLAN_ACCESS_FIELDS, RUN_API_TOKEN_FIELD, AUTO_APPLY_FIELD)
-        if any(field in changes for field in gated):
-            if _changes(changes, existing, RUN_API_TOKEN_FIELD):
-                _require_admin(current)
-                ensure_recent_auth(current)
-            if any(_changes(changes, existing, field) for field in PLAN_ACCESS_FIELDS):
-                _require_admin_or_factory(current)
-                ensure_recent_auth(current)
-                _ensure_plan_policy_fits(
-                    _after(changes, existing, "plan_assume_role_arns"), _after(changes, existing, "plan_secret_arns")
-                )
-            if any(_changes(changes, existing, field) for field in RUN_ROLE_FIELDS):
-                ensure_recent_auth(current)
-            if AUTO_APPLY_FIELD in changes and bool(changes[AUTO_APPLY_FIELD]) != bool(existing.get(AUTO_APPLY_FIELD)):
-                _require_admin_or_factory(current)
-                if changes[AUTO_APPLY_FIELD]:
-                    ensure_recent_auth(current)
+        existing = service.get_workspace(workspace_id, consistent=RUN_API_TOKEN_FIELD in changes)
+        if RUN_API_TOKEN_FIELD in changes:
+            expected_grant = _granted(existing)
+        if _changes(changes, existing, RUN_API_TOKEN_FIELD):
+            grant_authority = _authorize_run_api_grant(request, current, workspace_id, existing, changes)
+        _authorize_access_changes(current, changes, existing)
         with _connect_errors():
-            updated = service.update_workspace(workspace_id, changes)
+            updated = service.update_workspace(workspace_id, changes, expected_run_api_token_scopes=expected_grant)
     except service.WorkspaceNotFoundError as error:
         msg = "No such workspace."
         raise _not_found(msg) from error
+    except service.RunApiTokenScopesChangedError as error:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "message": "The workspace's run API token grant changed while this edit was being made. Read it again.",
+                "error_code": RUN_API_SCOPES_CHANGED_CODE,
+            },
+        ) from error
     except service.ProjectNotFoundError as error:
         raise _project_not_found() from error
     except service.RemoteStateConsumerNotFoundError as error:
@@ -428,8 +444,125 @@ def update_workspace(
         before=existing,
         after=updated,
         fields=changes,
+        payloads=(
+            {audit.RUN_API_SCOPES_CHANGED: _grant_audit_payload(request, current, grant_authority)}
+            if grant_authority is not None
+            else None
+        ),
     )
     return service.render_workspace(updated)
+
+
+def _authorize_access_changes(current: AuthorizerClaims, changes: dict[str, Any], existing: dict[str, Any]) -> None:
+    """Authorize each change to a workspace's plan access, run roles and auto-apply on its own path.
+
+    Args:
+        current: The caller's verified claims.
+        changes: The edit.
+        existing: The workspace as stored.
+
+    Raises:
+        HTTPException: 403 for a caller the changed field's path refuses, 401 for a stale
+            login, 422 for plan access overflowing the plan's session policy.
+    """
+    if any(_changes(changes, existing, field) for field in PLAN_ACCESS_FIELDS):
+        _require_admin_or_factory(current)
+        ensure_recent_auth(current)
+        _ensure_plan_policy_fits(
+            _after(changes, existing, "plan_assume_role_arns"), _after(changes, existing, "plan_secret_arns")
+        )
+    if any(_changes(changes, existing, field) for field in RUN_ROLE_FIELDS):
+        ensure_recent_auth(current)
+    if AUTO_APPLY_FIELD in changes and bool(changes[AUTO_APPLY_FIELD]) != bool(existing.get(AUTO_APPLY_FIELD)):
+        _require_admin_or_factory(current)
+        if changes[AUTO_APPLY_FIELD]:
+            ensure_recent_auth(current)
+
+
+def _granted(workspace: dict[str, Any]) -> list[str]:
+    """The run API token grant a workspace row holds, as stored."""
+    return [str(scope) for scope in workspace.get(RUN_API_TOKEN_FIELD) or []]
+
+
+def _authorize_run_api_grant(
+    request: Request,
+    current: AuthorizerClaims,
+    workspace_id: str,
+    existing: dict[str, Any],
+    changes: dict[str, Any],
+) -> GrantAuthority:
+    """Authorize a change to a workspace's run API token grant, naming the path that allowed it.
+
+    A run token holding the factory grant may move a grant only between values within
+    `workspaces:read`, the empty grant included, and only while its live claims also hold
+    `workspaces:write`, which a plan's token never carries. Any other change from the
+    factory is a 403 `RUN_API_SCOPES_FACTORY_READ_ONLY`, recorded as a refused attempt,
+    and any other caller needs `admin` and the step-up.
+
+    Args:
+        request: The request, to name the calling run's workspace in the audit trail.
+        current: The caller's verified claims.
+        workspace_id: The workspace being edited.
+        existing: The workspace as stored, read consistently.
+        changes: The edit, its grant already validated and normalized by the schema.
+
+    Returns:
+        `factory` when the read-only path allowed it, otherwise `admin`.
+
+    Raises:
+        HTTPException: 403 for a caller neither path allows, 401 for a stale login.
+    """
+    if not holds_factory_grant(current):
+        _require_admin(current)
+        ensure_recent_auth(current)
+        return "admin"
+    before = frozenset(_granted(existing))
+    after = frozenset(str(scope) for scope in changes[RUN_API_TOKEN_FIELD] or [])
+    read_only = before <= FACTORY_RUN_API_TOKEN_SCOPES and after <= FACTORY_RUN_API_TOKEN_SCOPES
+    if read_only and not missing_scopes(current, (WORKSPACES_WRITE,)):
+        return "factory"
+    audit.record(
+        audit.RUN_API_SCOPES_REFUSED,
+        request=request,
+        claims=current,
+        target=audit.workspace_target(workspace_id, str(existing.get("name", ""))),
+        payload=_grant_audit_payload(request, current, "factory"),
+        before={RUN_API_TOKEN_FIELD: sorted(before)},
+        after={RUN_API_TOKEN_FIELD: sorted(after)},
+    )
+    _log.warning(
+        "Refused a factory change to a run API token grant beyond workspaces:read.",
+        extra={"event": "workspaces.run_api_scopes.factory_refused", "workspace_id": workspace_id},
+    )
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail={
+            "message": (
+                'The factory may set run_api_token_scopes only to ["workspaces:read"] or [], and only on a '
+                "workspace whose grant is already within that. Any other grant takes admin and step-up."
+            ),
+            "error_code": RUN_API_SCOPES_FACTORY_READ_ONLY_CODE,
+        },
+    )
+
+
+def _grant_audit_payload(request: Request, current: AuthorizerClaims, authority: GrantAuthority) -> dict[str, str]:
+    """What a grant change's audit event adds to its actor: the path that allowed it and the calling run.
+
+    Args:
+        request: The request, whose run API token names the calling run's workspace.
+        current: The caller's verified claims, whose subject is the run for a run token.
+        authority: The path that authorized the change.
+
+    Returns:
+        `authorized_as`, plus `run_id` and `source_workspace_id` for the factory path.
+    """
+    payload = {"authorized_as": str(authority)}
+    if authority == "factory":
+        binding = run_api_binding(request)
+        payload["run_id"] = str(current.get("sub", "") or "")
+        payload["source_workspace_id"] = binding.workspace_id if binding is not None else ""
+    return payload
 
 
 def _require_admin(current: AuthorizerClaims) -> None:
