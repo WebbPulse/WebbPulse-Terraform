@@ -48,6 +48,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Coroutine, Mapping
 
     from starlette.responses import Response
+    from webbpulse.identity import ClaimsDependency, ClaimsSource
 
 WORKSPACES_READ: Final = "workspaces:read"
 WORKSPACES_WRITE: Final = "workspaces:write"
@@ -451,7 +452,7 @@ claims = _claims_dependency()
 """The dependency every guarded route resolves its claims through."""
 
 
-def scopes(*required: str) -> Any:  # noqa: ANN401
+def scopes(*required: str) -> ClaimsDependency:
     """A dependency refusing any caller missing one of `required`.
 
     Thin wrapper over `require_scopes`, bound to this project's claims
@@ -486,7 +487,7 @@ def refuse_run_token_step_up(current: Mapping[str, Any]) -> None:
         )
 
 
-def _step_up(claims_dependency: object) -> Any:  # noqa: ANN401
+def _step_up(claims_dependency: ClaimsSource) -> ClaimsDependency:
     """The package step-up gate over `claims_dependency`, refusing run tokens without the factory grant."""
     gate = require_recent_auth(STEP_UP_MAX_AGE_SECONDS, claims_dependency=claims_dependency)
 
@@ -506,7 +507,7 @@ recent_auth = _step_up(claims)
 """The step-up gate on its own, for a route that already checks its caller another way."""
 
 
-def sudo(*required: str) -> Any:  # noqa: ANN401
+def sudo(*required: str) -> ClaimsDependency:
     """A dependency requiring `required` and then a login within `STEP_UP_MAX_AGE_SECONDS`.
 
     The scope check runs first, so a caller who could never make the change gets a 403

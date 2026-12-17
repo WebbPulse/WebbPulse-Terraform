@@ -36,6 +36,7 @@ from typing import TYPE_CHECKING, Any
 import boto3
 from boto3.dynamodb.conditions import Attr, Key
 from webbpulse.dynamodb import ConditionFailed
+from webbpulse.pagination import iter_all
 
 from app.common.composition.settings import Settings, get_settings
 from app.common.db import repositories
@@ -430,7 +431,9 @@ def retire_base_plans(workspace_id: str, upload: Mapping[str, Any], *, settings:
     head = str(upload.get("head_sha") or upload["sha"])
     retired: list[str] = []
     runs = repositories.runs(settings)
-    for run in runs.iter_query(Key("workspace_id").eq(workspace_id), index_name=RUNS_BY_WORKSPACE_INDEX):
+    for run in iter_all(
+        runs.query_pages(Key("workspace_id").eq(workspace_id), index_name=RUNS_BY_WORKSPACE_INDEX), reason="bulk-edit"
+    ):
         if not bool(run.get("plan_only", False)) or not _same_source(run, SOURCE_PR, upload):
             continue
         other = str(run["run_id"])
@@ -457,7 +460,9 @@ def _supersede(workspace_id: str, run_id: str, source: str, upload: Mapping[str,
     that a concurrent path ended first is not an error.
     """
     runs = repositories.runs(settings)
-    for run in runs.iter_query(Key("workspace_id").eq(workspace_id), index_name=RUNS_BY_WORKSPACE_INDEX):
+    for run in iter_all(
+        runs.query_pages(Key("workspace_id").eq(workspace_id), index_name=RUNS_BY_WORKSPACE_INDEX), reason="bulk-edit"
+    ):
         other = str(run.get("run_id", ""))
         if other == run_id or not _same_source(run, source, upload):
             continue

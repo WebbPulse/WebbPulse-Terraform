@@ -14,6 +14,7 @@ from typing import Annotated, Any, Final
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from webbpulse.identity.api_keys import verify
+from webbpulse.identity.claims import AuthorizerClaims  # noqa: TC002
 from webbpulse.identity.scopes import bearer_credential
 
 from app.common.core.auth import STATE_READ_OUTPUTS, WORKSPACES_READ, api_key_store, is_run_api_token, scopes
@@ -81,7 +82,7 @@ def render_outputs(workspace_id: str, version_id: str | None, found: list[dict[s
 
 def outputs_reader(
     request: Request,
-    _authorized: Annotated[Any, Depends(scopes(WORKSPACES_READ, STATE_READ_OUTPUTS))],  # noqa: ANN401
+    _authorized: Annotated[AuthorizerClaims, Depends(scopes(WORKSPACES_READ, STATE_READ_OUTPUTS))],
     workspace_id: str = WorkspaceId,
 ) -> dict[str, Any]:
     """The dependency that guards an outputs read, returning the source workspace.

@@ -17,6 +17,7 @@ import boto3
 from boto3.dynamodb.conditions import Attr, Key
 from botocore.config import Config
 from webbpulse.dynamodb import ConditionFailed, new_ulid, now_iso
+from webbpulse.pagination import iter_all
 from webbpulse.storage import presigned_put
 
 from app.common.composition.settings import Settings, get_settings
@@ -320,7 +321,7 @@ def list_workspaces(*, settings: Settings | None = None) -> list[dict[str, Any]]
     a table with no collection key has nothing to query on.
     """
     resolved = settings or get_settings()
-    items = list(repositories.workspaces(resolved).iter_scan())
+    items = list(iter_all(repositories.workspaces(resolved).scan_pages(), reason="completeness-check"))
     return sorted(items, key=lambda item: str(item.get("workspace_id", "")))
 
 
@@ -610,8 +611,11 @@ def delete_workspace(workspace_id: str, *, force: bool = False, settings: Settin
     config_versions_repository = repositories.config_versions(resolved)
     config_keys = [
         {"config_version_id": str(item["config_version_id"])}
-        for item in config_versions_repository.iter_query(
-            Key("workspace_id").eq(workspace_id), index_name=CONFIG_VERSIONS_BY_WORKSPACE_INDEX
+        for item in iter_all(
+            config_versions_repository.query_pages(
+                Key("workspace_id").eq(workspace_id), index_name=CONFIG_VERSIONS_BY_WORKSPACE_INDEX
+            ),
+            reason="cleanup-sweep",
         )
     ]
     if config_keys:
@@ -619,7 +623,9 @@ def delete_workspace(workspace_id: str, *, force: bool = False, settings: Settin
     variables_repository = repositories.variables(resolved)
     keys = [
         {"workspace_id": workspace_id, "key": str(item["key"])}
-        for item in variables_repository.iter_query(Key("workspace_id").eq(workspace_id))
+        for item in iter_all(
+            variables_repository.query_pages(Key("workspace_id").eq(workspace_id)), reason="cleanup-sweep"
+        )
     ]
     if keys:
         variables_repository.delete_many(keys)
@@ -970,9 +976,12 @@ def list_config_versions(
     get_workspace(workspace_id, settings=resolved)
     return [
         reconcile_config_version(item, settings=resolved)
-        for item in repositories.config_versions(resolved).iter_query(
-            Key("workspace_id").eq(workspace_id),
-            index_name=CONFIG_VERSIONS_BY_WORKSPACE_INDEX,
+        for item in iter_all(
+            repositories.config_versions(resolved).query_pages(
+                Key("workspace_id").eq(workspace_id),
+                index_name=CONFIG_VERSIONS_BY_WORKSPACE_INDEX,
+            ),
+            reason="completeness-check",
         )
     ]
 

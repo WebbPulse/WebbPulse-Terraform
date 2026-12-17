@@ -13,6 +13,7 @@ from typing import Any, Final, Literal
 
 from boto3.dynamodb.conditions import Attr, Key
 from webbpulse.dynamodb import ConditionFailed
+from webbpulse.pagination import iter_all
 
 from app.common.composition.settings import Settings, get_settings
 from app.common.db import repositories
@@ -65,10 +66,13 @@ def _workspace_runs(workspace_id: str, *, settings: Settings) -> list[dict[str, 
     """Every run row on one workspace, newest first, never the semaphore row."""
     return [
         item
-        for item in repositories.runs(settings).iter_query(
-            Key("workspace_id").eq(workspace_id),
-            index_name=RUNS_BY_WORKSPACE_INDEX,
-            ascending=False,
+        for item in iter_all(
+            repositories.runs(settings).query_pages(
+                Key("workspace_id").eq(workspace_id),
+                index_name=RUNS_BY_WORKSPACE_INDEX,
+                ascending=False,
+            ),
+            reason="cleanup-sweep",
         )
         if str(item.get("run_id", "")) and str(item.get("run_id", "")) != SEMAPHORE_RUN_ID
     ]
@@ -161,10 +165,13 @@ def latest_runs(workspace_ids: list[str], *, settings: Settings | None = None) -
     found: dict[str, dict[str, Any]] = {}
     if not missing:
         return found
-    for item in repositories.runs(resolved).iter_query(
-        Key("collection").eq(RUNS_COLLECTION),
-        index_name=RUNS_BY_RECENCY_INDEX,
-        ascending=False,
+    for item in iter_all(
+        repositories.runs(resolved).query_pages(
+            Key("collection").eq(RUNS_COLLECTION),
+            index_name=RUNS_BY_RECENCY_INDEX,
+            ascending=False,
+        ),
+        reason="lookup-without-index",
     ):
         run_id = str(item.get("run_id", ""))
         workspace_id = str(item.get("workspace_id", ""))
