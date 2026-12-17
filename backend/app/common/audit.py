@@ -65,6 +65,7 @@ AUTO_APPLY_CHANGED: Final = "workspace.auto_apply_changed"
 PLAN_ACCESS_CHANGED: Final = "workspace.plan_access_changed"
 REMOTE_STATE_CHANGED: Final = "workspace.remote_state_changed"
 RUN_API_SCOPES_CHANGED: Final = "workspace.run_api_scopes_changed"
+RUN_API_SCOPES_REFUSED: Final = "workspace.run_api_scopes_refused"
 API_KEY_CREATED: Final = "api_key.created"
 API_KEY_REVOKED: Final = "api_key.revoked"
 VARIABLE_WRITTEN: Final = "variable.written"
@@ -83,6 +84,7 @@ AUTO_APPLY_FIELDS: Final = frozenset({"auto_apply"})
 PLAN_ACCESS_FIELDS: Final = frozenset({"plan_role_arn", "plan_assume_role_arns", "plan_secret_arns"})
 REMOTE_STATE_FIELDS: Final = frozenset({"global_remote_state", "remote_state_consumer_ids"})
 RUN_API_SCOPES_FIELDS: Final = frozenset({"run_api_token_scopes"})
+RUN_API_GRANT_AUTHORITY_FIELDS: Final = frozenset({"authorized_as", "run_id", "source_workspace_id"})
 
 SETTINGS_ACTIONS: Final[tuple[tuple[str, frozenset[str]], ...]] = (
     (AUTO_APPLY_CHANGED, AUTO_APPLY_FIELDS),
@@ -123,7 +125,12 @@ CATALOGUE: Final = AuditCatalogue(
         AUTO_APPLY_CHANGED: AuditAction("Auto-apply changed", AUTO_APPLY_FIELDS),
         PLAN_ACCESS_CHANGED: AuditAction("Plan access changed", PLAN_ACCESS_FIELDS),
         REMOTE_STATE_CHANGED: AuditAction("Remote state sharing changed", REMOTE_STATE_FIELDS),
-        RUN_API_SCOPES_CHANGED: AuditAction("Run API token scopes changed", RUN_API_SCOPES_FIELDS),
+        RUN_API_SCOPES_CHANGED: AuditAction(
+            "Run API token scopes changed", RUN_API_SCOPES_FIELDS | RUN_API_GRANT_AUTHORITY_FIELDS
+        ),
+        RUN_API_SCOPES_REFUSED: AuditAction(
+            "Run API token scopes change refused", RUN_API_SCOPES_FIELDS | RUN_API_GRANT_AUTHORITY_FIELDS
+        ),
         API_KEY_CREATED: AuditAction("API key created", frozenset({"scopes", "expires_at", "no_expiry"})),
         API_KEY_REVOKED: AuditAction("API key revoked", frozenset({"owner_id"})),
         VARIABLE_WRITTEN: AuditAction("Variable written", frozenset({"key", "category"})),
@@ -255,10 +262,13 @@ def record_workspace_changes(  # noqa: PLR0913
     before: Mapping[str, Any],
     after: Mapping[str, Any],
     fields: Iterable[str],
+    payloads: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> None:
     """Record a workspace edit: the general fields as one update, each settings group as its own action.
 
     Only a field whose value moved is recorded, so resending the stored value writes nothing.
+    `payloads` adds a payload to the event of the action it names, such as which path
+    authorized a run API token grant change.
     """
     moved = [field for field in fields if _comparable(before.get(field)) != _comparable(after.get(field))]
     target = workspace_target(workspace_id, name)
@@ -272,6 +282,7 @@ def record_workspace_changes(  # noqa: PLR0913
             request=request,
             claims=claims,
             target=target,
+            payload=(payloads or {}).get(action),
             before={field: before.get(field) for field in changed},
             after={field: after.get(field) for field in changed},
         )
@@ -296,6 +307,7 @@ __all__ = [
     "REMOTE_STATE_CHANGED",
     "RETENTION",
     "RUN_API_SCOPES_CHANGED",
+    "RUN_API_SCOPES_REFUSED",
     "RUN_CONFIRMED",
     "RUN_DISCARDED",
     "STATE_DOWNLOADED",

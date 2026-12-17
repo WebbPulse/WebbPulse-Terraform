@@ -65,6 +65,8 @@ from .vcs_connect import RepositoryNotInstalledError
 if TYPE_CHECKING:
     from collections.abc import Callable
 
+    from boto3.dynamodb.conditions import ConditionBase
+
 _log = logging.getLogger(__name__)
 
 __all__ = [
@@ -77,6 +79,7 @@ __all__ = [
     "ProjectNotFoundError",
     "RemoteStateConsumerNotFoundError",
     "RepositoryNotInstalledError",
+    "RunApiTokenScopesChangedError",
     "RunRoleMissingError",
     "RunStillActiveError",
     "VariableNotFoundError",
@@ -122,6 +125,10 @@ IAM_ROLE_NAME_MAX_LENGTH: Final = 64
 
 class WorkspaceNameTakenError(Exception):
     """Another workspace already holds this name."""
+
+
+class RunApiTokenScopesChangedError(Exception):
+    """The workspace's run API token grant no longer holds the value an edit was authorized against."""
 
 
 class RemoteStateConsumerNotFoundError(Exception):
@@ -411,6 +418,7 @@ def update_workspace(  # noqa: PLR0915, PLR0912, C901
     changes: dict[str, Any],
     *,
     settings: Settings | None = None,
+    expected_run_api_token_scopes: list[str] | None = None,
 ) -> dict[str, Any]:
     """Apply a partial edit to one workspace, or `WorkspaceNotFoundError`.
 
@@ -450,6 +458,10 @@ def update_workspace(  # noqa: PLR0915, PLR0912, C901
     A change to `run_api_token_scopes`, a clear included, stamps the grant's current
     version, so the run API token's one-off factory migration never touches a grant an
     admin chose since.
+
+    `expected_run_api_token_scopes`, when given, is the stored grant the edit was
+    authorized against: the write lands only if the grant still holds exactly that,
+    an empty list meaning none, or raises `RunApiTokenScopesChangedError`.
     """
     resolved = settings or get_settings()
     if "project_id" in changes:
@@ -522,20 +534,35 @@ def update_workspace(  # noqa: PLR0915, PLR0912, C901
     if removals:
         expression += " REMOVE " + ", ".join(f"#{key}" for key in removals)
     repository = repositories.workspaces(resolved)
+    condition = Attr("workspace_id").exists()
+    if expected_run_api_token_scopes is not None:
+        condition &= _grant_still(expected_run_api_token_scopes)
     try:
         updated = repository.update(
             {"workspace_id": workspace_id},
             update_expression=expression,
             expression_names=names,
             expression_values=values,
-            condition=Attr("workspace_id").exists(),
+            condition=condition,
             return_values="ALL_NEW",
         )
     except ConditionFailed as error:
+        if expected_run_api_token_scopes is not None and repository.get(
+            {"workspace_id": workspace_id}, consistent=True
+        ):
+            raise RunApiTokenScopesChangedError(workspace_id) from error
         raise WorkspaceNotFoundError(workspace_id) from error
     if updated is None:
         raise WorkspaceNotFoundError(workspace_id)
     return updated
+
+
+def _grant_still(expected: list[str]) -> ConditionBase:
+    """The condition that the stored run API token grant is exactly `expected`, an empty one being absent or empty."""
+    attribute = Attr(RUN_API_TOKEN_SCOPES_ATTRIBUTE)
+    if expected:
+        return attribute.eq(expected)
+    return attribute.not_exists() | attribute.size().eq(0)
 
 
 def _resolve_project_move(changes: dict[str, Any], *, settings: Settings) -> dict[str, Any]:

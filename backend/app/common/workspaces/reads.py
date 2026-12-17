@@ -94,10 +94,10 @@ def config_key(workspace_id: str, config_version_id: str) -> str:
     return f"configs/{workspace_id}/{config_version_id}.tar.gz"
 
 
-def get_workspace(workspace_id: str, *, settings: Settings | None = None) -> dict[str, Any]:
-    """One workspace by id, or `WorkspaceNotFoundError`."""
+def get_workspace(workspace_id: str, *, settings: Settings | None = None, consistent: bool = False) -> dict[str, Any]:
+    """One workspace by id, or `WorkspaceNotFoundError`; `consistent` reads past any write still propagating."""
     resolved = settings or get_settings()
-    item = repositories.workspaces(resolved).get({"workspace_id": workspace_id})
+    item = repositories.workspaces(resolved).get({"workspace_id": workspace_id}, consistent=consistent)
     if item is None:
         raise WorkspaceNotFoundError(workspace_id)
     return item
