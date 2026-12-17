@@ -6,6 +6,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, type RunLogLine, type RunPhase } from '../api';
 import { CopyButton } from './CopyButton';
 import { ErrorNotice } from './ErrorNotice';
+import { TARGET_PAGE_LIMIT, logLineId, type LogLineTarget } from './logLines';
 
 /** Props for {@link RunLogViewer}. */
 export interface RunLogViewerProps {
@@ -17,6 +18,8 @@ export interface RunLogViewerProps {
   intervalMs?: number;
   /** Controls to show in the bar beside the viewer's own, such as phase tabs. */
   controls?: React.ReactNode;
+  /** A line to load, scroll to and highlight, such as an error's `Error:` line. */
+  target?: LogLineTarget | null;
 }
 
 /**
@@ -29,6 +32,10 @@ export interface RunLogViewerProps {
  *
  * The viewer follows the tail while `live`, and stops following the moment the
  * person scrolls up, so reading an earlier line is not fought by the poll.
+ *
+ * Given a `target`, it stops following, keeps reading pages until that line
+ * has loaded or {@link TARGET_PAGE_LIMIT} more pages came back without it, then
+ * scrolls the line into view and highlights it.
  */
 export function RunLogViewer({
   runId,
@@ -36,22 +43,35 @@ export function RunLogViewer({
   live,
   intervalMs = 3000,
   controls,
+  target = null,
 }: RunLogViewerProps): React.ReactElement {
   const [lines, setLines] = useState<RunLogLine[]>([]);
   const [error, setError] = useState<unknown>(null);
   const [loading, setLoading] = useState(true);
   const [follow, setFollow] = useState(true);
   const [wrap, setWrap] = useState(false);
+  const [exhausted, setExhausted] = useState(false);
+  const [extraPages, setExtraPages] = useState(0);
   const after = useRef<string | null>(null);
   const inFlight = useRef(false);
   const scroller = useRef<HTMLDivElement>(null);
+  const targetLine = target?.line ?? null;
+  const targetSeq = target?.seq ?? null;
 
   useEffect(() => {
     setLines([]);
     setLoading(true);
     setFollow(true);
+    setExhausted(false);
     after.current = null;
   }, [runId, phase]);
+
+  useEffect(() => {
+    if (targetSeq !== null) {
+      setFollow(false);
+      setExtraPages(0);
+    }
+  }, [targetSeq]);
 
   const poll = useCallback(async (): Promise<void> => {
     if (inFlight.current) {
@@ -63,10 +83,17 @@ export function RunLogViewer({
         phase,
         after: after.current,
       });
+      const previous = after.current;
       after.current = page.next_after ?? after.current;
       if (page.events.length > 0) {
-        setLines((previous) => [...previous, ...page.events]);
+        setLines((earlier) => [...earlier, ...page.events]);
       }
+      setExhausted(
+        page.events.length === 0 &&
+          (page.next_after === null ||
+            page.next_after === undefined ||
+            page.next_after === previous)
+      );
       setError(null);
     } catch (thrown) {
       setError(thrown);
@@ -98,6 +125,36 @@ export function RunLogViewer({
       }
     };
   }, [poll, live, intervalMs]);
+
+  const targetLoaded = targetLine !== null && lines.length >= targetLine;
+
+  useEffect(() => {
+    if (
+      targetLine === null ||
+      targetLoaded ||
+      loading ||
+      exhausted ||
+      inFlight.current ||
+      extraPages >= TARGET_PAGE_LIMIT
+    ) {
+      return;
+    }
+    setExtraPages((count) => count + 1);
+    void poll();
+  }, [targetLine, targetLoaded, loading, exhausted, extraPages, poll]);
+
+  useEffect(() => {
+    if (!targetLoaded || targetLine === null || scroller.current === null) {
+      return;
+    }
+    const element = document.getElementById(logLineId(phase, targetLine));
+    if (element !== null) {
+      scroller.current.scrollTop = Math.max(
+        0,
+        element.offsetTop - scroller.current.clientHeight / 3
+      );
+    }
+  }, [targetLoaded, targetLine, targetSeq, phase]);
 
   useEffect(() => {
     if (follow && scroller.current !== null) {
@@ -178,7 +235,13 @@ export function RunLogViewer({
           {lines.map((line, index) => (
             <span
               key={`${String(line.timestamp)}-${String(index)}`}
-              className="log-line block"
+              id={logLineId(phase, index + 1)}
+              data-highlighted={index + 1 === targetLine ? 'true' : undefined}
+              className={`log-line block ${
+                index + 1 === targetLine
+                  ? 'bg-danger-soft/20 outline outline-1 outline-danger-line'
+                  : ''
+              }`}
             >
               {line.message}
               {'\n'}
