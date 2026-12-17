@@ -1,36 +1,30 @@
-/** Every run in the environment, read from the cross-workspace list. */
+/** Runs in the environment, read a page at a time from the cross-workspace list. */
+
+import type { CursorPage, PageFetchContext } from '@webbpulse/api-client/react';
 
 import { api } from './client';
 import type { Run } from './types';
 
-/** The largest page the backend serves, so the page takes as few requests as it can. */
-export const RUN_HISTORY_PAGE_SIZE = 200;
+/** How many runs one page holds: enough to fill the screen on the first request. */
+export const RUN_HISTORY_PAGE_SIZE = 50;
 
 /**
- * Every run across every workspace, newest first.
+ * One page of runs across every workspace, newest first.
  *
- * Follows `next_cursor` to the end one page at a time, stops on cancellation and
- * refuses a cursor it has already followed rather than looping.
+ * @param cursor - The previous page's cursor, or undefined for the first page.
+ * @param context - Carries the signal that cancels the request.
+ * @returns The page's runs and the cursor for the page after it.
  */
-export async function listRunHistory(signal: AbortSignal): Promise<Run[]> {
-  const items: Run[] = [];
-  const seen = new Set<string>();
-  let cursor: string | undefined;
-  do {
-    signal.throwIfAborted();
-    const page = await api.listRuns(
-      {
-        limit: RUN_HISTORY_PAGE_SIZE,
-        ...(cursor === undefined ? {} : { cursor }),
-      },
-      { signal }
-    );
-    items.push(...page.items);
-    cursor = page.next_cursor ?? undefined;
-    if (cursor !== undefined) {
-      if (seen.has(cursor)) throw new Error('Run pagination did not advance.');
-      seen.add(cursor);
-    }
-  } while (cursor !== undefined);
-  return items;
+export async function readRunHistoryPage(
+  cursor: string | undefined,
+  { signal }: PageFetchContext
+): Promise<CursorPage<Run>> {
+  const page = await api.listRuns(
+    {
+      limit: RUN_HISTORY_PAGE_SIZE,
+      ...(cursor === undefined ? {} : { cursor }),
+    },
+    { signal }
+  );
+  return { items: page.items, nextCursor: page.next_cursor };
 }

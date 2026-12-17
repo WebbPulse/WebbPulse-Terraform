@@ -43,6 +43,8 @@ export type PlanSummaryProps = Pick<
  * resources open on only those that change, with every resource a click away.
  * A page that puts something between the counts and the resources renders
  * {@link PlanSummary} itself and turns `showSummary` off.
+ *
+ * @returns The parsed plan.
  */
 export function PlanView({
   plan,
@@ -84,6 +86,8 @@ export function PlanView({
 /**
  * The plan's counts, the engine that planned it and, once the run applied, the
  * apply's own summary: how much is changing, before what is changing.
+ *
+ * @returns The plan's counts, the engine that planned it and, once the run applied, the apply's own summary: how much is changing, before what is changing.
  */
 export function PlanSummary({
   plan,
@@ -117,7 +121,12 @@ export function PlanSummary({
 /** Which resources the list shows. */
 type ResourceFilter = 'changed' | 'all';
 
-/** The plural or singular noun for a count of resources. */
+/**
+ * The plural or singular noun for a count of resources.
+ *
+ * @param count - The count.
+ * @returns The plural or singular noun for a count of resources.
+ */
 function resources(count: number): string {
   return count === 1 ? 'resource' : 'resources';
 }
@@ -130,6 +139,8 @@ function resources(count: number): string {
  * included, sits behind a segmented control whose labels carry both counts.
  * A plan over the backend's cap lists only changes, and the full view says how
  * many unchanged resources it cannot show.
+ *
+ * @returns The plan's resources, filtered to the changed ones by default.
  */
 function ResourceSection({
   plan,

@@ -4,7 +4,12 @@ import type { LoginAuthorizationCreate } from '../api';
 
 const LOOPBACK = /^http:\/\/(localhost|127\.0\.0\.1):\d+\/login(\?|$)/;
 
-/** The request Terraform opened the page with, or null when a field is missing. */
+/**
+ * The request Terraform opened the page with, or null when a field is missing.
+ *
+ * @param search - The search.
+ * @returns The request Terraform opened the page with, or null when a field is missing.
+ */
 export function loginRequest(
   search: URLSearchParams
 ): LoginAuthorizationCreate | null {
@@ -24,7 +29,12 @@ export function loginRequest(
     : request;
 }
 
-/** Whether a redirect is Terraform's loopback listener, the only place a code may go. */
+/**
+ * Whether a redirect is Terraform's loopback listener, the only place a code may go.
+ *
+ * @param url - The URL.
+ * @returns Whether a redirect is Terraform's loopback listener, the only place a code may go.
+ */
 export function isLoopback(url: string): boolean {
   return LOOPBACK.test(url);
 }

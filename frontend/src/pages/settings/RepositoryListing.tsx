@@ -8,7 +8,11 @@ import { ErrorNotice } from '../../components';
 import { RowsSkeleton } from './Skeleton';
 import { contract } from '../../api/contract';
 
-/** The repositories one installation reaches, read only. */
+/**
+ * The repositories one installation reaches, read only.
+ *
+ * @returns The repositories one installation reaches, read only.
+ */
 export function RepositoryListing({
   installationId,
 }: {

@@ -59,6 +59,10 @@ const STEP_COPY: Record<SetupStepId, { title: string; summary: string }> = {
  * A workspace connected to a repository gets its configuration from GitHub
  * Actions, so it waits for a push or a pull request, as HCP Terraform does,
  * rather than asking for an archive.
+ *
+ * @param id - The id.
+ * @param workspace - The workspace.
+ * @returns The copy for one step of a workspace.
  */
 function stepCopy(
   id: SetupStepId,
@@ -92,6 +96,8 @@ function stepCopy(
  * The current step opens on its own, and any step can be opened or closed by
  * hand whatever its status, the way the hosted product lets a step be read
  * ahead of the one before it.
+ *
+ * @returns The checklist.
  */
 export function SetupChecklist({
   workspace,
@@ -208,7 +214,11 @@ export function SetupChecklist({
   );
 }
 
-/** The numbered or ticked circle at the left of a step. */
+/**
+ * The numbered or ticked circle at the left of a step.
+ *
+ * @returns The numbered or ticked circle at the left of a step.
+ */
 function StepMarker({
   index,
   status,
@@ -243,7 +253,11 @@ function StepMarker({
   );
 }
 
-/** The interactive part of an open step. */
+/**
+ * The interactive part of an open step.
+ *
+ * @returns The interactive part of an open step.
+ */
 function StepBody({
   id,
   workspace,
@@ -292,7 +306,11 @@ function StepBody({
   }
 }
 
-/** What a workspace connected to a repository waits for before its first run. */
+/**
+ * What a workspace connected to a repository waits for before its first run.
+ *
+ * @returns What a workspace connected to a repository waits for before its first run.
+ */
 function AwaitingRepository({
   workspace,
 }: {
@@ -334,7 +352,11 @@ function AwaitingRepository({
   );
 }
 
-/** The button that starts the first plan only run, or the link to the one running. */
+/**
+ * The button that starts the first plan only run, or the link to the one running.
+ *
+ * @returns The button that starts the first plan only run, or the link to the one running.
+ */
 function FirstPlan({
   workspace,
   version,

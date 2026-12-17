@@ -21,6 +21,8 @@ export interface ProjectPickerProps {
  * A select over every project, the default first. It renders nothing until the
  * projects load, or when they cannot, so the workspace stays in the project it
  * is in and the rest of the form still works.
+ *
+ * @returns A select over every project, the default first.
  */
 export function ProjectPicker({
   value,

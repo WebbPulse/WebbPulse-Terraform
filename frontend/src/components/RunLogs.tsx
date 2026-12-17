@@ -20,13 +20,24 @@ export interface RunLogsProps {
   jump?: RunLogJump | null;
 }
 
-/** Whether the apply phase has a log to read yet. */
+/**
+ * Whether the apply phase has a log to read yet.
+ *
+ * @param run - The run.
+ * @returns Whether the apply phase has a log to read yet.
+ */
 function applyStarted(run: Run): boolean {
   const apply = applyPhaseStatus(run);
   return apply !== null && apply !== 'pending' && apply !== 'discarded';
 }
 
-/** Whether a phase is still writing its log. */
+/**
+ * Whether a phase is still writing its log.
+ *
+ * @param run - The run.
+ * @param phase - The phase.
+ * @returns Whether a phase is still writing its log.
+ */
 function phaseLive(run: Run, phase: RunPhase): boolean {
   if (phase === 'apply') {
     return run.status === 'applying';
@@ -41,6 +52,8 @@ function phaseLive(run: Run, phase: RunPhase): boolean {
  * picked by hand. The plan tab stays readable once the apply has started, since
  * the plan's transcript is what the apply was confirmed against. A `jump`
  * picks its phase as if by hand and hands its line to the viewer.
+ *
+ * @returns The raw log of each phase a run reached.
  */
 export function RunLogs({
   run,

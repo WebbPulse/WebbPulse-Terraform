@@ -20,6 +20,8 @@ export interface RunErrorPanelProps {
  * engine named them, the engine's explanation, and a control that opens the
  * raw log on the line the error was printed at. Renders nothing when there are
  * no diagnostics.
+ *
+ * @returns Every error the engine reported, so a failed run says what broke without reading the log.
  */
 export function RunErrorPanel({
   diagnostics,
@@ -54,7 +56,11 @@ export function RunErrorPanel({
   );
 }
 
-/** One diagnostic: what failed, where, the engine's words and a log link. */
+/**
+ * One diagnostic: what failed, where, the engine's words and a log link.
+ *
+ * @returns One diagnostic: what failed, where, the engine's words and a log link.
+ */
 function DiagnosticCard({
   diagnostic,
   onJump,

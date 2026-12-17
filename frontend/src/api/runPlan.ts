@@ -43,6 +43,10 @@ export const SENSITIVE_VALUE = '(sensitive value)';
  * exist and a run whose plan has not been uploaded yet, so a caller polling a
  * run that is still planning should treat it as not ready rather than as a
  * failure.
+ *
+ * @param runId - The run id.
+ * @param options - Options for the call.
+ * @returns One run's plan.
  */
 export async function fetchRunPlan(
   runId: string,
@@ -51,7 +55,12 @@ export async function fetchRunPlan(
   return api.getRunPlan(runId, options);
 }
 
-/** Whether the plan changes anything at all, which is what an empty state reads. */
+/**
+ * Whether the plan changes anything at all, which is what an empty state reads.
+ *
+ * @param plan - The plan.
+ * @returns Whether the plan changes anything at all, which is what an empty state reads.
+ */
 export function planHasChanges(plan: RunPlan): boolean {
   return plan.has_changes === true;
 }
@@ -61,6 +70,9 @@ export function planHasChanges(plan: RunPlan): boolean {
  *
  * An import or a move arrives as a `no-op` action, yet it changes what the state
  * tracks, so it counts as a change as Terraform's own plan output lists it.
+ *
+ * @param entry - The entry.
+ * @returns Whether a resource entry changes anything.
  */
 export function isResourceChanged(entry: PlanResourceChange): boolean {
   return (
@@ -70,7 +82,12 @@ export function isResourceChanged(entry: PlanResourceChange): boolean {
   );
 }
 
-/** The entries a plan actually changes, dropping the unchanged ones. */
+/**
+ * The entries a plan actually changes, dropping the unchanged ones.
+ *
+ * @param plan - The plan.
+ * @returns The entries a plan actually changes, dropping the unchanged ones.
+ */
 export function changedResources(plan: RunPlan): PlanResourceChange[] {
   return (plan.resource_changes ?? []).filter(isResourceChanged);
 }
@@ -78,6 +95,9 @@ export function changedResources(plan: RunPlan): PlanResourceChange[] {
 /**
  * How many resources the plan leaves untouched, counting those a large plan
  * left out of the payload.
+ *
+ * @param plan - The plan.
+ * @returns How many resources the plan leaves untouched, counting those a large plan left out of the payload.
  */
 export function unchangedResourceCount(plan: RunPlan): number {
   const listed = (plan.resource_changes ?? []).filter(
@@ -86,7 +106,12 @@ export function unchangedResourceCount(plan: RunPlan): number {
   return listed + (plan.unchanged_omitted ?? 0);
 }
 
-/** The outputs a plan actually changes, dropping the unchanged ones. */
+/**
+ * The outputs a plan actually changes, dropping the unchanged ones.
+ *
+ * @param plan - The plan.
+ * @returns The outputs a plan actually changes, dropping the unchanged ones.
+ */
 export function changedOutputs(plan: RunPlan): PlanOutputChange[] {
   return (plan.output_changes ?? []).filter(
     (entry) => entry.action !== 'no-op'
@@ -104,7 +129,12 @@ const ACTION_LABELS: Record<PlanAction, string> = {
   'no-op': 'No changes',
 };
 
-/** The label an action renders as. */
+/**
+ * The label an action renders as.
+ *
+ * @param action - The action to apply.
+ * @returns The label an action renders as.
+ */
 export function planActionLabel(action: PlanAction): string {
   return ACTION_LABELS[action];
 }
@@ -120,7 +150,12 @@ const ACTION_SYMBOLS: Record<PlanAction, string> = {
   'no-op': '',
 };
 
-/** The sign an action renders with, matching Terraform's own plan output. */
+/**
+ * The sign an action renders with, matching Terraform's own plan output.
+ *
+ * @param action - The action to apply.
+ * @returns The sign an action renders with, matching Terraform's own plan output.
+ */
 export function planActionSymbol(action: PlanAction): string {
   return ACTION_SYMBOLS[action];
 }

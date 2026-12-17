@@ -47,19 +47,34 @@ export const DESTINATIONS: readonly {
   { id: 'generic', label: 'Webhook' },
 ];
 
-/** The label of one trigger. */
+/**
+ * The label of one trigger.
+ *
+ * @param trigger - The trigger.
+ * @returns The label of one trigger.
+ */
 export function triggerLabel(trigger: string): string {
   return TRIGGERS.find((item) => item.id === trigger)?.label ?? trigger;
 }
 
-/** The label of one destination. */
+/**
+ * The label of one destination.
+ *
+ * @param destination - The destination.
+ * @returns The label of one destination.
+ */
 export function destinationLabel(destination: NotificationDestination): string {
   return (
     DESTINATIONS.find((item) => item.id === destination)?.label ?? destination
   );
 }
 
-/** The hint under the URL field for each destination. */
+/**
+ * The hint under the URL field for each destination.
+ *
+ * @param destination - The destination.
+ * @returns The hint under the URL field for each destination.
+ */
 export function urlHint(destination: NotificationDestination): string {
   if (destination === 'slack') {
     return 'A Slack incoming webhook URL, starting https://hooks.slack.com/.';
@@ -82,7 +97,12 @@ export interface NotificationDraft {
   enabled: boolean;
 }
 
-/** The draft a new form starts from, or one seeded from the configuration being edited. */
+/**
+ * The draft a new form starts from, or one seeded from the configuration being edited.
+ *
+ * @param editing - Whether the form is editing.
+ * @returns The draft a new form starts from, or one seeded from the configuration being edited.
+ */
 export function draftFrom(
   editing: NotificationConfiguration | null
 ): NotificationDraft {
@@ -97,14 +117,25 @@ export function draftFrom(
   };
 }
 
-/** The triggers in run order, so the request and the list read the same way. */
+/**
+ * The triggers in run order, so the request and the list read the same way.
+ *
+ * @param triggers - The triggers.
+ * @returns The triggers in run order, so the request and the list read the same way.
+ */
 function ordered(
   triggers: readonly NotificationTrigger[]
 ): NotificationTrigger[] {
   return TRIGGERS.map((item) => item.id).filter((id) => triggers.includes(id));
 }
 
-/** Why the draft cannot be saved yet, or null when it can. */
+/**
+ * Why the draft cannot be saved yet, or null when it can.
+ *
+ * @param draft - The draft.
+ * @param editing - Whether the form is editing.
+ * @returns Why the draft cannot be saved yet, or null when it can.
+ */
 export function draftProblem(
   draft: NotificationDraft,
   editing: NotificationConfiguration | null
@@ -125,7 +156,12 @@ export function draftProblem(
   return null;
 }
 
-/** The body that creates a configuration from the draft. */
+/**
+ * The body that creates a configuration from the draft.
+ *
+ * @param draft - The draft.
+ * @returns The body that creates a configuration from the draft.
+ */
 export function createBody(
   draft: NotificationDraft
 ): NotificationConfigurationCreate {
@@ -148,6 +184,10 @@ export function createBody(
  * A blank URL keeps the stored one. A blank token keeps the stored one too, and
  * an empty string is sent only to clear it: when asked, or when the destination
  * moves off a generic webhook, since only a generic webhook takes a token.
+ *
+ * @param editing - Whether the form is editing.
+ * @param draft - The draft.
+ * @returns The edit the draft makes to a stored configuration.
  */
 export function updateBody(
   editing: NotificationConfiguration,
@@ -176,7 +216,12 @@ export function updateBody(
   return body;
 }
 
-/** The one line describing a delivery's outcome, such as "Delivered, HTTP 200". */
+/**
+ * The one line describing a delivery's outcome, such as "Delivered, HTTP 200".
+ *
+ * @param delivery - The delivery.
+ * @returns The one line describing a delivery's outcome, such as "Delivered, HTTP 200".
+ */
 export function deliverySummary(delivery: NotificationDelivery): string {
   const code =
     delivery.status_code === null || delivery.status_code === undefined
@@ -191,7 +236,12 @@ export function deliverySummary(delivery: NotificationDelivery): string {
   return `Failed${code}`;
 }
 
-/** The sentence for a test send that did not go out, with the wait a 429 asks for. */
+/**
+ * The sentence for a test send that did not go out, with the wait a 429 asks for.
+ *
+ * @param error - The error to describe.
+ * @returns The sentence for a test send that did not go out, with the wait a 429 asks for.
+ */
 export function testSendError(error: unknown): string {
   if (error instanceof ApiError && error.status === 429) {
     const seconds = error.retryAfterSeconds;

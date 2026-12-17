@@ -10,7 +10,11 @@ import type {
 } from '../../api';
 import { cellClass } from '../../components';
 
-/** The line a table shows when a list is empty. */
+/**
+ * The line a table shows when a list is empty.
+ *
+ * @returns The line a table shows when a list is empty.
+ */
 function Nothing({ children }: { children: string }): React.ReactElement {
   return (
     <p className="rounded-lg border border-dashed border-line px-4 py-6 text-center text-sm text-text-faint">
@@ -19,7 +23,11 @@ function Nothing({ children }: { children: string }): React.ReactElement {
   );
 }
 
-/** A small pill beside a name. */
+/**
+ * A small pill beside a name.
+ *
+ * @returns A small pill beside a name.
+ */
 function Tag({
   children,
   tone = 'neutral',
@@ -40,7 +48,11 @@ function Tag({
   );
 }
 
-/** The inputs, required ones first, with type, default and description. */
+/**
+ * The inputs, required ones first, with type, default and description.
+ *
+ * @returns The inputs, required ones first, with type, default and description.
+ */
 export function InputsTable({
   inputs,
 }: {
@@ -100,7 +112,11 @@ export function InputsTable({
   );
 }
 
-/** The outputs with their descriptions. */
+/**
+ * The outputs with their descriptions.
+ *
+ * @returns The outputs with their descriptions.
+ */
 export function OutputsTable({
   outputs,
 }: {
@@ -138,7 +154,11 @@ export function OutputsTable({
   );
 }
 
-/** The resources the module declares, by type and name. */
+/**
+ * The resources the module declares, by type and name.
+ *
+ * @returns The resources the module declares, by type and name.
+ */
 export function ResourcesTable({
   resources,
 }: {
@@ -170,7 +190,11 @@ export function ResourcesTable({
   );
 }
 
-/** The provider requirements with source and version constraint. */
+/**
+ * The provider requirements with source and version constraint.
+ *
+ * @returns The provider requirements with source and version constraint.
+ */
 export function ProvidersTable({
   providers,
 }: {

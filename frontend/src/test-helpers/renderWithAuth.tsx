@@ -11,7 +11,13 @@ import {
 } from '@webbpulse/auth';
 import { AuthProvider } from '@webbpulse/auth/react';
 
-/** A JSON `Response`, which is what every route answers with. */
+/**
+ * A JSON `Response`, which is what every route answers with.
+ *
+ * @param body - The request body.
+ * @param status - The status.
+ * @returns A JSON `Response`, which is what every route answers with.
+ */
 export function jsonResponse(body: unknown, status = 200): Response {
   return new Response(status === 204 ? null : JSON.stringify(body), {
     status,
@@ -19,7 +25,11 @@ export function jsonResponse(body: unknown, status = 200): Response {
   });
 }
 
-/** The 401 envelope the backend answers with when there is no session. */
+/**
+ * The 401 envelope the backend answers with when there is no session.
+ *
+ * @returns The 401 envelope the backend answers with when there is no session.
+ */
 export function unauthorizedResponse(): Response {
   return jsonResponse(
     {
@@ -38,7 +48,12 @@ export interface StubAuthenticator {
   get: Mock<(options: unknown) => Promise<unknown>>;
 }
 
-/** An authenticator that answers every ceremony with `credentialId`. */
+/**
+ * An authenticator that answers every ceremony with `credentialId`.
+ *
+ * @param credentialId - The credential id.
+ * @returns An authenticator that answers every ceremony with `credentialId`.
+ */
 export function stubAuthenticator(credentialId = 'cred-1'): StubAuthenticator {
   const credential = { id: credentialId, type: 'public-key' };
   return {
@@ -63,6 +78,9 @@ export interface StubAuthClientOptions {
  * The real client rather than a fake, so a test exercises the state machine the
  * guards run against in a browser. Proactive refresh is off, since a timer
  * firing mid-test is noise rather than coverage.
+ *
+ * @param options - Options for the call.
+ * @returns A real `AuthClient` over a stubbed `fetch`.
  */
 export function stubAuthClient(
   options: StubAuthClientOptions = {}
@@ -82,7 +100,11 @@ export function stubAuthClient(
   });
 }
 
-/** An auth client that reports a live session, for a page test. */
+/**
+ * An auth client that reports a live session, for a page test.
+ *
+ * @returns An auth client that reports a live session, for a page test.
+ */
 export function signedInAuthClient(): AuthClient<unknown> {
   return stubAuthClient({
     fetch: () =>
@@ -93,7 +115,14 @@ export function signedInAuthClient(): AuthClient<unknown> {
   });
 }
 
-/** Renders `children` inside a router and `AuthProvider`. */
+/**
+ * Renders `children` inside a router and `AuthProvider`.
+ *
+ * @param children - The content to render.
+ * @param client - The auth client.
+ * @param initialEntries - The router history to start from.
+ * @returns The render result.
+ */
 export function renderWithAuth(
   children: ReactNode,
   client: AuthClient<unknown>,

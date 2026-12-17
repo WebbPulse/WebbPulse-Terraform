@@ -8,6 +8,8 @@ import { useLocation, useNavigate } from 'react-router-dom';
  *
  * Held rather than read live, so clearing the address bar with
  * {@link useClearQueryWhen} does not change what the page shows.
+ *
+ * @returns The query the page was opened with, held from the first render.
  */
 export function useInitialParams(): URLSearchParams {
   const location = useLocation();
@@ -20,6 +22,8 @@ export function useInitialParams(): URLSearchParams {
  *
  * The query carries a single use code and state, so it should not linger in the
  * address bar or history after the exchange.
+ *
+ * @param done - Whether the step is done.
  */
 export function useClearQueryWhen(done: boolean): void {
   const location = useLocation();

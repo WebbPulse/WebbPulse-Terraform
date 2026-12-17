@@ -24,7 +24,11 @@ export interface PageHeaderProps {
   mono?: boolean;
 }
 
-/** The page header. */
+/**
+ * The page header.
+ *
+ * @returns The page header.
+ */
 export function PageHeader({
   title,
   crumbs = [],
