@@ -311,7 +311,7 @@ locals {
 
 module "api" {
   source  = "terraform.webbpulse.com/WebbPulse/platform-modules/aws//modules/http-api"
-  version = "~> 2.83"
+  version = "~> 2.89"
 
   name = "${local.prefix}-api"
 
