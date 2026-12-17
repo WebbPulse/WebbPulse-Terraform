@@ -339,8 +339,8 @@ module "api" {
     ) : key => merge(route, local.lambda_api_routes_enabled ? { integration = "api" } : {})
   } : {}
 
-  throttling_burst_limit = 100
-  throttling_rate_limit  = 50
+  throttling_burst_limit = 5000
+  throttling_rate_limit  = 5500
 
   access_log_retention_days = 7
 
