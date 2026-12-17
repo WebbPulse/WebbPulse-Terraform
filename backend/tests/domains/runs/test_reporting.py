@@ -14,6 +14,7 @@ import logging
 import re
 import time
 from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any
 
@@ -24,11 +25,13 @@ from boto3.dynamodb.types import TypeSerializer
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from vcs_helpers import BASE_SHA, HEAD_SHA, MERGE_SHA, REPO, REPOSITORY_ID
+from webbpulse.dynamodb import new_ulid
 
 from app.common.composition import settings as settings_module
 from app.common.db import repositories
+from app.common.db.tables import RUNS_COLLECTION
 from app.common.github import loader
-from app.domains.runs import reporting
+from app.domains.runs import reconcile, reporting
 from app.domains.runs import service as runs_service
 from app.domains.runs.consumers import dispatch, reports
 from tests.conftest import ARTIFACTS_BUCKET, REGION, RUNNER_LOG_GROUP
@@ -1306,3 +1309,137 @@ def write_log(run_id: str, phase: str, messages: list[str]) -> None:
         logStreamName=stream,
         logEvents=[{"timestamp": first + index, "message": message} for index, message in enumerate(messages)],
     )
+
+
+SWEEP_NOW = datetime(2026, 12, 10, 12, 0, tzinfo=UTC)
+
+
+def sweep_run(
+    settings: Any, status: str, *, age: timedelta = timedelta(hours=1), fields: dict[str, Any] | None = None
+) -> str:
+    """Store a run the `by_recency` index lists, created `age` before `SWEEP_NOW`, and return its id."""
+    created = SWEEP_NOW - age
+    run_id = f"{runs_service.RUN_ID_PREFIX}{new_ulid(created)}"
+    finished = {"finished_at": reconcile.iso_seconds(created + timedelta(minutes=5))} if status in TERMINAL else {}
+    store_run(
+        settings,
+        run_id,
+        "ws-1",
+        status,
+        collection=RUNS_COLLECTION,
+        created_at=reconcile.iso_seconds(created),
+        **(finished | (fields or {})),
+    )
+    return run_id
+
+
+TERMINAL = runs_service.TERMINAL_STATUSES
+
+
+def stored(settings: Any, run_id: str) -> dict[str, Any]:
+    """The run row as stored."""
+    return dict(repositories.runs(settings).get({"run_id": run_id}) or {})
+
+
+@pytest.mark.usefixtures("push_ready")
+def test_a_terminal_report_stamps_the_status_github_saw(settings):
+    """A delivered terminal status is stamped; a delivered progress status is not."""
+    store_run(settings, "run-1", "ws-1", "planning")
+    reporting.report_run("run-1", settings=settings)
+    assert runs_service.REPORTED_STATUS_ATTRIBUTE not in stored(settings, "run-1")
+
+    set_status(settings, "run-1", "applied")
+    assert reporting.report_run("run-1", settings=settings) is True
+    assert stored(settings, "run-1")[runs_service.REPORTED_STATUS_ATTRIBUTE] == "applied"
+
+
+def test_a_failed_terminal_report_is_not_stamped(push_ready, settings):
+    """A GitHub failure leaves the run without the stamp, so the sweep retries it."""
+    push_ready.failure = 500
+    store_run(settings, "run-1", "ws-1", "errored")
+    assert reporting.report_run("run-1", settings=settings) is False
+    assert runs_service.REPORTED_STATUS_ATTRIBUTE not in stored(settings, "run-1")
+
+
+def test_the_stamp_never_lands_on_a_status_the_run_has_left(settings):
+    """A stamp for a status the run no longer holds is refused."""
+    store_run(settings, "run-1", "ws-1", "applying")
+    assert runs_service.mark_reported("run-1", "planned_and_finished", settings=settings) is False
+    assert runs_service.REPORTED_STATUS_ATTRIBUTE not in stored(settings, "run-1")
+    assert runs_service.mark_reported("run-1", "applying", settings=settings) is True
+    assert runs_service.mark_reported("run-1", "applying", settings=settings) is False
+
+
+def test_a_reconcile_attempt_is_never_counted_on_a_missing_run(settings):
+    """Counting an attempt creates no row."""
+    assert runs_service.record_reconcile_attempt("run-missing", settings=settings) is False
+    assert repositories.runs(settings).get({"run_id": "run-missing"}) is None
+
+
+def test_the_sweep_reports_a_terminal_run_the_stream_never_delivered(push_ready, settings):
+    """A finished run with no stamp reaches GitHub in one sweep, then drops out of the next."""
+    run_id = sweep_run(settings, "applied")
+
+    assert reconcile.sweep(settings=settings, now=SWEEP_NOW) == {"found": 1, "reported": 1, "failed": 0}
+    [own] = push_ready.named("webbpulse-terraform/network")
+    assert (own["status"], own["conclusion"], own["external_id"]) == ("completed", "success", run_id)
+    assert stored(settings, run_id)[runs_service.REPORTED_STATUS_ATTRIBUTE] == "applied"
+
+    assert reconcile.sweep(settings=settings, now=SWEEP_NOW) == {"found": 0, "reported": 0, "failed": 0}
+
+
+def test_the_sweep_retries_a_report_github_failed(push_ready, settings):
+    """A terminal report GitHub refused once is counted, then delivered by the next sweep."""
+    run_id = sweep_run(settings, "errored")
+    push_ready.failure = 500
+    assert reporting.report_run(run_id, settings=settings) is False
+
+    assert reconcile.sweep(settings=settings, now=SWEEP_NOW) == {"found": 1, "reported": 0, "failed": 1}
+    assert stored(settings, run_id)[runs_service.RECONCILE_ATTEMPTS_ATTRIBUTE] == 1
+
+    push_ready.failure = None
+    assert reconcile.sweep(settings=settings, now=SWEEP_NOW) == {"found": 1, "reported": 1, "failed": 0}
+    [own] = push_ready.named("webbpulse-terraform/network")
+    assert own["conclusion"] == "failure"
+    assert stored(settings, run_id)[runs_service.REPORTED_STATUS_ATTRIBUTE] == "errored"
+
+
+def test_the_sweep_gives_up_on_a_run_after_its_attempts(push_ready, settings):
+    """A run every sweep fails on stops costing GitHub calls after `MAX_ATTEMPTS`."""
+    sweep_run(settings, "errored", fields={runs_service.RECONCILE_ATTEMPTS_ATTRIBUTE: reconcile.MAX_ATTEMPTS})
+
+    assert reconcile.sweep(settings=settings, now=SWEEP_NOW)["found"] == 0
+    assert push_ready.requests == []
+
+
+def test_one_sweep_reports_a_bounded_batch_oldest_first(settings):
+    """At most `MAX_RUNS_PER_SWEEP` runs per sweep, the oldest first."""
+    ages = [timedelta(minutes=10 + index) for index in range(reconcile.MAX_RUNS_PER_SWEEP + 3)]
+    run_ids = [sweep_run(settings, "applied", age=age) for age in ages]
+
+    found = reconcile.unreported_runs(now=SWEEP_NOW, settings=settings)
+
+    assert found == sorted(run_ids)[: reconcile.MAX_RUNS_PER_SWEEP]
+
+
+def test_the_sweep_skips_runs_it_has_no_business_reporting(settings):
+    """Only finished, unstamped VCS runs inside the window and past the grace period are found."""
+    wanted = sweep_run(settings, "planned_and_finished", fields={"source": "vcs_pr"})
+    sweep_run(settings, "applying")
+    sweep_run(settings, "applied", fields={"source": "api"})
+    sweep_run(settings, "applied", fields={runs_service.REPORTED_STATUS_ATTRIBUTE: "applied"})
+    sweep_run(settings, "applied", age=reconcile.CREATED_WITHIN + timedelta(hours=1))
+    sweep_run(
+        settings, "cancelled", age=timedelta(minutes=10), fields={"finished_at": reconcile.iso_seconds(SWEEP_NOW)}
+    )
+    restamped = sweep_run(settings, "errored", fields={runs_service.REPORTED_STATUS_ATTRIBUTE: "planned"})
+
+    assert reconcile.unreported_runs(now=SWEEP_NOW, settings=settings) == sorted([wanted, restamped])
+
+
+def test_the_window_floor_sorts_below_every_run_created_after_it():
+    """The floor id is the smallest id a run created at that moment can take."""
+    moment = SWEEP_NOW - timedelta(hours=3)
+    floor = reconcile.run_id_floor(moment)
+    assert floor <= f"{runs_service.RUN_ID_PREFIX}{new_ulid(moment)}"
+    assert floor > f"{runs_service.RUN_ID_PREFIX}{new_ulid(moment - timedelta(milliseconds=1))}"

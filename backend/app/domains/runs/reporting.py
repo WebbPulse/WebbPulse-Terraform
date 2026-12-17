@@ -16,7 +16,8 @@ by `external_id`, which is the run id, and the comment by its marker, so a repor
 be retried or replayed from any point and lands on the same objects. The one thing
 reporting writes back is what the upload does not carry and the run pages show: the
 commit's message and, for a push, the pull request it was merged from, both read
-through the App on the first report.
+through the App on the first report. A terminal status that reached GitHub is also
+stamped as `reported_status`, so the reconcile sweep can find one that did not.
 
 Every ingested push and pull request gets the aggregate, so it can be a required
 check. An upload no bound workspace runs on concludes it `success` as "No runs
@@ -1161,6 +1162,33 @@ def report_upload(
     return False
 
 
+def settle_reported(run_id: str, status: str, *, settings: Settings) -> bool:
+    """Stamp a terminal status as settled with GitHub, so the reconcile sweep passes it by.
+
+    Only a terminal status is stamped, since only a terminal status can be left stuck
+    on a check. Never raises: a stamp that fails leaves the run for the sweep, which
+    reports it again.
+
+    Args:
+        run_id: The run that was reported.
+        status: The status the report carried.
+        settings: The environment's settings.
+
+    Returns:
+        Whether the run was stamped.
+    """
+    if status not in service.TERMINAL_STATUSES:
+        return False
+    try:
+        return service.mark_reported(run_id, status, settings=settings)
+    except Exception as exc:  # noqa: BLE001
+        _log.warning(
+            "Stamping a reported run failed; the reconcile sweep will report it again.",
+            extra={"event": "runs.report.stamp_failed", "run_id": run_id, "error_type": type(exc).__name__},
+        )
+        return False
+
+
 def report_run(run_id: str, *, image: Mapping[str, Any] | None = None, settings: Settings | None = None) -> bool:
     """Report one VCS run to GitHub. Never raises; returns whether anything was posted.
 
@@ -1171,7 +1199,10 @@ def report_run(run_id: str, *, image: Mapping[str, Any] | None = None, settings:
     so the image is never older than one already reported.
 
     A reporting fault is logged and dropped, so a GitHub outage or a missing App can
-    never hold up, retry or fail a run.
+    never hold up, retry or fail a run. A terminal status that reached GitHub, or that
+    GitHub refused for good on an unverified commit, is stamped on the run as
+    `reported_status`; one that hit a fault is not, which is what the reconcile sweep
+    finds and reports again.
     """
     resolved = settings or get_settings()
     extra: dict[str, Any] = {"run_id": run_id}
@@ -1191,11 +1222,13 @@ def report_run(run_id: str, *, image: Mapping[str, Any] | None = None, settings:
                 return False
             sha = publish(reader, run, settings=resolved)
         _log.info("Reported a run to GitHub.", extra={"event": "runs.report.sent", "sha": sha, **extra})
+        settle_reported(run_id, str(run.get("status", "")), settings=resolved)
     except UnverifiedCommitError as exc:
         _log.warning(
             "Skipped reporting a run on an unverified commit.",
             extra={"event": "runs.report.unverified", "reason": str(exc), **extra},
         )
+        settle_reported(run_id, str(extra["status"]), settings=resolved)
     except Exception as exc:  # noqa: BLE001
         _log.warning(
             "Reporting a run to GitHub failed.",
@@ -1242,6 +1275,7 @@ __all__ = [
     "report_upload",
     "retire_check_run",
     "run_url",
+    "settle_reported",
     "skipped_workspaces",
     "stacked_output",
     "superseded_on_commit",

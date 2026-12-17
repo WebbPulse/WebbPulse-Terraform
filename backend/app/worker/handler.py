@@ -5,10 +5,12 @@ Adapter's single pass-through path, one `/events` route per function. Put in one
 process, those routes would collide on that path, so the worker takes the raw batch
 instead and hands it to the same `consume_batch` each route calls today.
 
-Every event source mapping targets its own alias of the worker, so the qualifier of
+Every event source mapping targets its own alias of the worker, and so does the
+schedule that runs the VCS reconcile sweep, so the qualifier of
 `context.invoked_function_arn` names the consumer and nothing in the environment has
 to. An invocation through any other qualifier, `live` and `$LATEST` included, or one
-whose records come from a different kind of source than its alias expects, raises:
+whose records come from a different kind of source than its alias expects, or a
+scheduled event on a batch alias or a batch on the schedule's, raises:
 the whole batch is then retried and eventually parked, rather than acknowledged
 unhandled.
 
@@ -30,11 +32,12 @@ from webbpulse.events import event_records
 from app.common.composition.settings import Settings, get_settings
 from app.common.composition.wiring import SERVICE_NAME_TEMPLATE
 from app.domains.registry.consumers import dispatch as registry_dispatch
+from app.domains.runs import reconcile
 from app.domains.runs.consumers import dispatch as runs_dispatch
 
 _log = logging.getLogger(__name__)
 
-type EventSourceKind = Literal["aws:sqs", "aws:dynamodb"]
+type EventSourceKind = Literal["aws:sqs", "aws:dynamodb", "aws.events"]
 type BatchConsumer = Callable[[Mapping[str, Any], Settings], Mapping[str, Any]]
 
 WORKER: Final = Domain(name="worker", service_name_template=SERVICE_NAME_TEMPLATE)
@@ -42,6 +45,8 @@ WORKER: Final = Domain(name="worker", service_name_template=SERVICE_NAME_TEMPLAT
 
 SQS: Final[EventSourceKind] = "aws:sqs"
 DYNAMODB: Final[EventSourceKind] = "aws:dynamodb"
+SCHEDULE: Final[EventSourceKind] = "aws.events"
+"""The `source` an EventBridge scheduled event carries, at the top level rather than per record."""
 
 ALIAS_ARN_PARTS: Final = 8
 """Colon separated parts of a qualified function ARN: `arn:aws:lambda:<region>:<account>:function:<name>:<alias>`."""
@@ -90,6 +95,20 @@ def _registry(event: Mapping[str, Any], settings: Settings) -> Mapping[str, Any]
     return registry_dispatch.consume_batch(event, settings=settings)
 
 
+def _reconcile(event: Mapping[str, Any], settings: Settings) -> Mapping[str, Any]:
+    """Run one VCS reconcile sweep for a scheduled event.
+
+    Args:
+        event: The EventBridge scheduled event, which carries nothing the sweep reads.
+        settings: The worker's settings.
+
+    Returns:
+        The sweep's counts.
+    """
+    del event
+    return reconcile.sweep(settings=settings)
+
+
 @dataclass(frozen=True, slots=True)
 class Route:
     """Where one alias's batches go and which kind of source may feed it."""
@@ -108,6 +127,7 @@ ROUTES: Final[Mapping[str, Route]] = {
     "run-notifications": Route(SQS, _runs),
     "vcs-run-reports": Route(DYNAMODB, _runs),
     "registry-ingest": Route(SQS, _registry),
+    "vcs-run-reconcile": Route(SCHEDULE, _reconcile),
 }
 """Each worker alias, one per event source mapping, against the consumer it feeds."""
 
@@ -157,27 +177,50 @@ def dispatch(event: Mapping[str, Any], invoked_function_arn: str, *, settings: S
     misrouted batch changes nothing before it is refused.
 
     Args:
-        event: One SQS or DynamoDB stream batch.
+        event: One SQS or DynamoDB stream batch, or one EventBridge scheduled event.
         invoked_function_arn: `context.invoked_function_arn`.
         settings: The settings the consumers resolve their tables and queues from.
 
     Returns:
-        The `batchItemFailures` envelope the event source mapping retries from.
+        The `batchItemFailures` envelope the event source mapping retries from, or a
+        scheduled sweep's counts.
 
     Raises:
         UnknownAliasError: The invocation came through no consumer's alias.
-        UnexpectedEventSourceError: A record's `eventSource` is not the alias's.
+        UnexpectedEventSourceError: The event is not from the kind of source the alias consumes.
     """
     route = route_for(invoked_function_arn)
-    for record in event_records(event):
+    _check_source(event, route, invoked_function_arn)
+    return dict(route.consume(event, settings))
+
+
+def _check_source(event: Mapping[str, Any], route: Route, invoked_function_arn: str) -> None:
+    """Refuse an event that did not come from the kind of source its alias consumes.
+
+    Args:
+        event: One batch, or one scheduled event.
+        route: The route the invoked alias names.
+        invoked_function_arn: `context.invoked_function_arn`.
+
+    Raises:
+        UnexpectedEventSourceError: A scheduled event arrived on a batch alias, a batch
+            on the schedule's alias, or a record's `eventSource` is not the alias's.
+    """
+    alias = invoked_alias(invoked_function_arn)
+    records = event_records(event)
+    if route.source == SCHEDULE:
+        if event.get("source") != SCHEDULE or records:
+            msg = f"The {alias!r} alias consumes scheduled events, but received {event.get('source')!r}."
+            raise UnexpectedEventSourceError(msg)
+        return
+    if event.get("source") == SCHEDULE:
+        msg = f"The {alias!r} alias consumes {route.source} records, but received a scheduled event."
+        raise UnexpectedEventSourceError(msg)
+    for record in records:
         source = record.get("eventSource")
         if source != route.source:
-            msg = (
-                f"The {invoked_alias(invoked_function_arn)!r} alias consumes {route.source} records, "
-                f"but received one from {source!r}."
-            )
+            msg = f"The {alias!r} alias consumes {route.source} records, but received one from {source!r}."
             raise UnexpectedEventSourceError(msg)
-    return dict(route.consume(event, settings))
 
 
 @cache
@@ -215,6 +258,7 @@ def handler(event: Mapping[str, Any], context: LambdaContext) -> dict[str, Any]:
 
 __all__ = [
     "ROUTES",
+    "SCHEDULE",
     "WORKER",
     "LambdaContext",
     "Route",
