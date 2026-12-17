@@ -27,7 +27,7 @@ locals {
 
 module "runner" {
   source  = "terraform.webbpulse.com/WebbPulse/platform-modules/aws//modules/ecs-fargate"
-  version = "~> 2.83"
+  version = "~> 2.89"
 
   cluster_name = "${local.prefix}-runner"
 
