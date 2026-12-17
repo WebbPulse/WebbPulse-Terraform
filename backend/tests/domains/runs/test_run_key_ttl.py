@@ -18,6 +18,7 @@ from app.common.db.tables import RUNS, local_table_name
 from app.domains.runs import service as runs_service
 from scripts.backfill_run_key_ttl import backfill
 from tests.conftest import ENVIRONMENT, REGION, TABLE_PREFIX
+from tests.domains.runs.aws_calls import recorded_operations, writes
 
 
 def api_keys_table():
@@ -91,19 +92,24 @@ def test_backfill_stamps_dead_run_keys_only():
     api_key_store().revoke(agent)
     table = api_keys_table()
 
-    dry = backfill(table, now=now)
+    with recorded_operations(table.meta.client) as operations:
+        dry = backfill(table, now=now)
+    assert "Scan" in operations
+    assert writes(operations) == []
     assert dry["eligible"] == 2
     assert dry["updated"] == 0
     assert RUN_KEY_TTL_ATTRIBUTE not in stored_key(revoked)
 
     after = None
     updated = 0
-    for _ in range(10):
-        result = backfill(table, write=True, page_size=1, max_pages=1, after=after, now=now)
-        updated += result["updated"]
-        after = result["next_after"]
-        if after is None:
-            break
+    with recorded_operations(table.meta.client) as operations:
+        for _ in range(10):
+            result = backfill(table, write=True, page_size=1, max_pages=1, after=after, now=now)
+            updated += result["updated"]
+            after = result["next_after"]
+            if after is None:
+                break
+    assert writes(operations) == ["UpdateItem", "UpdateItem"]
     assert after is None
     assert updated == 2
     assert int(stored_key(revoked)[RUN_KEY_TTL_ATTRIBUTE]) == int((revoked_at + RUN_KEY_RETENTION).timestamp())
