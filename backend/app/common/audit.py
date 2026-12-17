@@ -15,11 +15,9 @@ hands in.
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterable, Mapping
 from datetime import timedelta
-from typing import Any, Final, Optional
+from typing import TYPE_CHECKING, Any, Final
 
-from fastapi import Request
 from webbpulse.audit import (
     AuditAction,
     AuditActor,
@@ -33,10 +31,16 @@ from webbpulse.audit import (
 from webbpulse.http import client_ip
 from webbpulse.identity.scopes import is_api_key_actor
 
-from .composition.settings import Settings
 from .core.auth import is_run_api_claims
 from .db import repositories
 from .db.tables import AUDIT_TARGET_INDEX
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable, Mapping
+
+    from fastapi import Request
+
+    from .composition.settings import Settings
 
 _log = logging.getLogger(__name__)
 
@@ -158,7 +162,7 @@ def _amr(claims: Mapping[str, Any]) -> tuple[str, ...]:
     return ()
 
 
-def actor_from(request: Optional[Request], claims: Optional[Mapping[str, Any]]) -> AuditActor:
+def actor_from(request: Request | None, claims: Mapping[str, Any] | None) -> AuditActor:
     """Who made this request: the subject, its credential kind, the client and the address.
 
     A run's API token is `run_token`, any other `wpk_` key `api_key`, and a signed-in
@@ -189,17 +193,17 @@ def workspace_target(workspace_id: str, name: str = "") -> AuditTarget:
     return AuditTarget(type=WORKSPACE, id=workspace_id, label=name)
 
 
-def record(
+def record(  # noqa: PLR0913
     action: str,
     *,
-    request: Optional[Request],
-    claims: Optional[Mapping[str, Any]],
+    request: Request | None,
+    claims: Mapping[str, Any] | None,
     target: AuditTarget,
-    payload: Optional[Mapping[str, Any]] = None,
-    before: Optional[Mapping[str, Any]] = None,
-    after: Optional[Mapping[str, Any]] = None,
-    actor: Optional[AuditActor] = None,
-) -> Optional[AuditEvent]:
+    payload: Mapping[str, Any] | None = None,
+    before: Mapping[str, Any] | None = None,
+    after: Mapping[str, Any] | None = None,
+    actor: AuditActor | None = None,
+) -> AuditEvent | None:
     """Record one event after its change landed, answering `None` when it could not be built or written.
 
     `actor` names who acted when there is no signed-in request to read it from, such
@@ -215,7 +219,7 @@ def record(
             before=before,
             after=after,
         )
-    except Exception:
+    except Exception:  # noqa: BLE001
         _log.exception("audit_write_failed", extra={"audit_action": action, "tenant_id": AUDIT_TENANT})
         return None
 
@@ -223,10 +227,10 @@ def record(
 def record_run_decision(
     action: str,
     *,
-    request: Optional[Request],
-    claims: Optional[Mapping[str, Any]],
+    request: Request | None,
+    claims: Mapping[str, Any] | None,
     run: Mapping[str, Any],
-) -> Optional[AuditEvent]:
+) -> AuditEvent | None:
     """Record a run's confirm or discard against its workspace, naming the run but never its free text comment."""
     return record(
         action,
@@ -237,15 +241,15 @@ def record_run_decision(
     )
 
 
-def _comparable(value: Any) -> Any:
+def _comparable(value: object) -> object:
     """A stored value as an edit compares it, a null and an empty value being the same."""
     return value or None
 
 
-def record_workspace_changes(
+def record_workspace_changes(  # noqa: PLR0913
     *,
-    request: Optional[Request],
-    claims: Optional[Mapping[str, Any]],
+    request: Request | None,
+    claims: Mapping[str, Any] | None,
     workspace_id: str,
     name: str,
     before: Mapping[str, Any],

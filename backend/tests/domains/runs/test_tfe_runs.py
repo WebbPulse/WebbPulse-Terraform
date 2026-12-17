@@ -10,9 +10,11 @@ import json
 from urllib.parse import urlparse
 
 import boto3
+import pytest
 
 from app.common.composition.settings import get_settings
-from app.common.core.auth import RUNS_READ, RUNS_WRITE
+from app.common.core.auth import RUNS_READ, RUNS_WRITE, WORKSPACES_READ
+from app.common.db import repositories
 from app.domains.runs import run_options, tfe_runs
 from app.domains.runs import service as runs_service
 from app.domains.workspaces import service as workspaces_service
@@ -57,7 +59,8 @@ def _log_path(url: str) -> str:
     return urlparse(url).path
 
 
-def test_a_run_on_a_speculative_version_is_plan_only(auth_client, workspace, state_machine):
+@pytest.mark.usefixtures("state_machine")
+def test_a_run_on_a_speculative_version_is_plan_only(auth_client, workspace):
     """`terraform plan` without `-out` uploads a speculative version and expects a plan only run."""
     workspace_id = workspace["workspace_id"]
     config_version_id = _config_version(auth_client, workspace_id, speculative=True)
@@ -72,7 +75,8 @@ def test_a_run_on_a_speculative_version_is_plan_only(auth_client, workspace, sta
     assert data["relationships"]["workspace"]["data"]["id"] == workspace_id
 
 
-def test_run_options_reach_the_stored_run(auth_client, workspace, state_machine):
+@pytest.mark.usefixtures("state_machine")
+def test_run_options_reach_the_stored_run(auth_client, workspace):
     """Targets, replacements, refresh flags and `-var` values are stored, the values sealed."""
     workspace_id = workspace["workspace_id"]
     config_version_id = _config_version(auth_client, workspace_id, speculative=False)
@@ -100,7 +104,8 @@ def test_run_options_reach_the_stored_run(auth_client, workspace, state_machine)
     assert "example" not in json.dumps(row, default=str)
 
 
-def test_an_unparseable_run_variable_is_a_json_api_422(auth_client, workspace, state_machine):
+@pytest.mark.usefixtures("state_machine")
+def test_an_unparseable_run_variable_is_a_json_api_422(auth_client, workspace):
     """A `-var` value that is not one HCL expression is refused before a run exists."""
     workspace_id = workspace["workspace_id"]
     config_version_id = _config_version(auth_client, workspace_id, speculative=False)
@@ -109,7 +114,8 @@ def test_an_unparseable_run_variable_is_a_json_api_422(auth_client, workspace, s
     assert response.json()["errors"][0]["status"] == "422"
 
 
-def test_a_saved_plan_never_applies_on_its_own(auth_client, workspace, state_machine):
+@pytest.mark.usefixtures("state_machine")
+def test_a_saved_plan_never_applies_on_its_own(auth_client, workspace):
     """`terraform plan -out` saves the plan, which waits for `terraform apply <planfile>`."""
     workspace_id = workspace["workspace_id"]
     workspaces_service.update_workspace(workspace_id, {"auto_apply": True})
@@ -125,7 +131,8 @@ def test_a_saved_plan_never_applies_on_its_own(auth_client, workspace, state_mac
     assert runs_service.auto_apply_eligible(row | {"status": "awaiting_confirmation"}) is False
 
 
-def test_save_plan_on_a_speculative_version_is_plan_only(auth_client, workspace, state_machine):
+@pytest.mark.usefixtures("state_machine")
+def test_save_plan_on_a_speculative_version_is_plan_only(auth_client, workspace):
     """A speculative version cannot be applied, so it is never saved."""
     workspace_id = workspace["workspace_id"]
     config_version_id = _config_version(auth_client, workspace_id, speculative=True)
@@ -135,7 +142,8 @@ def test_save_plan_on_a_speculative_version_is_plan_only(auth_client, workspace,
     assert "save_plan" not in runs_service.get_run(response.json()["data"]["id"])
 
 
-def test_auto_approve_needs_runs_apply(scoped_client, auth_client, workspace, state_machine):
+@pytest.mark.usefixtures("state_machine")
+def test_auto_approve_needs_runs_apply(scoped_client, auth_client, workspace):
     """`-auto-approve` is a confirmation made up front, so it needs the apply scope."""
     workspace_id = workspace["workspace_id"]
     config_version_id = _config_version(auth_client, workspace_id, speculative=False)
@@ -144,7 +152,8 @@ def test_auto_approve_needs_runs_apply(scoped_client, auth_client, workspace, st
     assert response.status_code == 422
 
 
-def test_auto_approve_overrides_the_workspace(auth_client, workspace, state_machine):
+@pytest.mark.usefixtures("state_machine")
+def test_auto_approve_overrides_the_workspace(auth_client, workspace):
     """A run that asks to auto-apply does, whatever the workspace's own setting."""
     workspace_id = workspace["workspace_id"]
     config_version_id = _config_version(auth_client, workspace_id, speculative=False)
@@ -178,6 +187,18 @@ def test_a_plan_waiting_on_its_token_still_reads_running(auth_client, planned_wi
     assert included["plans"]["attributes"]["status"] == "running"
     assert included["plans"]["attributes"]["has-changes"] is True
     assert included["workspaces"]["id"] == planned_with_changes["workspace_id"]
+
+
+def test_a_plan_changing_only_outputs_reads_as_having_changes(auth_client, created_run):
+    """The plan's `has-changes` counts output changes, as HCP's does, though no resource changes."""
+    run_id = created_run["run_id"]
+    runs_service.record_phase_result(
+        run_id,
+        {"phase": "plan", "exit_code": 0, "changes": {"add": 0, "change": 0, "destroy": 0}, "has_changes": True},
+    )
+    plan = auth_client.get(f"{API}/plans/{tfe_runs.plan_id(run_id)}").json()["data"]
+    assert plan["attributes"]["has-changes"] is True
+    assert plan["attributes"]["resource-additions"] == 0
 
 
 def test_a_confirmable_run_reads_planned(auth_client, awaiting_confirmation):
@@ -243,7 +264,8 @@ def _applying_run(auth_client, workspace_id: str) -> dict:
     return runs_service.get_run(response.json()["data"]["id"])
 
 
-def test_a_parked_saved_plan_releases_the_queue(auth_client, workspace, state_machine):
+@pytest.mark.usefixtures("state_machine")
+def test_a_parked_saved_plan_releases_the_queue(auth_client, workspace):
     """A run queued behind a saved plan starts once the plan parks, and a later run never queues."""
     workspace_id = workspace["workspace_id"]
     _write_state(workspace_id, 3)
@@ -259,10 +281,13 @@ def test_a_parked_saved_plan_releases_the_queue(auth_client, workspace, state_ma
     assert row["status"] == "awaiting_confirmation"
     assert row["plan_state"] == {"serial": 3, "lineage": "lineage-a"}
     assert runs_service.get_run(queued["run_id"])["status"] == "planning"
-    assert runs_service.active_run(workspace_id)["run_id"] == queued["run_id"]
+    active = runs_service.active_run(workspace_id)
+    assert active is not None
+    assert active["run_id"] == queued["run_id"]
 
 
-def test_a_current_saved_plan_still_applies(auth_client, workspace, state_machine):
+@pytest.mark.usefixtures("state_machine")
+def test_a_current_saved_plan_still_applies(auth_client, workspace):
     """A saved plan whose state has not moved applies through `actions/apply`."""
     workspace_id = workspace["workspace_id"]
     _write_state(workspace_id, 3)
@@ -274,7 +299,8 @@ def test_a_current_saved_plan_still_applies(auth_client, workspace, state_machin
     assert runs_service.get_run(run_id)["status"] == "applying"
 
 
-def test_a_stale_saved_plan_reads_discarded(auth_client, workspace, state_machine):
+@pytest.mark.usefixtures("state_machine")
+def test_a_stale_saved_plan_reads_discarded(auth_client, workspace):
     """A saved plan whose state moved on is discarded when the CLI reads it."""
     workspace_id = workspace["workspace_id"]
     run_id = _parked_saved_plan(auth_client, workspace_id)
@@ -287,7 +313,8 @@ def test_a_stale_saved_plan_reads_discarded(auth_client, workspace, state_machin
     assert row["decision"]["actor"]["id"] == runs_service.STALE_PLAN_ACTOR["id"]
 
 
-def test_applying_a_stale_saved_plan_is_a_conflict(auth_client, workspace, state_machine):
+@pytest.mark.usefixtures("state_machine")
+def test_applying_a_stale_saved_plan_is_a_conflict(auth_client, workspace):
     """Confirming a saved plan made against an older serial is refused and discards it."""
     workspace_id = workspace["workspace_id"]
     _write_state(workspace_id, 3)
@@ -299,7 +326,8 @@ def test_applying_a_stale_saved_plan_is_a_conflict(auth_client, workspace, state
     assert runs_service.get_run(run_id)["status"] == "discarded"
 
 
-def test_a_saved_plan_waits_for_an_executing_run(auth_client, workspace, state_machine):
+@pytest.mark.usefixtures("state_machine")
+def test_a_saved_plan_waits_for_an_executing_run(auth_client, workspace):
     """A saved plan cannot apply while another run executes on its workspace."""
     workspace_id = workspace["workspace_id"]
     run_id = _parked_saved_plan(auth_client, workspace_id)
@@ -310,7 +338,8 @@ def test_a_saved_plan_waits_for_an_executing_run(auth_client, workspace, state_m
     assert runs_service.get_run(run_id)["status"] == "awaiting_confirmation"
 
 
-def test_an_applied_run_discards_the_stale_saved_plans(auth_client, workspace, state_machine):
+@pytest.mark.usefixtures("state_machine")
+def test_an_applied_run_discards_the_stale_saved_plans(auth_client, workspace):
     """A run applying after a saved plan parked leaves that plan discarded."""
     workspace_id = workspace["workspace_id"]
     _write_state(workspace_id, 3)
@@ -362,7 +391,8 @@ def test_discard_ends_the_run(auth_client, awaiting_confirmation):
     assert apply["attributes"]["status"] == "unreachable"
 
 
-def test_a_running_plan_log_streams_without_its_end_marker(auth_client, client, runner_log_group, created_run):
+@pytest.mark.usefixtures("runner_log_group")
+def test_a_running_plan_log_streams_without_its_end_marker(auth_client, client, created_run):
     """The log URL reads with no bearer, starts with STX, and holds back ETX while the plan runs."""
     run_id = created_run["run_id"]
     write_events(run_id, "plan", ["Initializing...", " ", "Plan: 1 to add"])
@@ -396,13 +426,109 @@ def test_an_apply_log_carries_the_lines_the_cli_skips(auth_client, client, await
     assert body.endswith(b"\x03")
 
 
+ASSUME_ROLE_ERROR = (
+    "The run failed with AssumeRoleFailed: bundle fetch returned 409: assume role failed: AccessDenied: "
+    "User is not authorized to perform: sts:AssumeRole on resource: arn:aws:iam::123456789012:role/run"
+)
+
+
+def _errored(run_id: str, error: str | None) -> None:
+    """Mark a run errored the way the state machine's `MarkErrored` does, with or without an error."""
+    if error is None:
+        repositories.runs(get_settings()).update(
+            {"run_id": run_id},
+            update_expression="SET #status = :status",
+            expression_names={"#status": "status"},
+            expression_values={":status": "errored"},
+        )
+        return
+    repositories.runs(get_settings()).update(
+        {"run_id": run_id},
+        update_expression="SET #status = :status, #error = :error",
+        expression_names={"#status": "status", "#error": "error"},
+        expression_values={":status": "errored", ":error": error},
+    )
+
+
+def test_an_errored_run_carries_its_error_message(auth_client, created_run):
+    """A run that errored before Terraform started says why through the runs API."""
+    run_id = created_run["run_id"]
+    _errored(run_id, ASSUME_ROLE_ERROR)
+    attributes = auth_client.get(f"{API}/runs/{run_id}").json()["data"]["attributes"]
+    assert attributes["status"] == "errored"
+    assert attributes["error-message"] == ASSUME_ROLE_ERROR
+
+
+def test_a_run_without_an_error_has_a_null_error_message(auth_client, created_run):
+    """A run that has not failed carries a null error message, as before."""
+    attributes = auth_client.get(f"{API}/runs/{created_run['run_id']}").json()["data"]["attributes"]
+    assert attributes["error-message"] is None
+
+
+@pytest.mark.usefixtures("runner_log_group")
+def test_an_errored_plan_with_no_log_reads_its_error(auth_client, client, created_run):
+    """A plan that failed before the runner wrote a line still ends its log with the reason."""
+    run_id = created_run["run_id"]
+    _errored(run_id, ASSUME_ROLE_ERROR)
+    url = auth_client.get(f"{API}/plans/{tfe_runs.plan_id(run_id)}").json()["data"]["attributes"]["log-read-url"]
+    response = client.get(_log_path(url), params={"limit": 65536, "offset": 0})
+    assert response.content == b"\x02Error: " + ASSUME_ROLE_ERROR.encode() + b"\n\x03"
+
+
+def test_an_errored_plan_log_keeps_its_lines_and_ends_with_the_error(auth_client, client, created_run):
+    """The run's error follows the transcript, so offsets the CLI already read stay valid."""
+    run_id = created_run["run_id"]
+    error = "The run failed with RunnerStopped: OutOfMemoryError: Container killed; runner exited 137"
+    boto3.client("s3", region_name=REGION).put_object(
+        Bucket=ARTIFACTS_BUCKET, Key=runs_service.log_key(run_id, "plan"), Body=b"Initializing..."
+    )
+    _errored(run_id, error)
+    url = auth_client.get(f"{API}/plans/{tfe_runs.plan_id(run_id)}").json()["data"]["attributes"]["log-read-url"]
+    response = client.get(_log_path(url), params={"limit": 65536, "offset": 0})
+    assert response.content == b"\x02Initializing...\nError: " + error.encode() + b"\n\x03"
+
+
+def test_an_errored_plan_log_does_not_repeat_an_error_it_already_holds(auth_client, client, created_run):
+    """A transcript that already ends with the run's error is served unchanged."""
+    run_id = created_run["run_id"]
+    error = "The run failed with InitFailed: init exited 1"
+    transcript = f"Initializing...\nError: {error}\n".encode()
+    boto3.client("s3", region_name=REGION).put_object(
+        Bucket=ARTIFACTS_BUCKET, Key=runs_service.log_key(run_id, "plan"), Body=transcript
+    )
+    _errored(run_id, error)
+    url = auth_client.get(f"{API}/plans/{tfe_runs.plan_id(run_id)}").json()["data"]["attributes"]["log-read-url"]
+    response = client.get(_log_path(url), params={"limit": 65536, "offset": 0})
+    assert response.content == b"\x02" + transcript + b"\x03"
+
+
+@pytest.mark.usefixtures("runner_log_group")
+def test_an_errored_run_without_an_error_reads_an_empty_log(auth_client, client, created_run):
+    """With nothing to say, the errored plan's log is still just its frame."""
+    run_id = created_run["run_id"]
+    _errored(run_id, None)
+    url = auth_client.get(f"{API}/plans/{tfe_runs.plan_id(run_id)}").json()["data"]["attributes"]["log-read-url"]
+    response = client.get(_log_path(url), params={"limit": 65536, "offset": 0})
+    assert response.content == b"\x02\x03"
+
+
+def test_an_unreachable_apply_log_does_not_carry_the_plans_error(auth_client, client, created_run):
+    """The error belongs to the phase that failed, never to an apply that never ran."""
+    run_id = created_run["run_id"]
+    _errored(run_id, ASSUME_ROLE_ERROR)
+    url = auth_client.get(f"{API}/applies/{tfe_runs.apply_id(run_id)}").json()["data"]["attributes"]["log-read-url"]
+    body = client.get(_log_path(url), params={"limit": 65536, "offset": 0}).content
+    assert b"AssumeRoleFailed" not in body
+
+
 def test_a_log_token_reads_only_its_own_phase(auth_client, client, created_run):
     """A plan's token does not read the apply, and a tampered one reads nothing."""
     run_id = created_run["run_id"]
     url = auth_client.get(f"{API}/plans/{tfe_runs.plan_id(run_id)}").json()["data"]["attributes"]["log-read-url"]
     token = url.rsplit("/", 1)[1]
     assert client.get(f"{API}/applies/{tfe_runs.apply_id(run_id)}/logs/{token}").status_code == 404
-    assert client.get(f"{API}/plans/{tfe_runs.plan_id(run_id)}/logs/{token[:-2]}AA").status_code == 404
+    tampered = token[:-1] + ("B" if token.endswith("A") else "A")
+    assert client.get(f"{API}/plans/{tfe_runs.plan_id(run_id)}/logs/{tampered}").status_code == 404
 
 
 def test_an_expired_log_token_is_refused(settings):
@@ -437,7 +563,6 @@ def test_an_unknown_run_is_a_json_api_404(auth_client):
 
 def test_reading_a_run_needs_runs_read(scoped_client, created_run):
     """The run routes keep the scopes the v1 routes hold."""
-    from app.common.core.auth import WORKSPACES_READ
 
     response = scoped_client(WORKSPACES_READ).get(f"{API}/runs/{created_run['run_id']}")
     assert response.status_code == 403
@@ -476,7 +601,8 @@ def _listed_ids(auth_client, workspace_id: str, query: str) -> list[str]:
     return [item["id"] for item in response.json()["data"]]
 
 
-def test_search_commit_returns_only_that_commits_runs(auth_client, workspace, uploaded_config_version, state_machine):
+@pytest.mark.usefixtures("state_machine")
+def test_search_commit_returns_only_that_commits_runs(auth_client, workspace, uploaded_config_version):
     """Two pull requests' runs on one workspace: each commit finds only its own run."""
     workspace_id = workspace["workspace_id"]
     config_version_id = uploaded_config_version["config_version_id"]
@@ -504,7 +630,8 @@ def test_search_commit_never_matches_a_prefix_or_an_unknown_commit(
     assert cli_run["attributes"]["commit-sha"] is None
 
 
-def test_search_commit_finds_a_push_run_by_its_commit(auth_client, workspace, uploaded_config_version, state_machine):
+@pytest.mark.usefixtures("state_machine")
+def test_search_commit_finds_a_push_run_by_its_commit(auth_client, workspace, uploaded_config_version):
     """A push's run is for the pushed commit."""
     workspace_id = workspace["workspace_id"]
     pushed = _vcs_run(workspace_id, uploaded_config_version["config_version_id"], plan_only=False, sha=PUSH_SHA)

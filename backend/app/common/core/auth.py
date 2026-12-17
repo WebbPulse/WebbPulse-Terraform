@@ -19,17 +19,19 @@ the path, so a token for one run cannot read another run's bundle.
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
-from typing import Any, Callable, Coroutine, Final, Mapping
+from datetime import UTC, datetime, timedelta
+from typing import TYPE_CHECKING, Any, Final
 
 import anyio.from_thread
-from fastapi import Depends, HTTPException, Request
+from boto3.dynamodb.conditions import Attr
+from fastapi import Depends, HTTPException, Request, Security
 from fastapi.exceptions import RequestValidationError
 from fastapi.routing import APIRoute
-from starlette.responses import Response
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from webbpulse.dynamodb import ConditionFailed, Repository
 from webbpulse.identity import DeviceGrantLiveness, dynamo_device_grant_stores
-from webbpulse.identity.api_keys import ApiKeyRecord, ApiKeyStore, DynamoApiKeyStore, is_api_key, verify
-from webbpulse.identity.claims import AuthorizerClaims
+from webbpulse.identity.api_keys import API_KEYS_TABLE, ApiKeyRecord, ApiKeyStore, DynamoApiKeyStore, is_api_key, verify
+from webbpulse.identity.claims import AuthorizerClaims  # noqa: TC002
 from webbpulse.identity.scopes import (
     bearer_credential,
     claims_or_api_key,
@@ -39,8 +41,13 @@ from webbpulse.identity.scopes import (
     require_scopes,
 )
 
-from ..composition.settings import Settings, get_settings
-from ..db.identity_tables import identity_table_prefix
+from app.common.composition.settings import Settings, get_settings
+from app.common.db.identity_tables import identity_table_prefix
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Coroutine, Mapping
+
+    from starlette.responses import Response
 
 WORKSPACES_READ: Final = "workspaces:read"
 WORKSPACES_WRITE: Final = "workspaces:write"
@@ -123,19 +130,19 @@ its own apply."""
 RUN_API_WRITE_SCOPES: Final = frozenset({WORKSPACES_WRITE, VARIABLES_WRITE, REGISTRY_WRITE})
 """The grant's write scopes, which a plan phase's token never carries."""
 
-RUN_TOKEN_WORKSPACE_BOUND_CODE: Final = "RUN_TOKEN_WORKSPACE_BOUND"
+RUN_TOKEN_WORKSPACE_BOUND_CODE: Final = "RUN_TOKEN_WORKSPACE_BOUND"  # noqa: S105
 """The stable code a run's API token is refused with outside its own workspace."""
 
-RUN_TOKEN_STEP_UP_CODE: Final = "RUN_TOKEN_STEP_UP_REFUSED"
+RUN_TOKEN_STEP_UP_CODE: Final = "RUN_TOKEN_STEP_UP_REFUSED"  # noqa: S105
 """The stable code a run's API token is refused with on a change that needs step-up."""
 
-RUN_API_TOKEN_KIND: Final = "run_api"
+RUN_API_TOKEN_KIND: Final = "run_api"  # noqa: S105
 """The `kind` a run's API token is minted with, which is what `key_owner_scopes` keys on."""
 
-RUN_API_TOKEN_SCOPES_ATTRIBUTE: Final = "run_api_token_scopes"
+RUN_API_TOKEN_SCOPES_ATTRIBUTE: Final = "run_api_token_scopes"  # noqa: S105
 """The workspace attribute holding the scopes its runs' API token may exercise."""
 
-RUN_API_TOKEN_SCOPES_VERSION_ATTRIBUTE: Final = "run_api_token_scopes_version"
+RUN_API_TOKEN_SCOPES_VERSION_ATTRIBUTE: Final = "run_api_token_scopes_version"  # noqa: S105
 """The workspace attribute saying which meaning its `run_api_token_scopes` was set under.
 
 Absent on a grant set before the factory grant existed, when a grant holding every write
@@ -144,7 +151,7 @@ scope already reached every workspace. Every write of the grant stamps the curre
 RUN_API_TOKEN_SCOPES_VERSION: Final = 2
 """The current meaning of `run_api_token_scopes`: cross-workspace reach only with `workspaces:factory`."""
 
-RUN_TOKEN_TENANT: Final = "webbpulse-terraform"
+RUN_TOKEN_TENANT: Final = "webbpulse-terraform"  # noqa: S105
 """The tenant every run token is minted under. The control plane is single tenant,
 and the claim is required, so one constant stands in for it."""
 
@@ -171,11 +178,8 @@ def api_key_store(settings: Settings | None = None) -> ApiKeyStore:
     return DynamoApiKeyStore(_api_keys_repository(settings))
 
 
-def _api_keys_repository(settings: Settings | None = None) -> Any:
+def _api_keys_repository(settings: Settings | None = None) -> Repository:
     """The `webbpulse.dynamodb.Repository` over the identity `api-keys` table."""
-    from webbpulse.dynamodb import Repository
-    from webbpulse.identity.api_keys import API_KEYS_TABLE
-
     resolved = settings or get_settings()
     return Repository(
         API_KEYS_TABLE,
@@ -192,14 +196,11 @@ def revoke_run_key(key_hash: str, *, settings: Settings | None = None, now: date
     resurrects a deleted row or schedules an agent key for deletion. A key that was
     already revoked still gets the stamp, which heals rows revoked before it existed.
     """
-    from boto3.dynamodb.conditions import Attr
-    from webbpulse.dynamodb import ConditionFailed
-
     if not key_hash:
         return
     repository = _api_keys_repository(settings)
     DynamoApiKeyStore(repository).revoke(key_hash)
-    purge_at = int(((now or datetime.now(timezone.utc)) + RUN_KEY_RETENTION).timestamp())
+    purge_at = int(((now or datetime.now(UTC)) + RUN_KEY_RETENTION).timestamp())
     try:
         repository.update(
             {"key_hash": key_hash},
@@ -243,7 +244,7 @@ def run_api_token_scopes(record: ApiKeyRecord) -> tuple[str, ...]:
     Read live on every request, so clearing the workspace's grant or deleting the
     workspace takes effect at once. Ending the run revokes the key itself.
     """
-    from ..db import repositories
+    from app.common.db import repositories  # noqa: PLC0415
 
     workspace_id = str(record.metadata.get("workspace_id", "") or "")
     if not workspace_id:
@@ -259,11 +260,11 @@ def key_owner_scopes(record: ApiKeyRecord) -> tuple[str, ...]:
     current role earns, the same ones a fresh session token would carry. A run's
     API token has no person behind it, so its workspace's grant stands in.
     """
-    from ..db.users import UserRepository
+    from app.common.db.users import UserRepository  # noqa: PLC0415
 
     if is_run_api_token(record):
         return run_api_token_scopes(record)
-    from ..identity.identity_hooks import ADMIN_ROLE, scope_claim_for_roles
+    from app.common.identity.identity_hooks import ADMIN_ROLE, scope_claim_for_roles  # noqa: PLC0415
 
     user = UserRepository().get(record.user_id)
     if user is None or user.disabled or not user.email_verified:
@@ -284,7 +285,7 @@ def holds_factory_grant(current: Mapping[str, Any]) -> bool:
 class RunApiBinding:
     """Which workspaces a request's run API token may reach: `workspace_id`, or every one for a factory."""
 
-    def __init__(self, workspace_id: str, factory: bool) -> None:
+    def __init__(self, workspace_id: str, *, factory: bool) -> None:
         """Bind to `workspace_id`, or to none in particular when `factory`."""
         self.workspace_id = workspace_id
         self.factory = factory
@@ -401,7 +402,18 @@ def reset_device_grant_liveness() -> None:
     _DEVICE_LIVENESS.clear()
 
 
-def _claims_dependency() -> Any:
+IDENTITY_BEARER: Final = HTTPBearer(
+    auto_error=False,
+    description="An identity access token or a `wpk_` API key, sent as `Authorization: Bearer`.",
+)
+"""The bearer scheme every guarded operation declares in the OpenAPI document.
+
+It never refuses a request: `claims_or_api_key` reads and verifies the header itself.
+Declaring it is what tells a client, and the shared e2e suite's authorizer check, which
+operations need a token."""
+
+
+def _claims_dependency() -> Callable[..., Coroutine[Any, Any, AuthorizerClaims]]:
     """The claims dependency accepting a verified JWT or a `wpk_` agent key.
 
     The store is resolved per request rather than captured, so a test that moves
@@ -411,8 +423,19 @@ def _claims_dependency() -> Any:
     deleted owner's keys hold nothing.
     """
 
-    async def dependency(request: Request) -> AuthorizerClaims:
-        """Return this request's verified claims, or raise a 401."""
+    async def dependency(
+        request: Request,
+        _declared: HTTPAuthorizationCredentials | None = Security(IDENTITY_BEARER),  # noqa: B008
+    ) -> AuthorizerClaims:
+        """Return this request's verified claims, or raise a 401.
+
+        Args:
+            request: The incoming request, whose header or authorizer context is verified.
+            _declared: The parsed bearer header, unused; the parameter declares the scheme.
+
+        Returns:
+            The verified claims for this request.
+        """
         inner = claims_or_api_key(
             store=api_key_store(), live_scopes=key_owner_scopes, device_grants=device_grant_liveness()
         )
@@ -428,7 +451,7 @@ claims = _claims_dependency()
 """The dependency every guarded route resolves its claims through."""
 
 
-def scopes(*required: str) -> Any:
+def scopes(*required: str) -> Any:  # noqa: ANN401
     """A dependency refusing any caller missing one of `required`.
 
     Thin wrapper over `require_scopes`, bound to this project's claims
@@ -463,11 +486,11 @@ def refuse_run_token_step_up(current: Mapping[str, Any]) -> None:
         )
 
 
-def _step_up(claims_dependency: Any) -> Any:
+def _step_up(claims_dependency: object) -> Any:  # noqa: ANN401
     """The package step-up gate over `claims_dependency`, refusing run tokens without the factory grant."""
     gate = require_recent_auth(STEP_UP_MAX_AGE_SECONDS, claims_dependency=claims_dependency)
 
-    async def dependency(current: AuthorizerClaims = Depends(gate)) -> AuthorizerClaims:
+    async def dependency(current: AuthorizerClaims = Depends(gate)) -> AuthorizerClaims:  # noqa: B008
         """Return the claims once the login is recent and the caller is not a bound run token."""
         refuse_run_token_step_up(current)
         return current
@@ -483,7 +506,7 @@ recent_auth = _step_up(claims)
 """The step-up gate on its own, for a route that already checks its caller another way."""
 
 
-def sudo(*required: str) -> Any:
+def sudo(*required: str) -> Any:  # noqa: ANN401
     """A dependency requiring `required` and then a login within `STEP_UP_MAX_AGE_SECONDS`.
 
     The scope check runs first, so a caller who could never make the change gets a 403
@@ -537,7 +560,7 @@ def run_token_record(request: Request, run_id: str) -> ApiKeyRecord:
     return record
 
 
-def require_run_token() -> Any:
+def require_run_token() -> Callable[[Request, str], Coroutine[Any, Any, ApiKeyRecord]]:
     """Build the dependency gating the runner-only routes."""
 
     async def dependency(request: Request, run_id: str) -> ApiKeyRecord:
@@ -583,60 +606,60 @@ __all__ = [
     "ALL_SCOPES",
     "CONFIGS_READ",
     "CONFIGS_WRITE",
+    "REGISTRY_READ",
+    "REGISTRY_WRITE",
     "RUNNER_REGISTRY_SCOPE",
     "RUNNER_SCOPE",
+    "RUNS_APPLY",
+    "RUNS_READ",
+    "RUNS_WRITE",
     "RUN_API_TOKEN_KIND",
     "RUN_API_TOKEN_SCOPES",
     "RUN_API_TOKEN_SCOPES_ATTRIBUTE",
     "RUN_API_TOKEN_SCOPES_VERSION",
     "RUN_API_TOKEN_SCOPES_VERSION_ATTRIBUTE",
     "RUN_API_WRITE_SCOPES",
-    "RUN_TOKEN_STEP_UP_CODE",
-    "RUN_TOKEN_WORKSPACE_BOUND_CODE",
-    "RunApiBinding",
-    "RUNS_APPLY",
-    "RUNS_READ",
-    "RUNS_WRITE",
-    "REGISTRY_READ",
-    "REGISTRY_WRITE",
     "RUN_KEY_RETENTION",
     "RUN_KEY_TTL_ATTRIBUTE",
     "RUN_KEY_USER_PREFIX",
+    "RUN_TOKEN_STEP_UP_CODE",
     "RUN_TOKEN_TENANT",
-    "RunnerRoute",
+    "RUN_TOKEN_WORKSPACE_BOUND_CODE",
     "STATE_DOWNLOAD",
     "STATE_READ_OUTPUTS",
     "STATE_WRITE",
     "STEP_UP_MAX_AGE_SECONDS",
     "VARIABLES_READ",
     "VARIABLES_WRITE",
-    "WORKSPACES_READ",
     "WORKSPACES_FACTORY",
+    "WORKSPACES_READ",
     "WORKSPACES_WRITE",
     "Depends",
+    "RunApiBinding",
+    "RunnerRoute",
     "api_key_store",
     "bound_workspace_id",
     "claims",
-    "ensure_run_api_reach",
-    "holds_factory_grant",
-    "is_run_api_claims",
-    "refuse_run_token_step_up",
-    "run_api_binding",
-    "run_api_workspace_binding",
-    "workspace_bound",
-    "ensure_recent_auth",
     "device_grant_liveness",
     "effective_run_api_scopes",
+    "ensure_recent_auth",
+    "ensure_run_api_reach",
     "granted_run_api_scopes",
+    "holds_factory_grant",
+    "is_run_api_claims",
     "is_run_api_token",
     "key_owner_scopes",
-    "reset_device_grant_liveness",
     "recent_auth",
+    "refuse_run_token_step_up",
     "require_run_token",
+    "reset_device_grant_liveness",
     "revoke_run_key",
+    "run_api_binding",
     "run_api_token_scopes",
+    "run_api_workspace_binding",
     "run_token_record",
     "scopes",
     "sudo",
     "unauthenticated",
+    "workspace_bound",
 ]

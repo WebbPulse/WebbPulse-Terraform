@@ -10,17 +10,18 @@ Sensitive output values never leave this route.
 
 from __future__ import annotations
 
-from typing import Any, Final
+from typing import Annotated, Any, Final
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from webbpulse.identity.api_keys import verify
 from webbpulse.identity.scopes import bearer_credential
 
-from ...common.core.auth import STATE_READ_OUTPUTS, WORKSPACES_READ, api_key_store, is_run_api_token, scopes
+from app.common.core.auth import STATE_READ_OUTPUTS, WORKSPACES_READ, api_key_store, is_run_api_token, scopes
+
 from . import service, tfe_state
 from .router import WorkspaceId
 from .schemas.workspace import WorkspaceOutputs
-from .state_versions import StateBucketMissing, StateVersionNotFound
+from .state_versions import StateBucketMissingError, StateVersionNotFoundError
 
 REMOTE_STATE_NOT_SHARED_CODE: Final = "REMOTE_STATE_NOT_SHARED"
 """The stable code a run is refused with when the source workspace does not share its outputs with it."""
@@ -80,8 +81,8 @@ def render_outputs(workspace_id: str, version_id: str | None, found: list[dict[s
 
 def outputs_reader(
     request: Request,
+    _authorized: Annotated[Any, Depends(scopes(WORKSPACES_READ, STATE_READ_OUTPUTS))],  # noqa: ANN401
     workspace_id: str = WorkspaceId,
-    _authorized: Any = Depends(scopes(WORKSPACES_READ, STATE_READ_OUTPUTS)),
 ) -> dict[str, Any]:
     """The dependency that guards an outputs read, returning the source workspace.
 
@@ -92,7 +93,7 @@ def outputs_reader(
     """
     try:
         source = service.get_workspace(workspace_id)
-    except service.WorkspaceNotFound as error:
+    except service.WorkspaceNotFoundError as error:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="No such workspace.") from error
     consumer = caller_workspace_id(request)
     if consumer is not None and not shares_with(source, consumer):
@@ -106,8 +107,9 @@ def outputs_reader(
 )
 def read_workspace_outputs(
     response: Response,
+    *,
     workspace_id: str = WorkspaceId,
-    _source: dict[str, Any] = Depends(outputs_reader),
+    _source: Annotated[dict[str, Any], Depends(outputs_reader)],
 ) -> dict[str, Any]:
     """The non-sensitive outputs of a workspace's current state.
 
@@ -119,11 +121,11 @@ def read_workspace_outputs(
     try:
         version_id = tfe_state.current_version_id(workspace_id)
         found = tfe_state.outputs(workspace_id, version_id) if version_id else []
-    except service.WorkspaceNotFound as error:
+    except service.WorkspaceNotFoundError as error:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="No such workspace.") from error
-    except StateVersionNotFound:
+    except StateVersionNotFoundError:
         version_id, found = None, []
-    except StateBucketMissing as error:
+    except StateBucketMissingError as error:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="State is unavailable: no state bucket is configured.",

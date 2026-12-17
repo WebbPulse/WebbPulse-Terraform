@@ -5,6 +5,7 @@ from __future__ import annotations
 from urllib.parse import parse_qs, urlparse
 
 import httpx
+import pytest
 
 from app.common.db import repositories
 from app.domains.github import service
@@ -66,7 +67,8 @@ def test_an_install_is_verified_and_stored(auth_client, configure_app, github):
     assert stored["repository_selection"] == "selected"
     assert stored["suspended"] is False
     verified = [request for request in github.requests if request.url.path == "/app/installations/77"]
-    assert verified and verified[0].headers["authorization"].startswith("Bearer ey")
+    assert verified
+    assert verified[0].headers["authorization"].startswith("Bearer ey")
     listed = auth_client.get("/api/v1/github/installations").json()["items"]
     assert [item["installation_id"] for item in listed] == ["77"]
 
@@ -93,7 +95,7 @@ def test_an_install_state_works_once(auth_client, configure_app, github):
 
 def test_a_manifest_state_cannot_install(auth_client, configure_app, github, monkeypatch):
     """A state issued for creation is not an install state."""
-    monkeypatch.setattr(service, "_settings_or_none", lambda settings: None)
+    monkeypatch.setattr(service, "_settings_or_none", lambda *_args, **_kwargs: None)
     state = auth_client.post("/api/v1/github/app/manifest", json={}).json()["state"]
     monkeypatch.undo()
     configure_app()
@@ -105,7 +107,8 @@ def test_a_manifest_state_cannot_install(auth_client, configure_app, github, mon
     assert response.status_code == 400
 
 
-def test_an_installation_of_another_app_is_refused(auth_client, configure_app, github):
+@pytest.mark.usefixtures("github")
+def test_an_installation_of_another_app_is_refused(auth_client, configure_app):
     """GitHub answering 404 for the App JWT means the id is not ours, and nothing is stored."""
     configure_app()
     state = auth_client.post("/api/v1/github/install-state").json()["state"]

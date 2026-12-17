@@ -1,8 +1,9 @@
 /** The branch, working directory and trigger settings of a connected repository. */
 
+import { Field } from '@webbpulse/ui';
 import { useId } from 'react';
 
-import { Field, INPUT_CLASS } from '../../../components';
+import { INPUT_CLASS } from '../../../components';
 import type { VcsSettings } from './vcsSettings';
 
 /** Props for {@link VcsFields}. */

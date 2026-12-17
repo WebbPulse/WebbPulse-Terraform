@@ -22,7 +22,10 @@ import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Mapping
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
 
 ENGINE_USER_VARIABLE = "ENGINE_USER"
 """The variable naming the user the engine runs as."""
@@ -68,11 +71,14 @@ def engine_user(environ: Mapping[str, str] | None = None) -> EngineUser | None:
     try:
         entry = pwd.getpwnam(name)
     except KeyError as error:
-        raise IsolationError(f"the engine user {name} does not exist") from error
+        msg = f"the engine user {name} does not exist"
+        raise IsolationError(msg) from error
     if entry.pw_uid == 0:
-        raise IsolationError("the engine user must not be root")
+        msg = "the engine user must not be root"
+        raise IsolationError(msg)
     if os.geteuid() != 0:
-        raise IsolationError(f"the runner must start as root to run the engine as {name}")
+        msg = f"the runner must start as root to run the engine as {name}"
+        raise IsolationError(msg)
     return EngineUser(name=name, uid=entry.pw_uid, gid=entry.pw_gid, home=entry.pw_dir)
 
 

@@ -8,6 +8,7 @@ import {
 import { useQueryAuth } from '@webbpulse/auth/react';
 
 import { api, isTerminal, type Run } from '../api';
+import { contract } from '../api/contract';
 
 /** How often a run that has not settled is read. */
 export const RUN_POLL_INTERVAL_MS = 3000;
@@ -34,19 +35,17 @@ export const RUN_POLL_STALL_MS = RUN_POLL_MAX_BACKOFF_MS + RUN_READ_DEADLINE_MS;
 export function useRunQuery(runId: string): PolledQueryResult<Run> {
   const auth = useQueryAuth();
   const [settledRunId, setSettledRunId] = useState<string | null>(null);
-  const query = usePolledQuery<Run>(
-    ({ signal }) => api.getRun(runId, { signal }),
-    {
-      intervalMs: RUN_POLL_INTERVAL_MS,
-      maxBackoffMs: RUN_POLL_MAX_BACKOFF_MS,
-      attemptTimeoutMs: RUN_READ_DEADLINE_MS,
-      stallTimeoutMs: RUN_POLL_STALL_MS,
-      queryKey: `run:${runId}`,
-      auth,
-      refetchOnVisible: false,
-      enabled: runId !== '' && settledRunId !== runId,
-    }
-  );
+  const query = usePolledQuery(({ signal }) => api.getRun(runId, { signal }), {
+    parse: contract('Run'),
+    intervalMs: RUN_POLL_INTERVAL_MS,
+    maxBackoffMs: RUN_POLL_MAX_BACKOFF_MS,
+    attemptTimeoutMs: RUN_READ_DEADLINE_MS,
+    stallTimeoutMs: RUN_POLL_STALL_MS,
+    queryKey: `run:${runId}`,
+    auth,
+    refetchOnVisible: false,
+    enabled: runId !== '' && settledRunId !== runId,
+  });
   const { data } = query;
   const terminal =
     data !== null && data.run_id === runId && isTerminal(data.status);

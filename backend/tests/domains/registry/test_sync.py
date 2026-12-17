@@ -10,9 +10,9 @@ from webbpulse.integrations.github import GitHubAppClient
 
 from app.common.core.auth import REGISTRY_READ
 from app.common.db import repositories
-from app.common.github.archive import TagsUnavailable, list_tags
+from app.common.github.archive import TagsUnavailableError, list_tags
 from app.common.github.loader import github_app_settings
-from app.common.github.webhooks import TAG_KIND, MalformedDelivery, semver_version
+from app.common.github.webhooks import TAG_KIND, MalformedDeliveryError, semver_version
 from app.domains.registry import service
 from app.domains.registry.consumers import dispatch, sync, tags
 from tests.domains.registry.conftest import INSTALLATION_ID, OTHER, REPO, drain
@@ -47,7 +47,8 @@ def test_only_semantic_version_tags_name_a_version(tag, version):
     assert semver_version(tag) == version
 
 
-def test_connecting_queues_a_tag_import(ingest_queue, auth_client, github):
+@pytest.mark.usefixtures("github")
+def test_connecting_queues_a_tag_import(ingest_queue, auth_client):
     """The sync is queued on the registry ingest queue and names the new module."""
     response = auth_client.post(BASE, json={"vcs_repo": REPO})
 
@@ -57,7 +58,8 @@ def test_connecting_queues_a_tag_import(ingest_queue, auth_client, github):
     assert bodies[0]["delivery"].startswith("sync-")
 
 
-def test_connecting_can_leave_tags_for_a_resync(ingest_queue, auth_client, github):
+@pytest.mark.usefixtures("github")
+def test_connecting_can_leave_tags_for_a_resync(ingest_queue, auth_client):
     """`import_tags: false` connects without queueing anything."""
     response = auth_client.post(BASE, json={"vcs_repo": REPO, "import_tags": False})
 
@@ -65,7 +67,8 @@ def test_connecting_can_leave_tags_for_a_resync(ingest_queue, auth_client, githu
     assert drain(ingest_queue) == []
 
 
-def test_connecting_without_a_queue_still_connects(auth_client, github):
+@pytest.mark.usefixtures("github")
+def test_connecting_without_a_queue_still_connects(auth_client):
     """A sync that cannot be queued does not undo the connection; a resync recovers it."""
     response = auth_client.post(BASE, json={"vcs_repo": REPO})
 
@@ -140,7 +143,8 @@ def _as_tag(version: str, sha: str) -> dict:
     return {"body": json.dumps(body)}
 
 
-def test_a_scoped_tag_leaves_other_modules_on_the_repository_alone(settings, auth_client, github):
+@pytest.mark.usefixtures("github")
+def test_a_scoped_tag_leaves_other_modules_on_the_repository_alone(settings, auth_client):
     """Only the module the message names publishes; a webhook tag still reaches every module."""
     auth_client.post(BASE, json={"vcs_repo": REPO})
     auth_client.post(BASE, json={"vcs_repo": REPO, "name": "other", "provider": "aws"})
@@ -162,24 +166,26 @@ def test_paging_and_the_version_cap_bound_a_sync(ingest_queue, settings, auth_cl
     assert len(drain(ingest_queue)) == 3
 
 
-def test_a_deleted_module_syncs_nothing(ingest_queue, settings, github):
+@pytest.mark.usefixtures("ingest_queue")
+def test_a_deleted_module_syncs_nothing(settings, github):
     """A sync that outlived its module lists no tags."""
     assert sync.handle_record(_sync_record(), settings=settings) == {}
     assert github.tag_pages() == 0
 
 
-def test_a_github_failure_listing_tags_raises_for_a_retry(ingest_queue, settings, auth_client, github):
+@pytest.mark.usefixtures("ingest_queue")
+def test_a_github_failure_listing_tags_raises_for_a_retry(settings, auth_client, github):
     """SQS retries a sync GitHub refused."""
     auth_client.post(BASE, json={"vcs_repo": REPO, "import_tags": False})
     github.tags_status = 502
 
-    with pytest.raises(TagsUnavailable):
+    with pytest.raises(TagsUnavailableError):
         sync.handle_record(_sync_record(), settings=settings)
 
 
 def test_a_malformed_sync_is_parked():
     """A sync with no module cannot be acted on."""
-    with pytest.raises(MalformedDelivery):
+    with pytest.raises(MalformedDeliveryError):
         sync.handle_record({"body": json.dumps({"kind": service.SYNC_KIND, "delivery": "x"})})
 
 
@@ -197,7 +203,8 @@ def test_list_tags_stops_at_a_short_page(settings, github):
     assert github.tag_pages() == 2
 
 
-def test_resync_queues_a_sync(ingest_queue, auth_client, github):
+@pytest.mark.usefixtures("github")
+def test_resync_queues_a_sync(ingest_queue, auth_client):
     """The resync route answers 202 with the sync's delivery id."""
     auth_client.post(BASE, json={"vcs_repo": REPO, "import_tags": False})
 
@@ -209,7 +216,8 @@ def test_resync_queues_a_sync(ingest_queue, auth_client, github):
     assert [queued["delivery"] for queued in _bodies(drain(ingest_queue))] == [body["delivery"]]
 
 
-def test_resync_of_an_unknown_module_is_a_404(ingest_queue, auth_client, github):
+@pytest.mark.usefixtures("ingest_queue", "github")
+def test_resync_of_an_unknown_module_is_a_404(auth_client):
     """Nothing to sync."""
     response = auth_client.post(f"{BASE}/WebbPulse/missing/aws/resync")
 
@@ -217,7 +225,8 @@ def test_resync_of_an_unknown_module_is_a_404(ingest_queue, auth_client, github)
     assert response.json()["error_code"] == "REGISTRY_NOT_FOUND"
 
 
-def test_resync_without_a_queue_is_a_503(auth_client, github):
+@pytest.mark.usefixtures("github")
+def test_resync_without_a_queue_is_a_503(auth_client):
     """A sync that cannot be queued is reported, not swallowed."""
     auth_client.post(BASE, json={"vcs_repo": OTHER["full_name"], "name": "network", "provider": "aws"})
 
@@ -227,7 +236,8 @@ def test_resync_without_a_queue_is_a_503(auth_client, github):
     assert response.json()["error_code"] == "REGISTRY_SYNC_UNAVAILABLE"
 
 
-def test_resync_needs_registry_write(scoped_client, module):
+@pytest.mark.usefixtures("module")
+def test_resync_needs_registry_write(scoped_client):
     """Reading the registry is not enough to trigger a sync."""
     with scoped_client(REGISTRY_READ) as client:
         assert client.post(f"{BASE}/WebbPulse/example/aws/resync").status_code == 403

@@ -28,17 +28,27 @@ import tempfile
 import time
 import uuid
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Final, Iterable, Mapping, Optional, cast
+from typing import TYPE_CHECKING, Any, Final, cast
 
+import boto3
 from boto3.dynamodb.conditions import Attr, Key
+from botocore.exceptions import BotoCoreError, ClientError
 from webbpulse.dynamodb import ConditionFailed, now_iso
+from webbpulse.storage import presigned_get
 
-from ...common.composition.settings import Settings, get_settings
-from ...common.db import repositories
-from ...common.github import repositories as github_repositories
+from app.common.composition.settings import Settings, get_settings
+from app.common.db import repositories
+from app.common.github import repositories as github_repositories
+
 from . import docs
 
+if TYPE_CHECKING:
+    from mypy_boto3_s3.client import S3Client
+    from mypy_boto3_sqs.client import SQSClient
+
 if TYPE_CHECKING:  # pragma: no cover
+    from collections.abc import Iterable, Mapping
+
     import httpx
 
 _log = logging.getLogger(__name__)
@@ -64,23 +74,23 @@ _PROVIDER = re.compile(r"^[0-9a-z]{1,64}$")
 _VERSION = re.compile(r"^(?P<core>[0-9]+\.[0-9]+\.[0-9]+)(?:-(?P<pre>[0-9A-Za-z.-]+))?$")
 
 
-class InvalidModuleName(Exception):
+class InvalidModuleNameError(Exception):
     """The request and the repository's name together name no valid module."""
 
 
-class ModuleExists(Exception):
+class ModuleExistsError(Exception):
     """A module already sits at the address."""
 
 
-class ModuleNotFound(Exception):
+class RegistryModuleNotFoundError(Exception):
     """Nothing answers the address."""
 
 
-class RegistryUnavailable(Exception):
+class RegistryUnavailableError(Exception):
     """The environment has no GitHub App, so no repository can be connected."""
 
 
-class SyncUnavailable(Exception):
+class SyncUnavailableError(Exception):
     """The tag sync could not be queued, so nothing will import the tags."""
 
 
@@ -120,14 +130,14 @@ def docs_key(namespace: str, name: str, provider: str, version: str) -> str:
     return module_prefix(namespace, name, provider) + f"{version}.docs.json"
 
 
-def module_for(repository: str, name: Optional[str], provider: Optional[str]) -> tuple[str, str, str]:
+def module_for(repository: str, name: str | None, provider: str | None) -> tuple[str, str, str]:
     """The namespace, name and provider a module connected to `repository` gets.
 
     The namespace is the repository owner. A name or provider the request leaves
     out comes from a `terraform-<provider>-<name>` repository name.
 
     Raises:
-        InvalidModuleName: The result is not a valid module address.
+        InvalidModuleNameError: The result is not a valid module address.
     """
     owner, _, repo_name = repository.partition("/")
     match = _REPOSITORY_NAME.match(repo_name)
@@ -136,11 +146,11 @@ def module_for(repository: str, name: Optional[str], provider: Optional[str]) ->
     module_name = name or derived_name
     module_provider = provider or derived_provider
     if not module_name or not module_provider:
-        raise InvalidModuleName(
-            f"{repository} is not named terraform-<provider>-<name>, so the module needs a name and a provider"
-        )
+        msg = f"{repository} is not named terraform-<provider>-<name>, so the module needs a name and a provider"
+        raise InvalidModuleNameError(msg)
     if not _NAME.match(owner) or not _NAME.match(module_name) or not _PROVIDER.match(module_provider):
-        raise InvalidModuleName(f"{owner}/{module_name}/{module_provider} is not a valid module address")
+        msg = f"{owner}/{module_name}/{module_provider} is not a valid module address"
+        raise InvalidModuleNameError(msg)
     return owner, module_name, module_provider
 
 
@@ -165,24 +175,21 @@ def http_client() -> httpx.Client | None:
     return None
 
 
-def sqs_client(settings: Settings) -> Any:
+def sqs_client(settings: Settings) -> SQSClient:
     """An SQS client. Imported late so nothing connects at import."""
-    import boto3
-
     return boto3.client("sqs", region_name=settings.AWS_REGION_NAME or None)
 
 
-def request_sync(row: Mapping[str, Any], actor: Optional[str], *, settings: Settings) -> str:
+def request_sync(row: Mapping[str, Any], actor: str | None, *, settings: Settings) -> str:
     """Queue an import of the connected repository's tags for one module, returning its delivery id.
 
     Raises:
-        SyncUnavailable: There is no ingest queue here, or SQS refused the message.
+        SyncUnavailableError: There is no ingest queue here, or SQS refused the message.
     """
-    from botocore.exceptions import BotoCoreError, ClientError
-
     address = f"{row['namespace']}/{row['name']}/{row['provider']}"
     if not settings.REGISTRY_INGEST_QUEUE_URL:
-        raise SyncUnavailable(f"no registry ingest queue to sync {address} through")
+        msg = f"no registry ingest queue to sync {address} through"
+        raise SyncUnavailableError(msg)
     delivery = f"sync-{uuid.uuid4().hex}"
     body = {
         "kind": SYNC_KIND,
@@ -196,7 +203,8 @@ def request_sync(row: Mapping[str, Any], actor: Optional[str], *, settings: Sett
             QueueUrl=settings.REGISTRY_INGEST_QUEUE_URL, MessageBody=json.dumps(body, separators=(",", ":"))
         )
     except (BotoCoreError, ClientError) as error:
-        raise SyncUnavailable(f"the tag sync for {address} could not be queued") from error
+        msg = f"the tag sync for {address} could not be queued"
+        raise SyncUnavailableError(msg) from error
     _log.info(
         "Queued a tag sync.",
         extra={"event": "registry.sync_queued", "module_address": address, "delivery": delivery},
@@ -204,11 +212,11 @@ def request_sync(row: Mapping[str, Any], actor: Optional[str], *, settings: Sett
     return delivery
 
 
-def create_module(
+def create_module(  # noqa: PLR0913
     vcs_repo: str,
-    name: Optional[str],
-    provider: Optional[str],
-    actor: Optional[str],
+    name: str | None,
+    provider: str | None,
+    actor: str | None,
     *,
     import_tags: bool = True,
     settings: Settings | None = None,
@@ -220,15 +228,16 @@ def create_module(
     a resync recovers it.
 
     Raises:
-        InvalidModuleName: The address is not valid.
-        RegistryUnavailable: The environment has no GitHub App.
-        RepositoryNotInstalled: The App is not installed on the repository.
-        ModuleExists: A module already sits at the address.
+        InvalidModuleNameError: The address is not valid.
+        RegistryUnavailableError: The environment has no GitHub App.
+        RepositoryNotInstalledError: The App is not installed on the repository.
+        ModuleExistsError: A module already sits at the address.
     """
     resolved = settings or get_settings()
     found = github_repositories.resolve_repository(vcs_repo, settings=resolved, client=http_client())
     if found is None:
-        raise RegistryUnavailable("no GitHub App is configured")
+        msg = "no GitHub App is configured"
+        raise RegistryUnavailableError(msg)
     namespace, name, provider = module_for(found.full_name, name, provider)
     row = {
         **module_row_key(namespace, name, provider),
@@ -244,7 +253,8 @@ def create_module(
     try:
         repositories.registry(resolved).put(row, condition=Attr("pk").not_exists())
     except ConditionFailed as error:
-        raise ModuleExists(f"{namespace}/{name}/{provider}") from error
+        msg = f"{namespace}/{name}/{provider}"
+        raise ModuleExistsError(msg) from error
     _log.info(
         "Connected a module to a repository.",
         extra={
@@ -256,7 +266,7 @@ def create_module(
     if import_tags:
         try:
             request_sync(row, actor, settings=resolved)
-        except SyncUnavailable as error:
+        except SyncUnavailableError as error:
             _log.warning(
                 "Connected a module without queueing its tag import.",
                 extra={"event": "registry.sync_unqueued", "module_address": f"{namespace}/{name}/{provider}"},
@@ -265,7 +275,7 @@ def create_module(
     return module_view(row, [])
 
 
-def connected_module(namespace: str, name: str, provider: str, *, settings: Settings) -> Optional[dict[str, Any]]:
+def connected_module(namespace: str, name: str, provider: str, *, settings: Settings) -> dict[str, Any] | None:
     """The module row at the address when it is connected to a repository, else `None`."""
     row = repositories.registry(settings).get(module_row_key(namespace, name, provider))
     if not row or not row.get("vcs_repo") or not row.get("vcs_installation_id"):
@@ -274,7 +284,7 @@ def connected_module(namespace: str, name: str, provider: str, *, settings: Sett
 
 
 def resync_module(
-    namespace: str, name: str, provider: str, actor: Optional[str], *, settings: Settings | None = None
+    namespace: str, name: str, provider: str, actor: str | None, *, settings: Settings | None = None
 ) -> dict[str, str]:
     """Queue an import of every semantic version tag the module's repository holds.
 
@@ -282,13 +292,14 @@ def resync_module(
     connected, or pushed more than three at a time, when GitHub sends no event.
 
     Raises:
-        ModuleNotFound: No connected module sits at the address.
-        SyncUnavailable: The sync could not be queued.
+        RegistryModuleNotFoundError: No connected module sits at the address.
+        SyncUnavailableError: The sync could not be queued.
     """
     resolved = settings or get_settings()
     row = connected_module(namespace, name, provider, settings=resolved)
     if row is None:
-        raise ModuleNotFound(f"{namespace}/{name}/{provider}")
+        msg = f"{namespace}/{name}/{provider}"
+        raise RegistryModuleNotFoundError(msg)
     delivery = request_sync(row, actor, settings=resolved)
     return {"source": f"{row['namespace']}/{row['name']}/{row['provider']}", "delivery": delivery}
 
@@ -317,7 +328,7 @@ def published_versions(namespace: str, name: str, provider: str, *, settings: Se
     """The module's published versions, newest first.
 
     Raises:
-        ModuleNotFound: The module has no published version.
+        RegistryModuleNotFoundError: The module has no published version.
     """
     resolved = settings or get_settings()
     versions = [
@@ -326,7 +337,8 @@ def published_versions(namespace: str, name: str, provider: str, *, settings: Se
         if row.get("status") == PUBLISHED
     ]
     if not versions:
-        raise ModuleNotFound(f"{namespace}/{name}/{provider}")
+        msg = f"{namespace}/{name}/{provider}"
+        raise RegistryModuleNotFoundError(msg)
     return sorted(versions, key=version_order, reverse=True)
 
 
@@ -334,14 +346,13 @@ def download_url(namespace: str, name: str, provider: str, version: str, *, sett
     """A short lived presigned GET for one published version's tarball.
 
     Raises:
-        ModuleNotFound: The version does not exist or is not published.
+        RegistryModuleNotFoundError: The version does not exist or is not published.
     """
-    from webbpulse.storage import presigned_get
-
     resolved = settings or get_settings()
     row = repositories.registry(resolved).get({"pk": module_pk(namespace, name, provider), "sk": version_sk(version)})
     if not row or row.get("status") != PUBLISHED or not row.get("key"):
-        raise ModuleNotFound(f"{namespace}/{name}/{provider} {version}")
+        msg = f"{namespace}/{name}/{provider} {version}"
+        raise RegistryModuleNotFoundError(msg)
     return presigned_get(
         resolved.ARTIFACTS_BUCKET,
         str(row["key"]),
@@ -406,24 +417,23 @@ def get_module(namespace: str, name: str, provider: str, *, settings: Settings |
     """One module and every version of it.
 
     Raises:
-        ModuleNotFound: Nothing sits at the address.
+        RegistryModuleNotFoundError: Nothing sits at the address.
     """
     resolved = settings or get_settings()
     rows = list(repositories.registry(resolved).iter_query(Key("pk").eq(module_pk(namespace, name, provider))))
     if not rows:
-        raise ModuleNotFound(f"{namespace}/{name}/{provider}")
+        msg = f"{namespace}/{name}/{provider}"
+        raise RegistryModuleNotFoundError(msg)
     head = next((row for row in rows if row.get("sk") == MODULE_SK), rows[0])
     return module_view(head, [row for row in rows if row.get("sk") != MODULE_SK])
 
 
-def _s3(settings: Settings) -> Any:
+def _s3(settings: Settings) -> S3Client:
     """An S3 client. Imported late so nothing connects at import."""
-    import boto3
-
     return boto3.client("s3", region_name=settings.AWS_REGION_NAME or None, endpoint_url=settings.s3_endpoint_url)
 
 
-def store_docs(
+def store_docs(  # noqa: PLR0913
     tarball: Path, namespace: str, name: str, provider: str, version: str, *, settings: Settings
 ) -> dict[str, Any]:
     """Extract the documentation of a packed module and store it beside the tarball."""
@@ -437,10 +447,8 @@ def store_docs(
     return extracted
 
 
-def _stored_docs(key: str, *, settings: Settings) -> Optional[dict[str, Any]]:
+def _stored_docs(key: str, *, settings: Settings) -> dict[str, Any] | None:
     """The stored documentation at `key` when present and of the current shape."""
-    from botocore.exceptions import ClientError
-
     try:
         body = _s3(settings).get_object(Bucket=settings.ARTIFACTS_BUCKET, Key=key)["Body"].read()
     except ClientError as error:
@@ -453,10 +461,10 @@ def _stored_docs(key: str, *, settings: Settings) -> Optional[dict[str, Any]]:
         return None
     if not isinstance(stored, dict) or stored.get("schema") != docs.DOCS_SCHEMA:
         return None
-    return cast(dict[str, Any], stored)
+    return cast("dict[str, Any]", stored)
 
 
-def _docs_for(row: Mapping[str, Any], *, settings: Settings) -> Optional[dict[str, Any]]:
+def _docs_for(row: Mapping[str, Any], *, settings: Settings) -> dict[str, Any] | None:
     """A published version's documentation, extracted now when it never was or its shape is old.
 
     `None` when the extraction fails, which is logged; the page still shows the version.
@@ -491,13 +499,14 @@ def get_version(
     Only a published version has documentation; a pending or failed one carries `None`.
 
     Raises:
-        ModuleNotFound: The module has no such version.
+        RegistryModuleNotFoundError: The module has no such version.
     """
     resolved = settings or get_settings()
     table = repositories.registry(resolved)
     row = table.get({"pk": module_pk(namespace, name, provider), "sk": version_sk(version)})
     if not row:
-        raise ModuleNotFound(f"{namespace}/{name}/{provider} {version}")
+        msg = f"{namespace}/{name}/{provider} {version}"
+        raise RegistryModuleNotFoundError(msg)
     head = table.get(module_row_key(namespace, name, provider)) or row
     view = module_view(head, [])
     del view["versions"]
@@ -509,15 +518,14 @@ def delete_module(namespace: str, name: str, provider: str, *, settings: Setting
     """Remove a module, every version of it and every stored tarball.
 
     Raises:
-        ModuleNotFound: Nothing sits at the address.
+        RegistryModuleNotFoundError: Nothing sits at the address.
     """
-    import boto3
-
     resolved = settings or get_settings()
     table = repositories.registry(resolved)
     rows = list(table.iter_query(Key("pk").eq(module_pk(namespace, name, provider))))
     if not rows:
-        raise ModuleNotFound(f"{namespace}/{name}/{provider}")
+        msg = f"{namespace}/{name}/{provider}"
+        raise RegistryModuleNotFoundError(msg)
     s3 = boto3.client("s3", region_name=resolved.AWS_REGION_NAME or None, endpoint_url=resolved.s3_endpoint_url)
     paginator = s3.get_paginator("list_objects_v2")
     for page in paginator.paginate(Bucket=resolved.ARTIFACTS_BUCKET, Prefix=module_prefix(namespace, name, provider)):
@@ -539,12 +547,12 @@ __all__ = [
     "MODULE_SK",
     "PENDING",
     "PUBLISHED",
-    "InvalidModuleName",
-    "ModuleExists",
-    "ModuleNotFound",
-    "RegistryUnavailable",
     "SYNC_KIND",
-    "SyncUnavailable",
+    "InvalidModuleNameError",
+    "ModuleExistsError",
+    "RegistryModuleNotFoundError",
+    "RegistryUnavailableError",
+    "SyncUnavailableError",
     "connected_module",
     "connected_modules",
     "create_module",

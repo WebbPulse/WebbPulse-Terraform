@@ -15,7 +15,8 @@ from typing import TYPE_CHECKING, Any, Final
 from webbpulse.composition import AppConfigurer, Domain, DomainRegistry
 from webbpulse.composition import build_domain_app as _build_domain_app
 
-from ..version import VERSION
+from app.common.version import VERSION
+
 from .settings import Settings, get_settings
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -41,21 +42,21 @@ makes what it adds the outermost layer, so it runs before routing and the app.""
 type OuterMiddleware = Callable[["FastAPI", Settings], None]
 
 
-def _workspaces_routers() -> "list[APIRouter]":
+def _workspaces_routers() -> list[APIRouter]:
     """Import and return the workspaces domain's routers.
 
     The API key routes ride on this domain because it already serves the identity
     router, so a key is minted by the same function that issued the session token
     minting it.
     """
-    from app.domains.workspaces.api_keys_router import router as api_keys_router
-    from app.domains.workspaces.audit_router import router as audit_router
-    from app.domains.workspaces.legal_router import router as legal_router
-    from app.domains.workspaces.notifications_router import router as notifications_router
-    from app.domains.workspaces.outputs_router import router as outputs_router
-    from app.domains.workspaces.projects_router import router as projects_router
-    from app.domains.workspaces.router import router
-    from app.domains.workspaces.terraform_login_router import router as login_router
+    from app.domains.workspaces.api_keys_router import router as api_keys_router  # noqa: PLC0415
+    from app.domains.workspaces.audit_router import router as audit_router  # noqa: PLC0415
+    from app.domains.workspaces.legal_router import router as legal_router  # noqa: PLC0415
+    from app.domains.workspaces.notifications_router import router as notifications_router  # noqa: PLC0415
+    from app.domains.workspaces.outputs_router import router as outputs_router  # noqa: PLC0415
+    from app.domains.workspaces.projects_router import router as projects_router  # noqa: PLC0415
+    from app.domains.workspaces.router import router  # noqa: PLC0415
+    from app.domains.workspaces.terraform_login_router import router as login_router  # noqa: PLC0415
 
     return [
         router,
@@ -69,7 +70,7 @@ def _workspaces_routers() -> "list[APIRouter]":
     ]
 
 
-def _workspaces_unprefixed_routers(settings: Settings) -> "list[APIRouter]":
+def _workspaces_unprefixed_routers(settings: Settings) -> list[APIRouter]:
     """The identity router, `terraform login`'s token route and the `tfe.v2` reads.
 
     Each carries its own paths: the token route is `/v1/oauth/token`, beside the
@@ -84,26 +85,26 @@ def _workspaces_unprefixed_routers(settings: Settings) -> "list[APIRouter]":
     body for the same reason every loader's is: the runs image must never reach
     these modules.
     """
-    from app.domains.workspaces.terraform_login_router import token_router
-    from app.domains.workspaces.tfe_router import router as tfe_router
-    from app.domains.workspaces.tfe_state_router import router as tfe_state_router
+    from app.domains.workspaces.terraform_login_router import token_router  # noqa: PLC0415
+    from app.domains.workspaces.tfe_router import router as tfe_router  # noqa: PLC0415
+    from app.domains.workspaces.tfe_state_router import router as tfe_state_router  # noqa: PLC0415
 
     if not settings.IDENTITY_ISSUER:
         return [token_router, tfe_router, tfe_state_router]
 
-    from app.common.identity.package_glue import build_router
+    from app.common.identity.package_glue import build_router  # noqa: PLC0415
 
     return [build_router(settings), token_router, tfe_router, tfe_state_router]
 
 
-def _runs_routers() -> "list[APIRouter]":
+def _runs_routers() -> list[APIRouter]:
     """Import and return the runs domain's routers."""
-    from app.domains.runs.router import router
+    from app.domains.runs.router import router  # noqa: PLC0415
 
     return [router]
 
 
-def _runs_unprefixed_routers(settings: Settings) -> "list[APIRouter]":
+def _runs_unprefixed_routers(settings: Settings) -> list[APIRouter]:
     """The consumers' one route, at the adapter's pass-through path, and the runs share of `tfe.v2`.
 
     Unprefixed because a prefix would leave the event source mapping posting to a
@@ -112,31 +113,31 @@ def _runs_unprefixed_routers(settings: Settings) -> "list[APIRouter]":
     the same pass-through path and `dispatch` routes each record on its `kind`. The
     `tfe.v2` router carries its own `/api/v2` prefix, the path go-tfe calls.
     """
-    from app.domains.runs.consumers.dispatch import build_router
-    from app.domains.runs.tfe_router import router as tfe_router
+    from app.domains.runs.consumers.dispatch import build_router  # noqa: PLC0415
+    from app.domains.runs.tfe_router import router as tfe_router  # noqa: PLC0415
 
     return [build_router(settings), tfe_router]
 
 
-def _github_routers() -> "list[APIRouter]":
+def _github_routers() -> list[APIRouter]:
     """Import and return the GitHub domain's routers."""
-    from app.domains.github.router import router
+    from app.domains.github.router import router  # noqa: PLC0415
 
     return [router]
 
 
-def _github_unprefixed_routers(settings: Settings) -> "list[APIRouter]":
+def _github_unprefixed_routers(settings: Settings) -> list[APIRouter]:  # noqa: ARG001
     """The webhook route, which carries its full path and no admin guard."""
-    from app.domains.github.webhooks_router import router
+    from app.domains.github.webhooks_router import router  # noqa: PLC0415
 
     return [router]
 
 
-def _github_outer_middleware(app: "FastAPI", settings: Settings) -> None:
+def _github_outer_middleware(app: FastAPI, settings: Settings) -> None:
     """The webhook signature gate, outside everything else on the github function."""
-    from webbpulse.http import GitHubSignatureMiddleware
+    from webbpulse.http import GitHubSignatureMiddleware  # noqa: PLC0415
 
-    from ..github.webhooks import MAX_BODY_BYTES, WEBHOOK_PATH, webhook_secret
+    from app.common.github.webhooks import MAX_BODY_BYTES, WEBHOOK_PATH, webhook_secret  # noqa: PLC0415
 
     app.add_middleware(
         GitHubSignatureMiddleware,
@@ -146,27 +147,27 @@ def _github_outer_middleware(app: "FastAPI", settings: Settings) -> None:
     )
 
 
-def _registry_routers() -> "list[APIRouter]":
+def _registry_routers() -> list[APIRouter]:
     """Import and return the registry domain's `/api/v1` routers."""
-    from app.domains.registry.router import router
+    from app.domains.registry.router import router  # noqa: PLC0415
 
     return [router]
 
 
-def _registry_unprefixed_routers(settings: Settings) -> "list[APIRouter]":
+def _registry_unprefixed_routers(settings: Settings) -> list[APIRouter]:
     """The module and provider registry protocols and the ingest consumer, all at the root.
 
     The protocols mount at `/v1/modules` and `/v1/providers`, where service discovery
     points Terraform, and the consumer at the adapter's pass-through path.
     """
-    from app.domains.registry.consumers.dispatch import build_router
-    from app.domains.registry.protocol_router import providers_router
-    from app.domains.registry.protocol_router import router as protocol_router
+    from app.domains.registry.consumers.dispatch import build_router  # noqa: PLC0415
+    from app.domains.registry.protocol_router import providers_router  # noqa: PLC0415
+    from app.domains.registry.protocol_router import router as protocol_router  # noqa: PLC0415
 
     return [protocol_router, providers_router, build_router(settings)]
 
 
-def _row(name: str, title: str, **fields: Any) -> Domain:
+def _row(name: str, title: str, **fields: Any) -> Domain:  # noqa: ANN401
     """One registry row, with the prefix and service name every row shares."""
     return Domain(
         name=name,
@@ -214,19 +215,19 @@ DOMAINS: Final = DomainRegistry(
 DOMAIN_NAMES: Final = DOMAINS.names
 
 
-def _install_local_authorizer(app: "FastAPI", settings: Settings) -> None:
+def _install_local_authorizer(app: FastAPI, settings: Settings) -> None:
     """Stand in for the gateway's JWT authorizer on a local stack with an issuer.
 
     Product glue rather than `webbpulse.composition.local_authorizer`, because this
     product's middleware also takes the environment and whether device grant tokens
     are accepted, which the shared hook does not pass.
     """
-    from webbpulse.identity import LOCAL_ENVIRONMENT, LocalAuthorizerMiddleware
+    from webbpulse.identity import LOCAL_ENVIRONMENT, LocalAuthorizerMiddleware  # noqa: PLC0415
 
     if settings.ENVIRONMENT.strip().lower() != LOCAL_ENVIRONMENT or not settings.IDENTITY_ISSUER:
         return
 
-    from ..identity.package_glue import build_identity_settings
+    from app.common.identity.package_glue import build_identity_settings  # noqa: PLC0415
 
     app.add_middleware(
         LocalAuthorizerMiddleware,
@@ -243,9 +244,9 @@ def _product_middleware(settings: Settings, *, local_authorizer: bool) -> AppCon
     the trailing slash redirect, the domain header naming the serving domain or the
     monolith, and last each domain's outer middleware.
     """
-    from webbpulse.http import MONOLITH_DOMAIN, DomainHeaderMiddleware, TrailingSlashMiddleware
+    from webbpulse.http import MONOLITH_DOMAIN, DomainHeaderMiddleware, TrailingSlashMiddleware  # noqa: PLC0415
 
-    def install(app: "FastAPI", domains: Sequence[Domain]) -> None:
+    def install(app: FastAPI, domains: Sequence[Domain]) -> None:
         """Add the product middleware to one built application."""
         if local_authorizer:
             _install_local_authorizer(app, settings)
@@ -264,8 +265,8 @@ def build_domain_app(
     *,
     settings: Settings | None = None,
     local_authorizer: bool = False,
-    **create_app_kwargs: Any,
-) -> "FastAPI":
+    **create_app_kwargs: Any,  # noqa: ANN401
+) -> FastAPI:
     """Build one domain's application, or several domains' on one: both roots' one builder.
 
     Both roots go through here, so the middleware stack is identical locally, in

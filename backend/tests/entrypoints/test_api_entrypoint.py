@@ -8,13 +8,17 @@ from __future__ import annotations
 
 import stat
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
-from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from app.common.composition import api
-from app.common.composition.settings import Settings
+
+if TYPE_CHECKING:
+    from fastapi import FastAPI
+
+    from app.common.composition.settings import Settings
 
 RUN_SH = Path(__file__).resolve().parents[2] / "run.sh"
 
@@ -41,11 +45,12 @@ def test_the_api_names_its_own_service() -> None:
     assert api.API.service_name == "webbpulse-terraform-api"
 
 
-def test_main_serves_the_whole_surface(monkeypatch: pytest.MonkeyPatch, settings: Settings) -> None:
+@pytest.mark.usefixtures("settings")
+def test_main_serves_the_whole_surface(monkeypatch: pytest.MonkeyPatch) -> None:
     """`main` hands uvicorn the whole surface rather than an empty API descriptor's app."""
     served: list[FastAPI] = []
     monkeypatch.setattr("webbpulse.lambda_entry.run_uvicorn", served.append)
-    monkeypatch.setattr("webbpulse.composition.configure_logging", lambda *args, **kwargs: None)
+    monkeypatch.setattr("webbpulse.composition.configure_logging", lambda *_args, **_kwargs: None)
 
     api.main()
 

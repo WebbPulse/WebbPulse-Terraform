@@ -17,14 +17,20 @@ import argparse
 import json
 import re
 from itertools import islice
-from typing import Any
+from typing import Any, Final
 
 import boto3
 from boto3.dynamodb.conditions import Attr
 
+MAX_PAGE_SIZE: Final = 1000
+"""The largest DynamoDB page the backfill reads at once."""
+
+MAX_PAGES: Final = 100
+"""The most pages one backfill invocation reads."""
+
 
 def backfill(
-    table: Any,
+    table: object,
     *,
     write: bool = False,
     page_size: int = 100,
@@ -32,8 +38,9 @@ def backfill(
     after: str | None = None,
 ) -> dict[str, Any]:
     """Process bounded scan pages and return a restart key plus non-sensitive counts."""
-    if not 1 <= page_size <= 1000 or not 1 <= max_pages <= 100:
-        raise ValueError("page_size must be 1..1000 and max_pages must be 1..100")
+    if not 1 <= page_size <= MAX_PAGE_SIZE or not 1 <= max_pages <= MAX_PAGES:
+        msg = "page_size must be 1..1000 and max_pages must be 1..100"
+        raise ValueError(msg)
     arguments: dict[str, Any] = {
         "TableName": table.name,
         "ProjectionExpression": "run_id, workspace_id, #collection",

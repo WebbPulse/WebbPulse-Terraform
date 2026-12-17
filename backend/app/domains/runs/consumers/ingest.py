@@ -22,26 +22,32 @@ failing.
 
 from __future__ import annotations
 
+import contextlib
 import glob
 import hashlib
 import json
 import logging
 import re
 import tarfile
+from collections.abc import Iterable, Mapping
 from datetime import datetime
-from typing import Any, Iterable, Mapping, Optional
+from typing import TYPE_CHECKING, Any
 
+import boto3
 from boto3.dynamodb.conditions import Attr, Key
 from webbpulse.dynamodb import ConditionFailed
 
-from ....common.composition.settings import Settings, get_settings
-from ....common.db import repositories
-from ....common.db.tables import RUNS_BY_WORKSPACE_INDEX
-from ....common.workspaces import readme as workspace_readme
-from ....common.workspaces import reads as workspace_reads
-from ....common.workspaces import vcs as workspace_vcs
-from .. import reporting, service
-from ..vcs import PULL_REQUEST_EVENT, PUSH_EVENT, UPLOAD_ID_PATTERN, crockford
+from app.common.composition.settings import Settings, get_settings
+from app.common.db import repositories
+from app.common.db.tables import RUNS_BY_WORKSPACE_INDEX
+from app.common.workspaces import readme as workspace_readme
+from app.common.workspaces import reads as workspace_reads
+from app.common.workspaces import vcs as workspace_vcs
+from app.domains.runs import reporting, service
+from app.domains.runs.vcs import PULL_REQUEST_EVENT, PUSH_EVENT, UPLOAD_ID_PATTERN, crockford
+
+if TYPE_CHECKING:
+    from mypy_boto3_s3.client import S3Client
 
 _log = logging.getLogger(__name__)
 
@@ -71,7 +77,7 @@ SUPERSEDE_PLAN_CANCEL_STATUSES = frozenset({"pending", "planning"})
 as HCP Terraform cancels plan only runs triggered by outdated commits."""
 
 
-class MalformedIngest(Exception):
+class MalformedIngestError(Exception):
     """The message body is not an object created event this consumer can read."""
 
 
@@ -79,26 +85,31 @@ def parse_body(record: Mapping[str, Any]) -> tuple[str, str, int]:
     """The bucket, key and size one queue record carries.
 
     Raises:
-        MalformedIngest: The body is not JSON, not a `config_ingested`, or lacks a
+        MalformedIngestError: The body is not JSON, not a `config_ingested`, or lacks a
             bucket, key or size, so it parks on the dead letter queue.
     """
     raw = record.get("body")
     if not isinstance(raw, str) or not raw.strip():
-        raise MalformedIngest("The record carries no body.")
+        msg = "The record carries no body."
+        raise MalformedIngestError(msg)
     try:
         body = json.loads(raw)
     except ValueError as error:
-        raise MalformedIngest("The body is not JSON.") from error
+        msg = "The body is not JSON."
+        raise MalformedIngestError(msg) from error
     if not isinstance(body, Mapping):
-        raise MalformedIngest("The body is not a JSON object.")
+        msg = "The body is not a JSON object."
+        raise MalformedIngestError(msg)
     kind = str(body.get("kind", ""))
     if kind != INGEST_KIND:
-        raise MalformedIngest(f"The body is a {kind or 'kindless'} message, not a {INGEST_KIND}.")
+        msg = f"The body is a {kind or 'kindless'} message, not a {INGEST_KIND}."
+        raise MalformedIngestError(msg)
     bucket = body.get("bucket")
     key = body.get("key")
     size = body.get("size")
     if not isinstance(bucket, str) or not isinstance(key, str) or not isinstance(size, int):
-        raise MalformedIngest("The body lacks a bucket, a key or a size.")
+        msg = "The body lacks a bucket, a key or a size."
+        raise MalformedIngestError(msg)
     return bucket, key, size
 
 
@@ -122,14 +133,12 @@ def deterministic_id(prefix: str, millis: int, seed: str) -> str:
     return prefix + crockford((value << 6).to_bytes(17, "big"))
 
 
-def _s3(settings: Settings) -> Any:
+def _s3(settings: Settings) -> S3Client:
     """An S3 client. Imported late so nothing connects at import."""
-    import boto3
-
     return boto3.client("s3", region_name=settings.AWS_REGION_NAME or None, endpoint_url=settings.s3_endpoint_url)
 
 
-def read_changed_paths(bucket: str, key: str, *, settings: Settings) -> Optional[list[str]]:
+def read_changed_paths(bucket: str, key: str, *, settings: Settings) -> list[str] | None:
     """The changed paths the tarball's `.webbpulse/changed-paths.txt` lists.
 
     Streams the archive and stops at that member. `None` means every path: the
@@ -173,7 +182,7 @@ def always_triggers(workspace: Mapping[str, Any]) -> bool:
     return workspace.get("file_triggers_enabled", True) is False
 
 
-def paths_match(patterns: Iterable[str], paths: Optional[list[str]]) -> bool:
+def paths_match(patterns: Iterable[str], paths: list[str] | None) -> bool:
     """Whether any changed path matches any pattern. `None` paths match everything."""
     if paths is None:
         return True
@@ -185,7 +194,13 @@ def paths_match(patterns: Iterable[str], paths: Optional[list[str]]) -> bool:
 
 
 def _eligible(workspace: Mapping[str, Any], upload: Mapping[str, Any]) -> bool:
-    """Whether this upload's event is one this workspace runs on."""
+    """Whether this upload's event is one this workspace runs on.
+
+    A re-run of one workspace's check (`rerun_workspace`) runs on that workspace alone.
+    """
+    scoped = upload.get("rerun_workspace")
+    if scoped and str(workspace.get("name", workspace.get("workspace_id"))) != str(scoped):
+        return False
     if upload["event"] == PUSH_EVENT:
         tracked = workspace.get("tracked_branch")
         return bool(tracked) and str(tracked) == str(upload.get("branch", ""))
@@ -215,7 +230,7 @@ def plans_every_pull_request(workspace: Mapping[str, Any], upload: Mapping[str, 
     )
 
 
-def triggered(workspace: Mapping[str, Any], upload: Mapping[str, Any], paths: Optional[list[str]]) -> bool:
+def triggered(workspace: Mapping[str, Any], upload: Mapping[str, Any], paths: list[str] | None) -> bool:
     """Whether the upload's changed paths start a run on a workspace it is eligible for.
 
     Args:
@@ -235,18 +250,31 @@ def triggered(workspace: Mapping[str, Any], upload: Mapping[str, Any], paths: Op
 
 
 def targets_base(workspace: Mapping[str, Any], upload: Mapping[str, Any]) -> bool:
-    """Whether a pull request upload's base branch is the branch the workspace tracks.
+    """Whether a pull request upload's plan base is the branch the workspace tracks.
 
-    A workspace with no tracked branch tracks the repository's default branch. An
-    upload that names no base branch, or a workspace whose branch cannot be told,
-    keeps planning, so an older record never loses its plans.
+    The plan base is the branch a stacked pull request's stack targets (`plan_base`),
+    otherwise its own base branch. A workspace with no tracked branch tracks the
+    repository's default branch. An upload that names no base branch, or a workspace
+    whose branch cannot be told, keeps planning, so an older record never loses its plans.
     """
-    base = str(upload.get("base_branch") or "")
+    base = plan_base(upload)
     target = str(workspace.get("tracked_branch") or upload.get("default_branch") or "")
     return not base or not target or base == target
 
 
-def skip_reason(workspace: Mapping[str, Any]) -> Optional[str]:
+def plan_base(upload: Mapping[str, Any]) -> str:
+    """The branch a pull request upload plans against: its stack's base, else its own base branch.
+
+    Args:
+        upload: The ingest record.
+
+    Returns:
+        The branch, or an empty string when the upload names none.
+    """
+    return str(upload.get("plan_base") or upload.get("base_branch") or "")
+
+
+def skip_reason(workspace: Mapping[str, Any]) -> str | None:
     """Why a matched workspace cannot run, or `None` when it can."""
     role_arn = str(workspace.get("run_role_arn", "") or "").strip()
     if not role_arn:
@@ -297,9 +325,12 @@ def _ensure_config_version(
     The row is written after the copy, so an `uploaded` row always has its object,
     and an existing row means both are already done. The row also carries the
     commit it came from and the README for the workspace's working directory, so
-    the overview shows it without reopening the tarball or calling GitHub.
+    the overview shows it without reopening the tarball or calling GitHub. A pull
+    request's version is `vcs_pr` and speculative, a push's `vcs_push`, so no run can
+    later apply a pull request's code through the API.
     """
     workspace_id = str(workspace["workspace_id"])
+    is_pr = upload["event"] == PULL_REQUEST_EVENT
     table = repositories.config_versions(settings)
     if table.get({"config_version_id": config_version_id}, consistent=True):
         return
@@ -317,26 +348,28 @@ def _ensure_config_version(
         "key": key,
         "status": "uploaded",
         "size_bytes": int(upload["size_bytes"]),
-        "source": "vcs",
+        "source": SOURCE_PR if is_pr else SOURCE_PUSH,
+        "speculative": is_pr,
         "upload_id": str(upload["upload_id"]),
         "created_at": str(upload["created_at"]),
         "vcs": {
             "repo": str(upload["repo"]),
+            "repository_id": str(upload["repository_id"]),
             "sha": str(upload["sha"]),
             "branch": upload.get("branch") or None,
             "pr_number": int(upload["pr_number"]) if upload.get("pr_number") else None,
         },
         **_readme(upload, str(workspace.get("working_directory", "") or ""), settings=settings),
     }
-    try:
+    with contextlib.suppress(ConditionFailed):
         table.put(item, condition=Attr("config_version_id").not_exists())
-    except ConditionFailed:
-        pass
 
 
 def _same_source(run: Mapping[str, Any], source: str, upload: Mapping[str, Any]) -> bool:
-    """Whether an existing run came from the same stream of uploads as this one:
-    pushes to the same branch, or the same pull request of the same repository."""
+    """Whether an existing run came from the same stream of uploads as this one.
+
+    That is pushes to the same branch, or the same pull request of the same repository.
+    """
     if str(run.get("source", "api")) != source:
         return False
     vcs = run.get("vcs") or {}
@@ -363,7 +396,7 @@ def _supersede_plan(run: Mapping[str, Any], run_id: str, upload: Mapping[str, An
         try:
             service.cancel_run(other, settings=settings)
             cancelled = True
-        except (service.RunNotFound, service.RunNotCancellable):
+        except (service.RunNotFoundError, service.RunNotCancellableError):
             pass
     if marked or cancelled:
         _log.info(
@@ -376,6 +409,43 @@ def _supersede_plan(run: Mapping[str, Any], run_id: str, upload: Mapping[str, An
                 "cancelled": cancelled,
             },
         )
+
+
+def retire_base_plans(workspace_id: str, upload: Mapping[str, Any], *, settings: Settings) -> list[str]:
+    """Retire the pull request's plans on a workspace its new base no longer plans.
+
+    Each plan only run of the pull request on the workspace is marked retired by the
+    new base, so it never reports to GitHub again, and cancelled while queued or
+    planning. The mark comes first, so the cancellation's own report already finds it.
+
+    Args:
+        workspace_id: A bound workspace the pull request's new base does not plan.
+        upload: The pull request's ingest record, naming its new base and its head.
+        settings: The environment's settings.
+
+    Returns:
+        The ids of the runs this call retired.
+    """
+    base = plan_base(upload)
+    head = str(upload.get("head_sha") or upload["sha"])
+    retired: list[str] = []
+    runs = repositories.runs(settings)
+    for run in runs.iter_query(Key("workspace_id").eq(workspace_id), index_name=RUNS_BY_WORKSPACE_INDEX):
+        if not bool(run.get("plan_only", False)) or not _same_source(run, SOURCE_PR, upload):
+            continue
+        other = str(run["run_id"])
+        if not service.mark_base_retired(other, base, head, settings=settings):
+            continue
+        retired.append(other)
+        status = str(run.get("status", ""))
+        if status in SUPERSEDE_PLAN_CANCEL_STATUSES:
+            with contextlib.suppress(service.RunNotFoundError, service.RunNotCancellableError):
+                service.cancel_run(other, settings=settings)
+        _log.info(
+            "Retired a plan against a pull request's old base.",
+            extra={"event": "runs.ingest.base_retired", "run_id": other, "base_branch": base, "status": status},
+        )
+    return retired
 
 
 def _supersede(workspace_id: str, run_id: str, source: str, upload: Mapping[str, Any], *, settings: Settings) -> bool:
@@ -404,7 +474,7 @@ def _supersede(workspace_id: str, run_id: str, source: str, upload: Mapping[str,
                 service.discard_run(other, settings=settings)
             else:
                 continue
-        except (service.RunNotFound, service.RunNotCancellable, service.RunNotDiscardable):
+        except (service.RunNotFoundError, service.RunNotCancellableError, service.RunNotDiscardableError):
             continue
         _log.info(
             "Superseded an older VCS run.",
@@ -426,7 +496,7 @@ def _run_for_workspace(
     *,
     skipped: list[dict[str, str]],
     settings: Settings,
-) -> Optional[str]:
+) -> str | None:
     """Create, or find already created, this upload's run on one workspace.
 
     The run's `vcs` block keeps `skipped`, the upload's other matched workspaces
@@ -442,7 +512,7 @@ def _run_for_workspace(
 
     try:
         service.get_run(run_id, settings=settings)
-    except service.RunNotFound:
+    except service.RunNotFoundError:
         pass
     else:
         _resume(run_id, settings=settings)
@@ -493,17 +563,19 @@ def _run_for_workspace(
     return run_id
 
 
-def handle_record(record: Mapping[str, Any], *, settings: Settings | None = None) -> list[str]:
+def handle_record(record: Mapping[str, Any], *, settings: Settings | None = None) -> list[str]:  # noqa: PLR0912, C901
     """Start this upload's runs on every bound workspace it triggers. Returns the run ids.
 
     A foreign bucket, a key outside the upload id shape, an expired or absent
     record and a size the record does not declare are logged and dropped. A
     matched workspace whose configuration keeps it from running is skipped rather
     than failing its siblings, and the skip is reported as a failure. An upload that
-    starts no run and was not superseded is reported from here.
+    starts no run and was not superseded is reported from here. A push whose run the
+    control plane refuses to let apply, as when the workspace's tracked branch moved
+    after the match, is skipped with the refusal as its reason rather than retried.
 
     Raises:
-        MalformedIngest: The body is not a usable object created event.
+        MalformedIngestError: The body is not a usable object created event.
     """
     resolved = settings or get_settings()
     bucket, key, size = parse_body(record)
@@ -568,8 +640,19 @@ def handle_record(record: Mapping[str, Any], *, settings: Settings | None = None
     for workspace in runnable:
         try:
             run_id = _run_for_workspace(workspace, upload, skipped=skipped, settings=resolved)
-        except workspace_reads.RunRoleMissing:
+        except workspace_reads.RunRoleMissingError:
             skipped.append(_skip(workspace, NO_RUN_ROLE_REASON))
+            continue
+        except service.ConfigVersionPlanOnlyError as error:
+            skipped.append(_skip(workspace, str(error)))
+            _log.warning(
+                "Skipped a workspace whose run on this upload could only plan.",
+                extra={
+                    "event": "runs.ingest.plan_only",
+                    "workspace_id": str(workspace["workspace_id"]),
+                    "upload_id": upload_id,
+                },
+            )
             continue
         if run_id is None:
             superseded = True
@@ -587,14 +670,16 @@ def handle_record(record: Mapping[str, Any], *, settings: Settings | None = None
 __all__ = [
     "CHANGED_PATHS_MEMBER",
     "INGEST_KIND",
-    "MalformedIngest",
-    "deterministic_id",
+    "MalformedIngestError",
     "always_triggers",
+    "deterministic_id",
     "handle_record",
     "parse_body",
     "paths_match",
+    "plan_base",
     "plans_every_pull_request",
     "read_changed_paths",
+    "retire_base_plans",
     "skip_reason",
     "targets_base",
     "trigger_patterns",

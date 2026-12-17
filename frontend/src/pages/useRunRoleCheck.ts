@@ -5,6 +5,7 @@ import { invalidateQueries, usePolledQuery } from '@webbpulse/api-client/react';
 import { useQueryAuth } from '@webbpulse/auth/react';
 
 import { api, type RunRoleCheck, type Workspace } from '../api';
+import { contract, isRecord } from '../api/contract';
 import { workspaceKeys } from './workspaceContext';
 
 /** How often the check is read while nothing prompts it sooner. */
@@ -14,6 +15,24 @@ export const RUN_ROLE_CHECK_INTERVAL_MS = 60_000;
 interface RunRoleReading {
   arn: string;
   check: RunRoleCheck | null;
+}
+
+/**
+ * Checks a stored reading: the ARN asked about and the check, if any.
+ *
+ * @param value - The value the query holds.
+ * @returns The reading, typed.
+ * @throws TypeError when it is not a reading.
+ */
+function parseRunRoleReading(value: unknown): RunRoleReading {
+  if (!isRecord(value) || typeof value['arn'] !== 'string') {
+    throw new TypeError('Expected a run role reading.');
+  }
+  const check = value['check'];
+  return {
+    arn: value['arn'],
+    check: check === null ? null : contract('RunRoleCheck')(check),
+  };
 }
 
 /**
@@ -31,13 +50,14 @@ export function useRunRoleCheck(
   const auth = useQueryAuth();
   const workspaceId = workspace?.workspace_id ?? '';
   const arn = workspace?.run_role_arn ?? null;
-  const query = usePolledQuery<RunRoleReading>(
+  const query = usePolledQuery(
     async ({ signal }) => {
       const asked = arn ?? '';
       const check = await api.readRunRoleCheck(workspaceId, { signal });
       return { arn: asked, check: check ?? null };
     },
     {
+      parse: parseRunRoleReading,
       intervalMs,
       queryKey: workspaceKeys(workspaceId).runRoleCheck,
       auth,

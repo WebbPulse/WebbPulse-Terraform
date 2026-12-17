@@ -8,11 +8,12 @@
  * as `Content-Length`, and S3 enforces that at the header.
  */
 
+import { Button, Field } from '@webbpulse/ui';
 import { useRef, useState } from 'react';
 import { invalidateQueries } from '@webbpulse/api-client/react';
 
 import { api, uploadConfigTarball } from '../../api';
-import { Button, ErrorNotice, Field } from '../../components';
+import { ErrorNotice } from '../../components';
 
 /** Props for {@link UploadConfigForm}. */
 export interface UploadConfigFormProps {
@@ -128,7 +129,7 @@ export function UploadConfigForm({
         <Button
           type="submit"
           variant="primary"
-          busy={busy}
+          loading={busy}
           busyLabel="Uploading the configuration"
         >
           Upload

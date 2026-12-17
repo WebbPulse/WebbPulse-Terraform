@@ -1,5 +1,6 @@
 /** Account settings for API keys: list the caller's keys, mint one and revoke one. */
 
+import { Button, Dialog, Field, Table } from '@webbpulse/ui';
 import { useState } from 'react';
 import {
   useMutationWithRefetch,
@@ -7,105 +8,44 @@ import {
 } from '@webbpulse/api-client/react';
 import { useAuth, useQueryAuth } from '@webbpulse/auth/react';
 
+import { api, type ApiKey, type ApiKeyCreated } from '../../api';
 import {
-  api,
-  type ApiKey,
-  type ApiKeyCreated,
-  type ApiKeyList,
-} from '../../api';
-import {
-  Button,
   CopyButton,
-  Dialog,
   EmptyState,
   ErrorNotice,
-  Field,
   INPUT_CLASS,
   PageHeader,
   RelativeTime,
-  Table,
-  Td,
-  Th,
-  Tr,
+  cellClass,
   formatDateTime,
 } from '../../components';
 import { RowsSkeleton } from './Skeleton';
-
-/** The refetch key for the key list. */
-export const API_KEYS_KEY = 'api-keys';
+import { contract } from '../../api/contract';
+import {
+  API_KEYS_KEY,
+  DEFAULT_EXPIRY_DAYS,
+  EXPIRY_CHOICES,
+  NO_EXPIRY,
+  expiryBody,
+  keyStatus,
+  scopesFromToken,
+} from './apiKeyModel';
 
 /** The page's crumbs, the page itself left to the title. */
 const CRUMBS = [{ label: 'Account' }] as const;
 
-/** The expiry a new key starts with, in days. The API's own default. */
-export const DEFAULT_EXPIRY_DAYS = 90;
-
-/** The expiries offered, in days. The API refuses anything past 365. */
-export const EXPIRY_CHOICES: readonly number[] = [7, 30, 60, 90, 180, 365];
-
-/** The select value for a key that never expires. */
-export const NO_EXPIRY = 'never';
-
-/** The expiry part of a create request for a choice from the select. */
-export function expiryBody(
-  choice: number | typeof NO_EXPIRY,
-  now: number = Date.now()
-): { expires_at: string } | { no_expiry: true } {
-  return choice === NO_EXPIRY
-    ? { no_expiry: true }
-    : { expires_at: expiryFrom(choice, now) };
-}
-
 /** The longest name the API accepts. */
 const NAME_MAX = 120;
-
-/** The `scope` claim of a JWT, split, or an empty list when it cannot be read. */
-export function scopesFromToken(token: string | null): string[] {
-  const payload = token?.split('.')[1];
-  if (payload === undefined || payload === '') {
-    return [];
-  }
-  try {
-    const padded = payload.replace(/-/g, '+').replace(/_/g, '/');
-    const claims = JSON.parse(atob(padded)) as { scope?: unknown };
-    return typeof claims.scope === 'string'
-      ? claims.scope.split(' ').filter((scope) => scope !== '')
-      : [];
-  } catch {
-    return [];
-  }
-}
-
-/** Where a key stands now, from its revocation and expiry. */
-export function keyStatus(
-  key: ApiKey,
-  now: number = Date.now()
-): 'active' | 'revoked' | 'expired' {
-  if (key.revoked_at !== null && key.revoked_at !== undefined) {
-    return 'revoked';
-  }
-  if (
-    key.expires_at !== null &&
-    key.expires_at !== undefined &&
-    key.expires_at * 1000 <= now
-  ) {
-    return 'expired';
-  }
-  return 'active';
-}
-
-/** The ISO expiry `days` from `now`. */
-export function expiryFrom(days: number, now: number = Date.now()): string {
-  return new Date(now + days * 86_400_000).toISOString();
-}
 
 /** The API keys page. */
 export function ApiKeys(): React.ReactElement {
   const auth = useQueryAuth();
-  const keys = usePolledQuery<ApiKeyList>(
-    ({ signal }) => api.listApiKeys({ signal }),
-    { intervalMs: 60_000, queryKey: API_KEYS_KEY, auth }
-  );
+  const keys = usePolledQuery(({ signal }) => api.listApiKeys({ signal }), {
+    parse: contract('ApiKeyList'),
+    intervalMs: 60_000,
+    queryKey: API_KEYS_KEY,
+    auth,
+  });
   const [creating, setCreating] = useState(false);
   const [created, setCreated] = useState<ApiKeyCreated | null>(null);
   const [revoking, setRevoking] = useState<ApiKey | null>(null);
@@ -203,7 +143,7 @@ function NewKeyNotice({
         >
           {created.key}
         </code>
-        <CopyButton value={created.key} subject="API key" variant="secondary" />
+        <CopyButton value={created.key} subject="API key" variant="outline" />
       </div>
       <div className="flex justify-end">
         <Button variant="ghost" size="sm" onClick={onDismiss}>
@@ -223,75 +163,88 @@ function KeyTable({
   onRevoke: (key: ApiKey) => void;
 }): React.ReactElement {
   return (
-    <Table label="API keys">
-      <thead>
-        <tr>
-          <Th>Name</Th>
-          <Th>Key</Th>
-          <Th>Scopes</Th>
-          <Th>Created</Th>
-          <Th>Last used</Th>
-          <Th>Expires</Th>
-          <Th>
-            <span className="sr-only">Actions</span>
-          </Th>
-        </tr>
-      </thead>
-      <tbody>
-        {keys.map((key) => {
-          const status = keyStatus(key);
-          return (
-            <Tr key={key.key_id}>
-              <Td className="font-medium text-text-strong">
+    <Table
+      label="API keys"
+      rows={keys}
+      rowKey={(key) => key.key_id}
+      columns={[
+        {
+          key: 'name',
+          header: 'Name',
+          cellClassName: cellClass('font-medium text-text-strong'),
+          cell: (key) => {
+            const status = keyStatus(key);
+            return (
+              <>
                 {key.name}
                 {status === 'active' ? null : (
                   <span className="ml-2 rounded-sm bg-raised px-1.5 py-0.5 text-xs font-normal text-text-muted">
                     {status === 'revoked' ? 'Revoked' : 'Expired'}
                   </span>
                 )}
-              </Td>
-              <Td className="font-mono text-xs text-text-muted">
-                {`${key.prefix}...`}
-              </Td>
-              <Td className="text-xs text-text-muted">
-                {key.scopes.length === 0 ? 'None' : key.scopes.join(', ')}
-              </Td>
-              <Td className="whitespace-nowrap text-text-muted">
-                <RelativeTime iso={key.created_at} />
-              </Td>
-              <Td className="whitespace-nowrap text-text-muted">
-                {key.last_used_at === null || key.last_used_at === undefined ? (
-                  'Never'
-                ) : (
-                  <RelativeTime iso={key.last_used_at} />
-                )}
-              </Td>
-              <Td className="whitespace-nowrap text-text-muted">
-                {key.expires_at === null || key.expires_at === undefined
-                  ? 'Never'
-                  : formatDateTime(
-                      new Date(key.expires_at * 1000).toISOString()
-                    )}
-              </Td>
-              <Td className="text-right">
-                {status === 'revoked' ? null : (
-                  <Button
-                    variant="danger"
-                    size="sm"
-                    aria-label={`Revoke ${key.name}`}
-                    onClick={() => {
-                      onRevoke(key);
-                    }}
-                  >
-                    Revoke
-                  </Button>
-                )}
-              </Td>
-            </Tr>
-          );
-        })}
-      </tbody>
-    </Table>
+              </>
+            );
+          },
+        },
+        {
+          key: 'prefix',
+          header: 'Key',
+          cellClassName: cellClass('font-mono text-xs text-text-muted'),
+          cell: (key) => `${key.prefix}...`,
+        },
+        {
+          key: 'scopes',
+          header: 'Scopes',
+          cellClassName: cellClass('text-xs text-text-muted'),
+          cell: (key) =>
+            key.scopes.length === 0 ? 'None' : key.scopes.join(', '),
+        },
+        {
+          key: 'created',
+          header: 'Created',
+          cellClassName: cellClass('whitespace-nowrap text-text-muted'),
+          cell: (key) => <RelativeTime iso={key.created_at} />,
+        },
+        {
+          key: 'used',
+          header: 'Last used',
+          cellClassName: cellClass('whitespace-nowrap text-text-muted'),
+          cell: (key) =>
+            key.last_used_at === null || key.last_used_at === undefined ? (
+              'Never'
+            ) : (
+              <RelativeTime iso={key.last_used_at} />
+            ),
+        },
+        {
+          key: 'expires',
+          header: 'Expires',
+          cellClassName: cellClass('whitespace-nowrap text-text-muted'),
+          cell: (key) =>
+            key.expires_at === null || key.expires_at === undefined
+              ? 'Never'
+              : formatDateTime(new Date(key.expires_at * 1000).toISOString()),
+        },
+        {
+          key: 'actions',
+          header: <span className="sr-only">Actions</span>,
+          align: 'end',
+          cell: (key) =>
+            keyStatus(key) === 'revoked' ? null : (
+              <Button
+                variant="destructive-outline"
+                size="sm"
+                aria-label={`Revoke ${key.name}`}
+                onClick={() => {
+                  onRevoke(key);
+                }}
+              >
+                Revoke
+              </Button>
+            ),
+        },
+      ]}
+    />
   );
 }
 
@@ -335,7 +288,12 @@ function CreateKeyDialog({
   return (
     <Dialog
       open
-      onClose={onClose}
+      hideClose
+      onOpenChange={(next) => {
+        if (!next) {
+          onClose();
+        }
+      }}
       title="Create an API key"
       description="The key acts as you. Its secret is shown once, right after it is created."
     >
@@ -455,7 +413,7 @@ function CreateKeyDialog({
             type="submit"
             variant="primary"
             disabled={!canSubmit}
-            busy={create.isMutating}
+            loading={create.isMutating}
             busyLabel="Creating"
           >
             Create API key
@@ -491,7 +449,12 @@ function RevokeKeyDialog({
   return (
     <Dialog
       open
-      onClose={onClose}
+      hideClose
+      onOpenChange={(next) => {
+        if (!next) {
+          onClose();
+        }
+      }}
       title="Revoke API key"
       description="Anything using this key stops working on its next request. This cannot be undone."
     >
@@ -508,8 +471,8 @@ function RevokeKeyDialog({
             Cancel
           </Button>
           <Button
-            variant="danger"
-            busy={revoke.isMutating}
+            variant="destructive-outline"
+            loading={revoke.isMutating}
             busyLabel="Revoking"
             onClick={() => {
               void run();

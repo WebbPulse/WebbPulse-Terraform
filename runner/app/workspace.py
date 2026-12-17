@@ -5,11 +5,18 @@ from __future__ import annotations
 import json
 import re
 import tarfile
-from collections.abc import Callable, Iterable
 from pathlib import Path
+from typing import TYPE_CHECKING, Final
 
 from app.credential_files import STATE_PROFILE
-from app.models import BackendConfig, Bundle
+
+ONE_MEGABYTE: Final = 1_000_000
+"""The size above which a byte count reads in MB."""
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Iterable
+
+    from app.models import BackendConfig, Bundle
 
 BACKEND_FILENAME = "zz_webbpulse_backend_override.tf"
 TFVARS_FILENAME = "zz_webbpulse.auto.tfvars.json"
@@ -41,7 +48,7 @@ class ConfigError(RuntimeError):
 
 def describe_size(size_bytes: int) -> str:
     """A byte count as people read it, in MB above one megabyte."""
-    if size_bytes >= 1_000_000:
+    if size_bytes >= ONE_MEGABYTE:
         return f"{size_bytes / 1_000_000:.1f} MB"
     return f"{size_bytes} bytes"
 
@@ -51,7 +58,8 @@ def _archive_size(archive: Path) -> int:
     try:
         return archive.stat().st_size
     except OSError as error:
-        raise ConfigError(f"config archive could not be opened: {type(error).__name__}") from error
+        msg = f"config archive could not be opened: {type(error).__name__}"
+        raise ConfigError(msg) from error
 
 
 def unpack_config(archive: Path, directory: Path, *, allow_links: bool = False) -> Path:
@@ -66,23 +74,26 @@ def unpack_config(archive: Path, directory: Path, *, allow_links: bool = False) 
     size = _archive_size(archive)
     label = f"config archive ({describe_size(size)})"
     if size > MAX_CONFIG_BYTES:
-        raise ConfigError(f"{label} is over the {describe_size(MAX_CONFIG_BYTES)} limit; {IGNORE_HINT}")
+        msg = f"{label} is over the {describe_size(MAX_CONFIG_BYTES)} limit; {IGNORE_HINT}"
+        raise ConfigError(msg)
     directory.mkdir(parents=True, exist_ok=True)
     try:
         with tarfile.open(archive, "r:*") as handle:
             for member in handle.getmembers():
                 target = (directory / member.name).resolve()
                 if not str(target).startswith(str(directory.resolve())):
-                    raise ConfigError(f"{label} has a member that escapes the working directory: {member.name}")
+                    msg = f"{label} has a member that escapes the working directory: {member.name}"
+                    raise ConfigError(msg)
                 if (member.issym() or member.islnk()) and not allow_links:
-                    raise ConfigError(
-                        f"{label} carries a link member, which a run refuses: {member.name}; {IGNORE_HINT}"
-                    )
+                    msg = f"{label} carries a link member, which a run refuses: {member.name}; {IGNORE_HINT}"
+                    raise ConfigError(msg)
             handle.extractall(directory, filter="data")
     except tarfile.TarError as error:
-        raise ConfigError(f"{label} could not be unpacked: {type(error).__name__}: {error}") from error
+        msg = f"{label} could not be unpacked: {type(error).__name__}: {error}"
+        raise ConfigError(msg) from error
     except OSError as error:
-        raise ConfigError(f"{label} could not be unpacked: {type(error).__name__}: {error.strerror}") from error
+        msg = f"{label} could not be unpacked: {type(error).__name__}: {error.strerror}"
+        raise ConfigError(msg) from error
     return directory
 
 
@@ -182,7 +193,8 @@ def _write_native_tfvars(path: Path, variables: dict[str, str]) -> Path | None:
     lines: list[str] = []
     for key in sorted(variables):
         if not _VARIABLE_NAME.fullmatch(key):
-            raise ConfigError(f"variable name is not a valid HCL identifier: {key}")
+            msg = f"variable name is not a valid HCL identifier: {key}"
+            raise ConfigError(msg)
         lines.append(f"{key} = (\n{variables[key]}\n)")
     path.write_text("\n".join(lines) + "\n")
     path.chmod(0o600)
@@ -201,16 +213,19 @@ def resolve_working_directory(directory: Path, working_directory: str) -> Path:
     if not candidate:
         return directory
     if Path(candidate).is_absolute():
-        raise ConfigError(f"working directory escapes the configuration: {working_directory}")
+        msg = f"working directory escapes the configuration: {working_directory}"
+        raise ConfigError(msg)
     relative = candidate.strip("/")
     if not relative:
         return directory
     root = directory.resolve()
     target = (root / relative).resolve()
     if target != root and root not in target.parents:
-        raise ConfigError(f"working directory escapes the configuration: {working_directory}")
+        msg = f"working directory escapes the configuration: {working_directory}"
+        raise ConfigError(msg)
     if not target.is_dir():
-        raise ConfigError(f"working directory is not in the configuration: {working_directory}")
+        msg = f"working directory is not in the configuration: {working_directory}"
+        raise ConfigError(msg)
     return target
 
 

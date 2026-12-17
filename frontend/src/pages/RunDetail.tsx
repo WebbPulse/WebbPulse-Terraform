@@ -1,5 +1,6 @@
 /** The run page: its header, its progress, its plan and its raw logs. */
 
+import { Button, Dialog, Field, Spinner, Tabs } from '@webbpulse/ui';
 import { useCallback, useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 
@@ -8,28 +9,27 @@ import {
   canCancel,
   canConfirm,
   canDiscard,
+  diagnosticsHeadline,
   isActive,
   planPhaseStatus,
+  runDiagnostics,
   type Run,
+  type RunDiagnostic,
 } from '../api';
 import { fetchRunPlan, type RunPlan } from '../api/runPlan';
 import {
-  Button,
   DestroyBadge,
-  Dialog,
   ErrorNotice,
-  Field,
   INPUT_CLASS,
   PageHeader,
   PlanSummary,
   PlanView,
   RelativeTime,
+  RunErrorPanel,
   RunLogs,
   RunSourceLine,
   RunTimeline,
-  Spinner,
   StateBadge,
-  Tabs,
   elapsedBetween,
   formatDuration,
   isDestroyRun,
@@ -37,6 +37,7 @@ import {
   runTitle,
   shortRunId,
   useNow,
+  type RunLogJump,
 } from '../components';
 import { useRunQuery } from './useRunQuery';
 import { useOptionalWorkspace } from './workspaceContext';
@@ -54,7 +55,7 @@ export function RunDetail(): React.ReactElement {
   if (query.isLoading) {
     return (
       <div className="flex items-center gap-2 text-sm text-text-faint">
-        <Spinner label="Loading the run" className="size-4" />
+        <Spinner label="Loading the run" size="sm" />
         Loading the run
       </div>
     );
@@ -106,6 +107,9 @@ export function RunDetail(): React.ReactElement {
  * panel at the top of the main column, under the plan's counts and above its
  * resources, so a large plan cannot bury it: confirm and discard while the run
  * waits on a person, cancel while a phase runs, and nothing once it settles.
+ *
+ * A failed run whose engine reported errors names the first in its banner and
+ * lists them all above the tabs; each one can open the raw log on its line.
  */
 function RunBody({
   run,
@@ -117,18 +121,27 @@ function RunBody({
   onChanged: () => void;
 }): React.ReactElement {
   const [tab, setTab] = useState<BodyTab>('plan');
+  const [jump, setJump] = useState<RunLogJump | null>(null);
   const plan = planPhaseStatus(run);
   const decision = <ConfirmationPanel run={run} onDone={onChanged} />;
+  const diagnostics = runDiagnostics(run);
+  const banner = diagnosticsHeadline(diagnostics) ?? run.error ?? '';
+  const jumpTo = useCallback((diagnostic: RunDiagnostic): void => {
+    setJump((previous) => ({
+      phase: diagnostic.phase,
+      line: diagnostic.log_line,
+      seq: (previous?.seq ?? 0) + 1,
+    }));
+    setTab('log');
+  }, []);
 
   return (
     <div className="space-y-5">
       <RunHeader run={run} inWorkspace={inWorkspace} />
 
-      {run.error === undefined ||
-      run.error === null ||
-      run.error === '' ? null : (
-        <ErrorNotice error={new Error(run.error)} />
-      )}
+      {banner === '' ? null : <ErrorNotice error={new Error(banner)} />}
+
+      <RunErrorPanel diagnostics={diagnostics} onJump={jumpTo} />
 
       <div className="grid gap-6 lg:grid-cols-[13rem_minmax(0,1fr)]">
         <aside
@@ -143,20 +156,35 @@ function RunBody({
           <Tabs<BodyTab>
             label="Run views"
             value={tab}
-            onChange={setTab}
+            onValueChange={(next) => {
+              setTab(next);
+              setJump(null);
+            }}
             tabs={[
-              { id: 'plan', label: 'Plan' },
-              { id: 'log', label: 'Raw log' },
+              {
+                value: 'plan',
+                label: 'Plan',
+                content: (
+                  <PlanPanel
+                    run={run}
+                    planStatus={plan}
+                    decision={decision}
+                    hasErrors={diagnostics.length > 0}
+                  />
+                ),
+              },
+              {
+                value: 'log',
+                label: 'Raw log',
+                content: (
+                  <>
+                    {decision}
+                    <RunLogs run={run} jump={jump} />
+                  </>
+                ),
+              },
             ]}
           />
-          {tab === 'plan' ? (
-            <PlanPanel run={run} planStatus={plan} decision={decision} />
-          ) : (
-            <>
-              {decision}
-              <RunLogs run={run} />
-            </>
-          )}
         </div>
       </div>
     </div>
@@ -279,16 +307,19 @@ function RunFacts({ run }: { run: Run }): React.ReactElement {
  * `decision` sits under the plan's counts and above its resources, or above
  * whatever stands in for the plan while it loads or cannot be read. It keeps
  * one place in the tree through all of those, so the plan arriving never
- * remounts it and a dialog it opened stays open.
+ * remounts it and a dialog it opened stays open. `hasErrors` points a run
+ * with no plan at the errors listed above the tabs.
  */
 function PlanPanel({
   run,
   planStatus,
   decision,
+  hasErrors,
 }: {
   run: Run;
   planStatus: ReturnType<typeof planPhaseStatus>;
   decision: React.ReactNode;
+  hasErrors: boolean;
 }): React.ReactElement {
   const [plan, setPlan] = useState<RunPlan | null>(null);
   const [error, setError] = useState<unknown>(null);
@@ -335,13 +366,15 @@ function PlanPanel({
           ? 'The run is waiting for the workspace to be free.'
           : planStatus === 'running'
             ? 'The plan is running. Its resource changes appear here once it finishes.'
-            : 'This run has no finished plan to show. The raw log has what the engine printed.'}
+            : hasErrors
+              ? 'This run has no finished plan to show. The errors above say why it stopped, and the raw log has everything the engine printed.'
+              : 'This run has no finished plan to show. The raw log has what the engine printed.'}
       </p>
     );
   } else if (shown === null && loading) {
     body = (
       <div className="flex items-center gap-2 text-sm text-text-faint">
-        <Spinner label="Loading the plan" className="size-4" />
+        <Spinner label="Loading the plan" size="sm" />
         Loading the plan
       </div>
     );
@@ -586,7 +619,7 @@ function ConfirmationPanel({
         >
           {allowConfirm ? (
             <Button
-              variant={destroy ? 'danger' : 'primary'}
+              variant={destroy ? 'destructive-outline' : 'primary'}
               disabled={busy}
               className={buttonWidth}
               onClick={() => {
@@ -598,6 +631,7 @@ function ConfirmationPanel({
           ) : null}
           {allowDiscard ? (
             <Button
+              variant="outline"
               disabled={busy}
               className={buttonWidth}
               onClick={() => {
@@ -609,9 +643,9 @@ function ConfirmationPanel({
           ) : null}
           {allowCancel ? (
             <Button
-              variant="danger"
+              variant="destructive-outline"
               disabled={busy}
-              busy={busy}
+              loading={busy}
               busyLabel="Working"
               className={buttonWidth}
               onClick={() => {
@@ -706,7 +740,12 @@ function DecisionDialog({
   return (
     <Dialog
       open
-      onClose={close}
+      hideClose
+      onOpenChange={(next) => {
+        if (!next) {
+          close();
+        }
+      }}
       title={words.title}
       description={words.description}
     >
@@ -744,11 +783,11 @@ function DecisionDialog({
             variant={
               decision === 'confirm'
                 ? destroy
-                  ? 'danger'
+                  ? 'destructive-outline'
                   : 'primary'
-                : 'danger'
+                : 'destructive-outline'
             }
-            busy={busy}
+            loading={busy}
             busyLabel={words.busy}
           >
             {words.submit}

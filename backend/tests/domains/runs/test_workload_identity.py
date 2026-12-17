@@ -15,6 +15,7 @@ from typing import Any
 import boto3
 import jwt
 import pytest
+from botocore.stub import Stubber
 
 from app.common.composition import settings as settings_module
 from app.domains.runs import phase_tasks, vending
@@ -30,7 +31,8 @@ HANDLER = Path(__file__).resolve().parents[4] / "terraform" / "oidc_issuer" / "h
 def _issuer_handler() -> ModuleType:
     """The issuer Lambda's handler, loaded by path since it deploys as a lone file."""
     spec = importlib.util.spec_from_file_location("oidc_issuer_handler", HANDLER)
-    assert spec and spec.loader
+    assert spec
+    assert spec.loader
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -48,7 +50,7 @@ def _published_jwks(kms: Any, key_arns: list[str]) -> dict[str, Any]:
 def sts_requests(monkeypatch) -> list[dict[str, Any]]:
     """The AssumeRole requests vending makes, answered without AWS."""
     requests: list[dict[str, Any]] = []
-    monkeypatch.setattr(vending, "_sts", lambda settings, credentials=None: RecordingSTS(requests))
+    monkeypatch.setattr(vending, "_sts", lambda *_args, **_kwargs: RecordingSTS(requests))
     return requests
 
 
@@ -56,8 +58,8 @@ def sts_requests(monkeypatch) -> list[dict[str, Any]]:
 def stepfunctions(monkeypatch) -> RecordingStepFunctions:
     """The phase's task token resolves, so a refresh finds its live runner task."""
     recorder = RecordingStepFunctions()
-    monkeypatch.setattr(phase_tasks, "phase_token", lambda run, phase, *, settings: TASK_TOKEN)
-    monkeypatch.setattr(phase_tasks, "_stepfunctions", lambda settings: recorder)
+    monkeypatch.setattr(phase_tasks, "phase_token", lambda *_args, **_kwargs: TASK_TOKEN)
+    monkeypatch.setattr(phase_tasks, "_stepfunctions", lambda *_args, **_kwargs: recorder)
     return recorder
 
 
@@ -73,7 +75,7 @@ def _configure(settings, monkeypatch, **values: str) -> None:
 def signing_key(settings, monkeypatch) -> str:
     """An RS256 KMS signing key, configured as this deployment's issuer key."""
     kms = boto3.client("kms", region_name=REGION)
-    key_arn = kms.create_key(KeyUsage="SIGN_VERIFY", KeySpec="RSA_2048")["KeyMetadata"]["Arn"]
+    key_arn = kms.create_key(KeyUsage="SIGN_VERIFY", KeySpec="RSA_2048")["KeyMetadata"].get("Arn", "")
     _configure(settings, monkeypatch, OIDC_ISSUER_URL=ISSUER, OIDC_SIGNING_KEY_ARN=key_arn)
     return key_arn
 
@@ -148,7 +150,7 @@ def test_a_token_signed_by_another_key_does_not_verify(signing_key, settings):
     minted = _mint({"TFC_AZURE_PROVIDER_AUTH": "true", "TFC_AZURE_RUN_CLIENT_ID": "client"}, settings)
     assert minted is not None
     other = boto3.client("kms", region_name=REGION).create_key(KeyUsage="SIGN_VERIFY", KeySpec="RSA_2048")
-    jwks = _published_jwks(boto3.client("kms", region_name=REGION), [other["KeyMetadata"]["Arn"]])
+    jwks = _published_jwks(boto3.client("kms", region_name=REGION), [other["KeyMetadata"].get("Arn", "")])
     public_key = jwt.PyJWK.from_dict({**jwks["keys"][0], "kid": signing_key.rsplit("/", 1)[-1]}).key
 
     with pytest.raises(jwt.InvalidSignatureError):
@@ -160,7 +162,7 @@ def test_a_token_signed_by_another_key_does_not_verify(signing_key, settings):
 def test_the_jwks_publishes_every_generation_newest_first(signing_key):
     """A rotation publishes the new key before it signs and keeps the old one until its tokens expire."""
     kms = boto3.client("kms", region_name=REGION)
-    newer = kms.create_key(KeyUsage="SIGN_VERIFY", KeySpec="RSA_2048")["KeyMetadata"]["Arn"]
+    newer = kms.create_key(KeyUsage="SIGN_VERIFY", KeySpec="RSA_2048")["KeyMetadata"].get("Arn", "")
     jwks = _published_jwks(kms, [newer, signing_key])
 
     assert [key["kid"] for key in jwks["keys"]] == [newer.rsplit("/", 1)[-1], signing_key.rsplit("/", 1)[-1]]
@@ -229,7 +231,8 @@ def test_a_phase_override_wins_over_the_run_value(signing_key, settings):
     }
     plan = _mint(environment, settings, phase="plan")
     apply = _mint(environment, settings, phase="apply")
-    assert plan is not None and apply is not None
+    assert plan is not None
+    assert apply is not None
 
     assert (plan["azure"]["client_id"], apply["azure"]["client_id"]) == ("reader", "writer")
     assert (plan["gcp"]["service_account_email"], apply["gcp"]["service_account_email"]) == (
@@ -246,6 +249,7 @@ def test_nothing_is_minted_unless_asked(settings):
     assert _mint({"TFC_GCP_PROVIDER_AUTH": "false", "OTHER": "true"}, settings) is None
 
 
+@pytest.mark.usefixtures("signing_key")
 @pytest.mark.parametrize(
     "environment",
     [
@@ -253,32 +257,26 @@ def test_nothing_is_minted_unless_asked(settings):
         {"TFC_AZURE_PROVIDER_AUTH": "true"},
     ],
 )
-def test_a_flag_without_its_details_is_misconfigured(environment, signing_key, settings):
+def test_a_flag_without_its_details_is_misconfigured(environment, settings):
     """The workspace's mistake, told apart from the deployment's."""
-    with pytest.raises(vending.WorkloadIdentityMisconfigured):
+    with pytest.raises(vending.WorkloadIdentityMisconfiguredError):
         _mint(environment, settings)
 
 
 def test_asking_without_an_issuer_is_unavailable(settings, monkeypatch):
     """A deployment with no issuer cannot mint, which is its fault, not the workspace's."""
     monkeypatch.setattr(settings, "OIDC_ISSUER_URL", "")
-    with pytest.raises(vending.WorkloadIdentityUnavailable):
+    with pytest.raises(vending.WorkloadIdentityUnavailableError):
         _mint({"TFC_AZURE_PROVIDER_AUTH": "true", "TFC_AZURE_RUN_CLIENT_ID": "client"}, settings)
 
 
-class RefusingKMS:
-    """A KMS whose key policy denies this caller `kms:Sign`."""
-
-    def sign(self, **kwargs: Any) -> dict[str, Any]:
-        """Refuse as KMS does."""
-        from botocore.exceptions import ClientError
-
-        raise ClientError({"Error": {"Code": "AccessDeniedException", "Message": "denied"}}, "Sign")
-
-
-def test_a_refused_signature_is_unavailable(signing_key, settings):
+@pytest.mark.usefixtures("signing_key")
+def test_a_refused_signature_is_unavailable(settings):
     """A key the function may not sign with surfaces as unavailable, never as a token."""
-    with pytest.raises(vending.WorkloadIdentityUnavailable):
+    refusing = boto3.client("kms", region_name=REGION)
+    stubber = Stubber(refusing)
+    stubber.add_client_error("sign", service_error_code="AccessDeniedException", service_message="denied")
+    with stubber, pytest.raises(vending.WorkloadIdentityUnavailableError):
         vending.mint_workload_identity(
             environment={"TFC_AZURE_PROVIDER_AUTH": "true", "TFC_AZURE_RUN_CLIENT_ID": "client"},
             workspace_id="ws-abc",
@@ -286,11 +284,12 @@ def test_a_refused_signature_is_unavailable(signing_key, settings):
             run_id="run-xyz",
             phase="plan",
             settings=settings,
-            kms=RefusingKMS(),
+            kms=refusing,
         )
 
 
-def test_the_bundle_carries_the_tokens(auth_client, runner_client, created_run, workspace, signing_key, sts_requests):
+@pytest.mark.usefixtures("sts_requests")
+def test_the_bundle_carries_the_tokens(auth_client, runner_client, created_run, workspace, signing_key):
     """A workspace that asks gets both tokens in its bundle, bound to this run and phase."""
     _ask_for_both(auth_client, workspace["workspace_id"])
     response = runner_client.get(f"{BASE}/{created_run['run_id']}/bundle")
@@ -306,14 +305,14 @@ def test_the_bundle_carries_the_tokens(auth_client, runner_client, created_run, 
     _verify(identity["azure"]["token"], signing_key, "api://AzureADTokenExchange")
 
 
-def test_a_bundle_without_the_flags_has_no_identity(runner_client, created_run, sts_requests):
+@pytest.mark.usefixtures("sts_requests")
+def test_a_bundle_without_the_flags_has_no_identity(runner_client, created_run):
     """The field is there and empty, so a runner never guesses."""
     assert runner_client.get(f"{BASE}/{created_run['run_id']}/bundle").json()["workload_identity"] is None
 
 
-def test_a_refresh_mints_fresh_tokens(
-    auth_client, runner_client, created_run, workspace, signing_key, stepfunctions, sts_requests
-):
+@pytest.mark.usefixtures("stepfunctions", "sts_requests")
+def test_a_refresh_mints_fresh_tokens(auth_client, runner_client, created_run, workspace, signing_key):
     """The PR 151 refresh path renews the identity tokens with the AWS sessions."""
     _ask_for_both(auth_client, workspace["workspace_id"])
     first = runner_client.get(f"{BASE}/{created_run['run_id']}/bundle").json()["workload_identity"]
@@ -325,10 +324,9 @@ def test_a_refresh_mints_fresh_tokens(
     _verify(refreshed["azure"]["token"], signing_key, "api://AzureADTokenExchange")
 
 
+@pytest.mark.usefixtures("signing_key", "stepfunctions", "sts_requests")
 @pytest.mark.parametrize("route", ["bundle", "credentials"])
-def test_a_misconfigured_workspace_is_409(
-    route, auth_client, runner_client, created_run, workspace, signing_key, stepfunctions, sts_requests
-):
+def test_a_misconfigured_workspace_is_409(route, auth_client, runner_client, created_run, workspace):
     """The runner reports the workspace's own mistake rather than a platform outage."""
     _set(auth_client, workspace["workspace_id"], "TFC_GCP_PROVIDER_AUTH", "true")
     if route == "bundle":
@@ -340,8 +338,9 @@ def test_a_misconfigured_workspace_is_409(
     assert response.json()["error_code"] == "WORKLOAD_IDENTITY_MISCONFIGURED"
 
 
-def test_a_deployment_without_an_issuer_is_503(
-    auth_client, runner_client, created_run, workspace, settings, sts_requests, monkeypatch
+@pytest.mark.usefixtures("sts_requests")
+def test_a_deployment_without_an_issuer_is_503(  # noqa: PLR0917, PLR0913
+    auth_client, runner_client, created_run, workspace, settings, monkeypatch
 ):
     """Asking where no issuer exists is a platform outage, which the runner retries."""
     _configure(settings, monkeypatch, OIDC_ISSUER_URL="")
@@ -352,9 +351,8 @@ def test_a_deployment_without_an_issuer_is_503(
     assert response.json()["error_code"] == "RUN_CREDENTIALS_UNAVAILABLE"
 
 
-def test_the_service_passes_the_workspace_name(
-    created_run, workspace, signing_key, settings, auth_client, sts_requests
-):
+@pytest.mark.usefixtures("sts_requests")
+def test_the_service_passes_the_workspace_name(created_run, workspace, signing_key, settings, auth_client):
     """The service reads the name from the workspace row, as HCP puts it in the claims."""
     _ask_for_both(auth_client, workspace["workspace_id"])
     bundle = runs_service.run_bundle(created_run["run_id"], settings=settings)

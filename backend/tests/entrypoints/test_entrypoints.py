@@ -7,8 +7,11 @@ the map without an entrypoint, or mounted at the wrong prefix in one root, fails
 here rather than in a deployed function.
 """
 
+import importlib
+
 import pytest
 from fastapi.testclient import TestClient
+from webbpulse.http import DOMAIN_HEADER
 
 from app.common.composition.wiring import DOMAIN_NAMES, DOMAINS, build_domain_app
 
@@ -39,7 +42,6 @@ def test_the_map_carries_every_domain():
 @pytest.mark.parametrize("name", sorted(DOMAIN_MODULES))
 def test_every_domain_has_an_entrypoint(name):
     """Each domain in the map has an importable entrypoint that builds an app."""
-    import importlib
 
     module = importlib.import_module(DOMAIN_MODULES[name])
     assert module.DOMAIN is DOMAINS[name]
@@ -107,7 +109,6 @@ def test_the_service_names_follow_the_template():
 
 def test_the_domain_header_names_the_serving_domain(settings):
     """A response says which domain served it, which is what makes a log traceable."""
-    from webbpulse.http import DOMAIN_HEADER
 
     with TestClient(build_domain_app("runs", settings=settings)) as client:
         response = client.get("/health")

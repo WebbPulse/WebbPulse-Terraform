@@ -9,14 +9,19 @@ needs no credentials.
 
 from __future__ import annotations
 
+import os
 from functools import lru_cache
-from typing import Any
+from typing import Final
 
 from pydantic import field_validator, model_validator
 from webbpulse.config import BaseServiceSettings
+from webbpulse.security import app_secrets
 
-from ..db import tables
-from ..runs.session_policy import ORGANIZATION_ID_PATTERN
+from app.common.db import tables
+from app.common.runs.session_policy import ORGANIZATION_ID_PATTERN
+
+ARN_FIELD_COUNT: Final = 6
+"""The colon separated fields of an ARN: arn, partition, service, region, account and resource."""
 
 VARIABLES_MASTER_KEY_ENTRY = "variables_master_key"
 """The app secret's key holding the base64 HKDF master key for sensitive variables."""
@@ -242,12 +247,13 @@ class Settings(BaseServiceSettings):
         """
         candidate = value.strip()
         if candidate and not ORGANIZATION_ID_PATTERN.match(candidate):
-            raise ValueError("ORGANIZATION_ID must be an AWS Organizations id of the form o-<10 to 32 characters>")
+            msg = "ORGANIZATION_ID must be an AWS Organizations id of the form o-<10 to 32 characters>"
+            raise ValueError(msg)
         return candidate
 
     @model_validator(mode="before")
     @classmethod
-    def _map_environment_alias(cls, data: Any) -> Any:
+    def _map_environment_alias(cls, data: object) -> object:
         """Translate the raw `ENVIRONMENT` before the base's Literal validates it.
 
         Both fields are fed by the same case-insensitive variable, so the base
@@ -270,9 +276,12 @@ class Settings(BaseServiceSettings):
         return data
 
     @model_validator(mode="after")
-    def _mirror_base_fields(self) -> "Settings":
-        """Derive the base class's lower case fields from this project's own, and the
-        table names and run role prefix the stack prefix implies when none is set."""
+    def _mirror_base_fields(self) -> Settings:
+        """Derive the base class's lower case fields from this project's own.
+
+        Also derive the table names and run role prefix the stack prefix implies when
+        none is set.
+        """
         object.__setattr__(
             self,
             "environment",
@@ -313,13 +322,15 @@ class Settings(BaseServiceSettings):
     def plane_account_id(self) -> str:
         """The AWS account the control plane runs in, read from the vending role's ARN."""
         parts = self.RUN_CREDENTIALS_ROLE_ARN.split(":")
-        return parts[4] if len(parts) > 5 and parts[4] else ""
+        return parts[4] if len(parts) >= ARN_FIELD_COUNT and parts[4] else ""
 
     @property
     def run_role_permissions_boundary_arn(self) -> str:
-        """The boundary every run role in the plane's own account carries, so no role
-        the plane can vend there can reach the plane's own resources. Terraform names it
-        `<run role prefix>boundary`."""
+        """The boundary every run role in the plane's own account carries.
+
+        No role the plane can vend there can reach the plane's own resources. Terraform names it
+        `<run role prefix>boundary`.
+        """
         if not self.plane_account_id or not self.RUN_ROLE_NAME_PREFIX:
             return ""
         return f"arn:aws:iam::{self.plane_account_id}:policy/{self.RUN_ROLE_NAME_PREFIX}boundary"
@@ -349,10 +360,6 @@ class Settings(BaseServiceSettings):
         """
         if self._variables_master_key:
             return self._variables_master_key
-
-        import os
-
-        from webbpulse.security import app_secrets
 
         resolved = os.environ.get("VARIABLES_MASTER_KEY", "")
         if not resolved and self.app_secret_arn:

@@ -1,6 +1,6 @@
 module "state" {
   source  = "terraform.webbpulse.com/WebbPulse/platform-modules/aws//modules/s3-bucket"
-  version = "~> 2.49"
+  version = "~> 2.89"
 
   bucket = "${local.prefix}-state"
 
@@ -19,7 +19,7 @@ module "state" {
 
 module "artifacts" {
   source  = "terraform.webbpulse.com/WebbPulse/platform-modules/aws//modules/s3-bucket"
-  version = "~> 2.49"
+  version = "~> 2.89"
 
   bucket = "${local.prefix}-artifacts"
 
@@ -61,7 +61,7 @@ module "artifacts" {
 
 module "provider_mirror" {
   source  = "terraform.webbpulse.com/WebbPulse/platform-modules/aws//modules/s3-bucket"
-  version = "~> 2.49"
+  version = "~> 2.89"
 
   bucket = "${local.prefix}-provider-mirror"
 
@@ -71,6 +71,12 @@ module "provider_mirror" {
   lifecycle_rules = {
     expire-providers = {
       prefix                                 = "providers/"
+      expiration_days                        = var.provider_mirror_retention_days
+      noncurrent_version_expiration_days     = 1
+      abort_incomplete_multipart_upload_days = 1
+    }
+    expire-engines = {
+      prefix                                 = "engines/"
       expiration_days                        = var.provider_mirror_retention_days
       noncurrent_version_expiration_days     = 1
       abort_incomplete_multipart_upload_days = 1

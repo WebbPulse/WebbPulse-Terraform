@@ -1,6 +1,7 @@
 """Who triggered a run, recorded at create and never invented afterwards."""
 
 import boto3
+import pytest
 from fastapi.testclient import TestClient
 from webbpulse.identity.claims import AuthorizerClaims
 
@@ -53,7 +54,9 @@ def test_a_user_without_a_display_name_carries_only_the_id():
 
 def test_an_email_stands_in_for_an_absent_display_name():
     """An address is the last-resort label."""
-    assert actor_from_claims({"sub": "user-42", "email": "ada@example.test"})["display_name"] == "ada@example.test"
+    actor = actor_from_claims({"sub": "user-42", "email": "ada@example.test"})
+    assert actor is not None
+    assert actor["display_name"] == "ada@example.test"
 
 
 def test_claims_naming_no_subject_record_no_actor():
@@ -63,7 +66,8 @@ def test_claims_naming_no_subject_record_no_actor():
     assert actor_from_claims({"sub": "  ", "display_name": "Ghost"}) is None
 
 
-def test_a_run_with_no_actor_stores_none(workspace, uploaded_config_version, state_machine):
+@pytest.mark.usefixtures("state_machine")
+def test_a_run_with_no_actor_stores_none(workspace, uploaded_config_version):
     """The service stores no actor rather than a placeholder when given none."""
     created = runs_service.create_run(
         {
@@ -88,7 +92,8 @@ def test_a_legacy_row_serves_the_api_with_a_null_actor(auth_client, created_run)
     assert [(run["run_id"], run["actor"]) for run in unscoped] == [(run_id, None)]
 
 
-def test_two_keys_record_two_different_actors(app, workspace, uploaded_config_version, state_machine):
+@pytest.mark.usefixtures("state_machine")
+def test_two_keys_record_two_different_actors(app, workspace, uploaded_config_version):
     """Each run names the principal that created it, not whichever came last."""
     body = {
         "workspace_id": workspace["workspace_id"],
@@ -106,7 +111,8 @@ def test_two_keys_record_two_different_actors(app, workspace, uploaded_config_ve
     assert [run["actor"]["id"] for run in created] == ["user-one", "user-two"]
 
 
-def test_the_semaphore_row_carries_no_actor(created_run):
+@pytest.mark.usefixtures("created_run")
+def test_the_semaphore_row_carries_no_actor():
     """The reserved row is not a run, so it is neither attributed nor indexed."""
     item = runs_table().get_item(Key={"run_id": SEMAPHORE_RUN_ID}).get("Item", {})
     assert "actor" not in item
@@ -130,9 +136,8 @@ def test_a_queued_run_keeps_its_creator_on_promotion(created_run, uploaded_confi
     assert promoted["actor"] == actor
 
 
-def test_the_route_uses_verified_claims_not_the_payload(
-    app, auth_client, workspace, uploaded_config_version, state_machine
-):
+@pytest.mark.usefixtures("state_machine")
+def test_the_route_uses_verified_claims_not_the_payload(app, auth_client, workspace, uploaded_config_version):
     """An `actor` in the request body cannot replace the principal the guard verified."""
 
     def verified_user():

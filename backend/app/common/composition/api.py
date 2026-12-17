@@ -31,7 +31,7 @@ API: Final = Domain(
 """The API function's descriptor, which names its service and serves every registry row."""
 
 
-def build_app(settings: Settings | None = None) -> "FastAPI":
+def build_app(settings: Settings | None = None) -> FastAPI:
     """Every domain's routers on one application, without the local authorizer.
 
     Args:
@@ -49,7 +49,7 @@ def build_app(settings: Settings | None = None) -> "FastAPI":
     )
 
 
-def _build(domain: Domain) -> "FastAPI":
+def _build(domain: Domain) -> FastAPI:  # noqa: ARG001
     """Build the whole surface for `domain_entrypoint`, which hands over the API descriptor.
 
     Args:
@@ -61,7 +61,7 @@ def _build(domain: Domain) -> "FastAPI":
     return build_app()
 
 
-def _check(domain: Domain, settings: Settings) -> tuple[str, ...]:
+def _check(domain: Domain, settings: Settings) -> tuple[str, ...]:  # noqa: ARG001
     """Check the secrets every served domain names, not only the API descriptor's.
 
     Args:

@@ -1,5 +1,6 @@
 /** The three step checklist a workspace leads with until its first plan. */
 
+import { Button } from '@webbpulse/ui';
 import { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { invalidateQueries } from '@webbpulse/api-client/react';
@@ -13,7 +14,7 @@ import {
   type RunRoleCheck,
   type Workspace,
 } from '../../api';
-import { Button, ErrorNotice, runPath } from '../../components';
+import { ErrorNotice, runPath } from '../../components';
 import type { WorkspaceKeys } from '../workspaceContext';
 import { ConnectAccountPanel } from './ConnectAccountPanel';
 import { UploadConfigForm } from './UploadConfigForm';
@@ -407,7 +408,7 @@ function FirstPlan({
       </p>
       <Button
         variant="primary"
-        busy={busy}
+        loading={busy}
         busyLabel="Starting the plan"
         disabled={version === null}
         onClick={() => {

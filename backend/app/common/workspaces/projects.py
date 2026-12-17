@@ -9,8 +9,8 @@ from __future__ import annotations
 
 from typing import Any, Final
 
-from ..composition.settings import Settings, get_settings
-from ..db import repositories
+from app.common.composition.settings import Settings, get_settings
+from app.common.db import repositories
 
 PROJECT_ID_PREFIX: Final = "prj-"
 

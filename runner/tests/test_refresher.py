@@ -4,14 +4,13 @@ from __future__ import annotations
 
 import json
 import time
-from datetime import datetime, timedelta, timezone
-from pathlib import Path
-from typing import Callable
+from datetime import UTC, datetime, timedelta
+from typing import TYPE_CHECKING
 
 import httpx
 import pytest
 
-from app.api import ApiError, CredentialsRefused, RunnerApi
+from app.api import ApiError, CredentialsRefusedError, RunnerApi
 from app.credential_files import RUN_PROFILE, STATE_PROFILE, CredentialFiles
 from app.logs import Redactor
 from app.main import run
@@ -33,7 +32,11 @@ from tests.conftest import (
     refreshed_payload,
 )
 
-NOW = datetime(2026, 9, 27, 12, 0, tzinfo=timezone.utc)
+if TYPE_CHECKING:
+    from collections.abc import Callable
+    from pathlib import Path
+
+NOW = datetime(2026, 9, 27, 12, 0, tzinfo=UTC)
 
 
 def _keys(name: str, expires_in: float) -> VendedCredentials:
@@ -72,7 +75,7 @@ def test_a_refresh_names_the_phase_and_carries_the_run_token() -> None:
 @pytest.mark.parametrize("status", [401, 403, 404, 409])
 def test_a_refusal_is_told_apart_from_an_outage(status: int) -> None:
     """A run that ended or moved on refuses, naming the code."""
-    with pytest.raises(CredentialsRefused) as refusal:
+    with pytest.raises(CredentialsRefusedError) as refusal:
         _api(status, ApiRecorder()).refresh_credentials()
     assert refusal.value.error_code == "PHASE_MISMATCH"
 
@@ -81,7 +84,7 @@ def test_a_server_error_is_a_passing_failure() -> None:
     """A 5xx is not a refusal, so the next check tries again."""
     with pytest.raises(ApiError) as failure:
         _api(503, ApiRecorder()).refresh_credentials()
-    assert not isinstance(failure.value, CredentialsRefused)
+    assert not isinstance(failure.value, CredentialsRefusedError)
 
 
 class Harness:
@@ -141,7 +144,7 @@ def test_a_due_refresh_rotates_the_files_and_reports_only_the_expiry(tmp_path: P
 
 def test_a_failed_refresh_is_retried_and_a_refusal_stops(tmp_path: Path) -> None:
     """An outage keeps the loop going; a refusal ends it, and neither touches the files."""
-    harness = Harness(tmp_path, [ApiError("credential refresh returned 503"), CredentialsRefused("refused 409")])
+    harness = Harness(tmp_path, [ApiError("credential refresh returned 503"), CredentialsRefusedError("refused 409")])
     before = harness.files.session_path(RUN_PROFILE).read_text()
 
     assert harness.refresher.refresh_once() is True
@@ -166,8 +169,8 @@ def test_the_thread_refreshes_when_due_and_stops_on_exit(tmp_path: Path) -> None
     assert harness.refresher.refreshes == 1
 
 
+@pytest.mark.usefixtures("aws")
 def test_a_long_phase_gets_fresh_keys_before_its_first_session_expires(
-    aws: None,
     run_role_arn: str,
     config_tarball: bytes,
     fake_engine: Callable[..., Path],
@@ -177,7 +180,7 @@ def test_a_long_phase_gets_fresh_keys_before_its_first_session_expires(
     fake_engine(plan_sleep=1.0)
     recorder = ApiRecorder()
     bundle = bundle_payload(run_role_arn)
-    soon = (datetime.now(timezone.utc) + timedelta(seconds=120)).isoformat()
+    soon = (datetime.now(UTC) + timedelta(seconds=120)).isoformat()
     bundle["aws_credentials"]["expiration"] = soon
     bundle["backend"]["credentials"]["expiration"] = soon
     clients = make_clients(make_transport(bundle, config_tarball, recorder))
@@ -194,8 +197,8 @@ def test_a_long_phase_gets_fresh_keys_before_its_first_session_expires(
         assert secret not in log
 
 
+@pytest.mark.usefixtures("aws")
 def test_a_refused_refresh_does_not_fail_the_phase(
-    aws: None,
     run_role_arn: str,
     config_tarball: bytes,
     fake_engine: Callable[..., Path],

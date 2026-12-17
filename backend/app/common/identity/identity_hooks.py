@@ -7,8 +7,7 @@ OAuth links are the package's own tables, so none of them appear here.
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
-from typing import Any, Final
+from typing import TYPE_CHECKING, Any, Final
 
 from webbpulse.identity import AuthenticationRefused, LoginRejected
 from webbpulse.identity.ephemeral_sweep import is_ephemeral_email
@@ -18,10 +17,13 @@ from app.common.db.users import User, UserRepository
 from app.common.legal import (
     ACCEPTANCE_ATTRIBUTE,
     ACCEPTANCE_REQUIRED_CODE,
-    LegalAcceptanceRequired,
+    LegalAcceptanceRequiredError,
     acceptances_at,
     require_current_versions,
 )
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping, Sequence
 
 REFUSAL_MESSAGE: Final = "This account may not sign in."
 """One message for every refusal, so a caller cannot tell a disabled account from
@@ -146,7 +148,7 @@ class ControlPlaneIdentityHooks:
         if not ephemeral:
             try:
                 accepted = require_current_versions(attributes.get(ACCEPTANCE_ATTRIBUTE))
-            except LegalAcceptanceRequired as refusal:
+            except LegalAcceptanceRequiredError as refusal:
                 raise LoginRejected(str(refusal), error_code=ACCEPTANCE_REQUIRED_CODE, status_code=400) from refusal
             user.legal_acceptances = acceptances_at(accepted, user.created_at)
         return _as_mapping(self._users.create(user))
@@ -158,10 +160,11 @@ class ControlPlaneIdentityHooks:
         is already spent, so a failure has to be visible.
         """
         if self._users.get(user_id) is None:
-            raise ValueError(
+            msg = (
                 f"mark_email_verified found no user with id {user_id!r}. The link was consumed, "
                 "so the address is not verified and the user needs a new one."
             )
+            raise ValueError(msg)
         self._users.update(user_id, email_verified=True)
 
     def delete_user(self, user_id: str) -> bool:

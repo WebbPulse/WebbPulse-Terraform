@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 
 from app.common.core.auth import ADMIN, ALL_SCOPES
+from app.common.identity.identity_hooks import READ_SCOPES
 
 ROUTES = [
     ("get", "/api/v1/github/app"),
@@ -34,7 +35,6 @@ def test_every_other_scope_is_not_enough(scoped_client, method, path):
 
 def test_admin_is_not_a_read_scope():
     """A non-admin session gets the read scopes only, so it never carries `admin`."""
-    from app.common.identity.identity_hooks import READ_SCOPES
 
     assert ADMIN not in READ_SCOPES
     assert ADMIN in ALL_SCOPES

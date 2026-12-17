@@ -1,5 +1,7 @@
 /** The run state badge, coloured by the gating module's tone. */
 
+import { Badge, type BadgeVariant } from '@webbpulse/ui';
+
 import {
   isActive,
   runStateLabel,
@@ -8,28 +10,13 @@ import {
   type RunTone,
 } from '../api';
 
-/** The classes for each tone. */
-const TONE_CLASSES: Record<RunTone, { pill: string; dot: string }> = {
-  neutral: {
-    pill: 'border-line-strong bg-raised text-text',
-    dot: 'bg-surface-500',
-  },
-  running: {
-    pill: 'border-running-line bg-running-soft text-running',
-    dot: 'bg-running',
-  },
-  attention: {
-    pill: 'border-warning-line bg-warning-soft text-warning',
-    dot: 'bg-warning',
-  },
-  success: {
-    pill: 'border-success-line bg-success-soft text-success',
-    dot: 'bg-success',
-  },
-  danger: {
-    pill: 'border-danger-line bg-danger-soft text-danger',
-    dot: 'bg-danger',
-  },
+/** The shared badge variant each run tone takes. */
+const TONE_VARIANTS: Record<RunTone, BadgeVariant> = {
+  neutral: 'neutral',
+  running: 'info',
+  attention: 'warning',
+  success: 'success',
+  danger: 'destructive',
 };
 
 /** Props for {@link StateBadge}. */
@@ -43,20 +30,20 @@ export function StateBadge({
   state,
   className = '',
 }: StateBadgeProps): React.ReactElement {
-  const tone = TONE_CLASSES[runTone(state)];
   return (
-    <span
+    <Badge
+      variant={TONE_VARIANTS[runTone(state)]}
       data-testid="run-state-badge"
       data-state={state}
-      className={`inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[11px] font-medium whitespace-nowrap ${tone.pill} ${className}`}
+      className={`gap-1.5 ${className}`}
     >
       <span
         aria-hidden="true"
-        className={`size-1.5 rounded-full ${tone.dot} ${
+        className={`size-1.5 rounded-full bg-current ${
           isActive(state) ? 'animate-pulse' : ''
         }`}
       />
       {runStateLabel(state)}
-    </span>
+    </Badge>
   );
 }

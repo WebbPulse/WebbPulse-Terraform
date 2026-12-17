@@ -1,5 +1,6 @@
 /** Everything a person needs to let runs into their AWS account. */
 
+import { Button, Field } from '@webbpulse/ui';
 import { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import {
@@ -28,11 +29,9 @@ import {
   type Workspace,
 } from '../../api';
 import {
-  Button,
   CodeBlock,
   CopyButton,
   ErrorNotice,
-  Field,
   INPUT_CLASS,
   SegmentedControl,
   formatDateTime,
@@ -231,7 +230,7 @@ export function ConnectAccountPanel({
             </code>
           </span>
           <Button
-            variant="secondary"
+            variant="outline"
             onClick={() => {
               setChanging(false);
             }}
@@ -472,7 +471,7 @@ function ConnectedRole({
               : 'Applies assume the run role. Plans assume the read only plan role, so a plan never holds keys that can change your infrastructure.'}
           </p>
         </div>
-        <Button variant="secondary" onClick={onChange}>
+        <Button variant="outline" onClick={onChange}>
           Change role
         </Button>
       </div>
@@ -618,8 +617,8 @@ function PendingRole({
         <ErrorNotice error={error ?? discard.error} />
         <div className="flex flex-wrap items-center gap-2">
           <Button
-            variant={started ? 'secondary' : 'primary'}
-            busy={verifying}
+            variant={started ? 'outline' : 'primary'}
+            loading={verifying}
             busyLabel="Starting the verification run"
             disabled={latest === null || status === 'connected'}
             onClick={() => {
@@ -631,8 +630,8 @@ function PendingRole({
               : 'Start verification run'}
           </Button>
           <Button
-            variant="secondary"
-            busy={discard.isMutating}
+            variant="outline"
+            loading={discard.isMutating}
             busyLabel="Discarding the new role"
             onClick={() => {
               void discard
@@ -769,8 +768,8 @@ function QuickSetup({
         <div className="flex flex-wrap items-center gap-2">
           <Button
             type="submit"
-            variant={waiting ? 'secondary' : 'primary'}
-            busy={start.isMutating}
+            variant={waiting ? 'outline' : 'primary'}
+            loading={start.isMutating}
             busyLabel="Preparing the AWS CloudFormation stack"
           >
             {waiting ? 'Connect AWS again' : 'Connect AWS'}
@@ -921,8 +920,8 @@ function ConnectionCheck({
     <div className="space-y-3">
       <div className="flex flex-wrap items-center gap-3">
         <Button
-          variant="secondary"
-          busy={checking}
+          variant="outline"
+          loading={checking}
           busyLabel="Checking the latest runs"
           disabled={unsaved}
           title={unsaved ? 'Save a role ARN first.' : undefined}
@@ -1080,8 +1079,8 @@ function RoleArnForm({
       <div className="flex flex-wrap items-center gap-2">
         <Button
           type="submit"
-          variant={dirty ? 'primary' : 'secondary'}
-          busy={save.isMutating}
+          variant={dirty ? 'primary' : 'outline'}
+          loading={save.isMutating}
           busyLabel="Saving the role ARN"
           disabled={arn.trim() === '' || !dirty}
         >

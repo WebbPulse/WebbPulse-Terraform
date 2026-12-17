@@ -19,8 +19,8 @@ from app.domains.runs import vending
 from app.domains.workspaces.router import PLAN_SESSION_POLICY_TOO_LARGE_CODE
 from tests.conftest import WORKSPACE_PAYLOAD, person_headers, runner_token, seed_user
 
-SECRET = "arn:aws:secretsmanager:us-west-2:870550636948:secret:example-prod/app-*"
-OTHER_SECRET = "arn:aws:secretsmanager:*:870550636948:secret:example-prod/github-??????"
+SECRET = "arn:aws:secretsmanager:us-west-2:870550636948:secret:example-prod/app-*"  # noqa: S105
+OTHER_SECRET = "arn:aws:secretsmanager:*:870550636948:secret:example-prod/github-??????"  # noqa: S105
 READER = "arn:aws:iam::488386929690:role/WebbPulse-Terraform-Route53-Reader"
 PLAN_ROLE = "arn:aws:iam::870550636948:role/webbpulse-terraform-test-plan"
 PERSON = "user-plan-access"
@@ -175,7 +175,7 @@ def sts_requests(monkeypatch) -> list[dict[str, Any]]:
                 }
             }
 
-    monkeypatch.setattr(vending, "_sts", lambda settings, credentials=None: RecordingSTS())
+    monkeypatch.setattr(vending, "_sts", lambda *_args, **_kwargs: RecordingSTS())
     return requests
 
 

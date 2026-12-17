@@ -33,7 +33,7 @@ def _run_items(api: Any, workspace_id: str) -> list[dict[str, Any]]:
     """
     try:
         response = api.get("/api/v1/runs", params={"workspace_id": workspace_id})
-    except Exception:
+    except Exception:  # noqa: BLE001
         return []
     if response.status_code != 200:
         return []
@@ -49,7 +49,7 @@ def _status(api: Any, run_id: str) -> str:
     """One run's current status, or an empty string when it cannot be read."""
     try:
         response = api.get(f"/api/v1/runs/{run_id}")
-    except Exception:
+    except Exception:  # noqa: BLE001
         return ""
     if response.status_code == 404:
         return "discarded"
@@ -65,7 +65,7 @@ def _post(api: Any, run_id: str, verb: str) -> int:
     """Send one end verb and answer with its status code, or 0 when the call failed."""
     try:
         return int(api.post(f"/api/v1/runs/{run_id}/{verb}").status_code)
-    except Exception:
+    except Exception:  # noqa: BLE001
         return 0
 
 
@@ -112,7 +112,7 @@ def end_runs_for_workspace(api: Any, workspace_id: str) -> list[str]:
         try:
             _end(api, run_id, status)
             final = _wait_for_terminal(api, run_id)
-        except Exception as error:
+        except Exception as error:  # noqa: BLE001
             unfinished.append(f"{run_id} ({type(error).__name__})")
             continue
         if final not in TERMINAL_STATUSES:

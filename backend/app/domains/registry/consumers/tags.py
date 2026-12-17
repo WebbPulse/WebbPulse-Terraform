@@ -22,21 +22,27 @@ from __future__ import annotations
 import logging
 import tempfile
 from pathlib import Path
-from typing import Any, Final, Mapping
+from typing import TYPE_CHECKING, Any, Final
 
+import boto3
 import httpx
 from boto3.dynamodb.conditions import Attr
 from webbpulse.dynamodb import ConditionFailed, now_iso
 from webbpulse.integrations.github import GitHubAppClient, GitHubNotConfigured
 
-from ....common.composition.settings import Settings, get_settings
-from ....common.db import repositories
-from ....common.github.archive import download_tarball
-from ....common.github.loader import github_app_settings
-from ....common.github.webhooks import TAG_KIND, parse_tag_message
-from .. import service
-from ..archive import InvalidModuleArchive, repack
-from ..schemas.registry import MAX_MODULE_BYTES
+from app.common.composition.settings import Settings, get_settings
+from app.common.db import repositories
+from app.common.github.archive import download_tarball
+from app.common.github.loader import github_app_settings
+from app.common.github.webhooks import TAG_KIND, parse_tag_message
+from app.domains.registry import service
+from app.domains.registry.archive import InvalidModuleArchive, repack
+from app.domains.registry.schemas.registry import MAX_MODULE_BYTES
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
+
+    from mypy_boto3_s3.client import S3Client
 
 _log = logging.getLogger(__name__)
 
@@ -54,10 +60,8 @@ def http_client() -> httpx.Client:
     return httpx.Client(timeout=READ_TIMEOUT_SECONDS, follow_redirects=False)
 
 
-def _s3(settings: Settings) -> Any:
+def _s3(settings: Settings) -> S3Client:
     """An S3 client. Imported late so nothing connects at import."""
-    import boto3
-
     return boto3.client("s3", region_name=settings.AWS_REGION_NAME or None, endpoint_url=settings.s3_endpoint_url)
 
 
@@ -159,10 +163,7 @@ def publish(
             max_bytes=MAX_ARCHIVE_BYTES,
         )
         try:
-            repack(downloaded, packed)
-            size = packed.stat().st_size
-            if size > MAX_MODULE_BYTES:
-                raise InvalidModuleArchive(f"the module is larger than {MAX_MODULE_BYTES} bytes")
+            size = _repacked_size(downloaded, packed)
         except InvalidModuleArchive as error:
             _settle(
                 row_key, sha, {"status": service.FAILED, "error": str(error), "failed_at": now_iso()}, settings=settings
@@ -192,6 +193,20 @@ def publish(
     return service.PUBLISHED
 
 
+def _repacked_size(downloaded: Path, packed: Path) -> int:
+    """Repack the downloaded tarball into the module archive and return its size.
+
+    Raises:
+        InvalidModuleArchive: The tarball does not repack, or the module is too large.
+    """
+    repack(downloaded, packed)
+    size = packed.stat().st_size
+    if size > MAX_MODULE_BYTES:
+        msg = f"the module is larger than {MAX_MODULE_BYTES} bytes"
+        raise InvalidModuleArchive(msg)
+    return size
+
+
 def handle_record(record: Mapping[str, Any], *, settings: Settings | None = None) -> dict[str, str]:
     """Publish the tagged version of every module connected to the repository, or only the one it names.
 
@@ -199,8 +214,8 @@ def handle_record(record: Mapping[str, Any], *, settings: Settings | None = None
     connected module, or an environment with no App, publishes nothing.
 
     Raises:
-        MalformedDelivery: The body is not a `module_tag` message.
-        TarballUnavailable: GitHub did not hand over the archive, so SQS retries.
+        MalformedDeliveryError: The body is not a `module_tag` message.
+        TarballUnavailableError: GitHub did not hand over the archive, so SQS retries.
     """
     resolved = settings or get_settings()
     message = parse_tag_message(record)

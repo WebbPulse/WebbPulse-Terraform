@@ -19,8 +19,13 @@ import json
 import logging
 import posixpath
 import tarfile
-from pathlib import Path
-from typing import Any, Final, Mapping, Optional, cast
+from typing import TYPE_CHECKING, Any, Final, cast
+
+import hcl2
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
+    from pathlib import Path
 
 _log = logging.getLogger(__name__)
 
@@ -37,7 +42,7 @@ README_NAMES: Final = ("readme.md", "readme.markdown", "readme")
 
 def _unquote(value: str) -> str:
     """A string attribute as its text: quotes, escapes and heredoc markers removed."""
-    if len(value) >= 2 and value.startswith('"') and value.endswith('"'):
+    if len(value) > 1 and value.startswith('"') and value.endswith('"'):
         inner = value[1:-1]
         if inner.startswith("<<"):
             return _heredoc(inner)
@@ -68,7 +73,7 @@ def _expression(value: str) -> str:
     return value
 
 
-def render(value: Any, indent: int = 0) -> str:
+def render(value: object, indent: int = 0) -> str:  # noqa: PLR0911
     """A parsed value as HCL text, for a default or a type the page prints."""
     pad = "  " * indent
     if value is None:
@@ -82,13 +87,13 @@ def render(value: Any, indent: int = 0) -> str:
             return json.dumps(_heredoc(value[1:-1]))
         return _expression(value)
     if isinstance(value, list):
-        items = cast(list[Any], value)
+        items = cast("list[Any]", value)
         if not items:
             return "[]"
         inner = [f"{pad}  {render(item, indent + 1)}," for item in items]
         return "[\n" + "\n".join(inner) + f"\n{pad}]"
     if isinstance(value, dict):
-        entries = {str(key): item for key, item in cast(dict[str, Any], value).items() if not key.startswith("__")}
+        entries = {str(key): item for key, item in cast("dict[str, Any]", value).items() if not key.startswith("__")}
         if not entries:
             return "{}"
         inner = [f"{pad}  {_unquote(key)} = {render(item, indent + 1)}" for key, item in entries.items()]
@@ -96,11 +101,11 @@ def render(value: Any, indent: int = 0) -> str:
     return str(value)
 
 
-def _entries(value: Any) -> list[dict[str, Any]]:
+def _entries(value: object) -> list[dict[str, Any]]:
     """The mappings in a parsed block list, anything else dropped."""
     if not isinstance(value, list):
         return []
-    return [cast(dict[str, Any], entry) for entry in cast(list[Any], value) if isinstance(entry, dict)]
+    return [cast("dict[str, Any]", entry) for entry in cast("list[Any]", value) if isinstance(entry, dict)]
 
 
 def _blocks(document: Mapping[str, Any], kind: str) -> list[tuple[str, dict[str, Any]]]:
@@ -109,21 +114,21 @@ def _blocks(document: Mapping[str, Any], kind: str) -> list[tuple[str, dict[str,
     for entry in _entries(document.get(kind)):
         for label, body in entry.items():
             if isinstance(body, dict):
-                found.append((_unquote(label), cast(dict[str, Any], body)))
+                found.append((_unquote(label), cast("dict[str, Any]", body)))
     return found
 
 
-def _text(body: Mapping[str, Any], key: str) -> Optional[str]:
+def _text(body: Mapping[str, Any], key: str) -> str | None:
     """A string attribute's text, or `None` when absent or not a string."""
     value = body.get(key)
     return _unquote(value) if isinstance(value, str) else None
 
 
-def _collect(documents: list[dict[str, Any]]) -> dict[str, Any]:
+def _collect(documents: list[dict[str, Any]]) -> dict[str, Any]:  # noqa: C901
     """Inputs, outputs, provider requirements and resources from one directory's files."""
     inputs: list[dict[str, Any]] = []
     outputs: list[dict[str, Any]] = []
-    providers: dict[str, dict[str, Optional[str]]] = {}
+    providers: dict[str, dict[str, str | None]] = {}
     resources: list[dict[str, str]] = []
     for document in documents:
         for name, body in _blocks(document, "variable"):
@@ -149,8 +154,8 @@ def _collect(documents: list[dict[str, Any]]) -> dict[str, Any]:
                         continue
                     source = version = None
                     if isinstance(spec, dict):
-                        source = _text(cast(dict[str, Any], spec), "source")
-                        version = _text(cast(dict[str, Any], spec), "version")
+                        source = _text(cast("dict[str, Any]", spec), "source")
+                        version = _text(cast("dict[str, Any]", spec), "version")
                     elif isinstance(spec, str):
                         version = _unquote(spec)
                     providers[local] = {"source": source, "version": version}
@@ -158,9 +163,11 @@ def _collect(documents: list[dict[str, Any]]) -> dict[str, Any]:
             for kind, named in entry.items():
                 if not isinstance(named, dict):
                     continue
-                for label in cast(dict[str, Any], named):
-                    if not label.startswith("__"):
-                        resources.append({"type": _unquote(kind), "name": _unquote(label)})
+                resources.extend(
+                    {"type": _unquote(kind), "name": _unquote(label)}
+                    for label in cast("dict[str, Any]", named)
+                    if not label.startswith("__")
+                )
     inputs.sort(key=lambda item: (not item["required"], item["name"]))
     outputs.sort(key=lambda item: item["name"])
     resources.sort(key=lambda item: (item["type"], item["name"]))
@@ -174,10 +181,8 @@ def _collect(documents: list[dict[str, Any]]) -> dict[str, Any]:
 
 def _parse(text: str) -> dict[str, Any]:
     """One `.tf` file's blocks. Imported late so the parser loads only when extracting."""
-    import hcl2
-
     parsed: Any = hcl2.loads(text)
-    return cast(dict[str, Any], parsed) if isinstance(parsed, dict) else {}
+    return cast("dict[str, Any]", parsed) if isinstance(parsed, dict) else {}
 
 
 def extract(tarball: Path) -> dict[str, Any]:
@@ -191,7 +196,7 @@ def extract(tarball: Path) -> dict[str, Any]:
         for member in archive:
             if not member.isfile():
                 continue
-            name = member.name[2:] if member.name.startswith("./") else member.name
+            name = member.name.removeprefix("./")
             directory, filename = posixpath.split(name)
             if directory and not (directory.startswith("modules/") and directory.count("/") == 1):
                 continue
@@ -217,16 +222,15 @@ def extract(tarball: Path) -> dict[str, Any]:
                 continue
             directories.setdefault(directory, []).append(document)
     root = _collect(directories.get("", []))
-    submodules: list[dict[str, Any]] = []
-    for directory in sorted(key for key in directories if key)[:MAX_SUBMODULES]:
-        submodules.append(
-            {
-                "name": directory.split("/", 1)[1],
-                "path": directory,
-                "readme": readmes.get(directory),
-                **_collect(directories[directory]),
-            }
-        )
+    submodules: list[dict[str, Any]] = [
+        {
+            "name": directory.split("/", 1)[1],
+            "path": directory,
+            "readme": readmes.get(directory),
+            **_collect(directories[directory]),
+        }
+        for directory in sorted(key for key in directories if key)[:MAX_SUBMODULES]
+    ]
     return {
         "schema": DOCS_SCHEMA,
         "readme": readmes.get(""),

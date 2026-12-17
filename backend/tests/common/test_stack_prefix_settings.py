@@ -17,21 +17,24 @@ def prefix_only(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("IDENTITY_TABLE_PREFIX", PREFIX)
 
 
-def test_table_names_derive_from_the_stack_prefix(prefix_only: None) -> None:
+@pytest.mark.usefixtures("prefix_only")
+def test_table_names_derive_from_the_stack_prefix() -> None:
     settings = Settings()
-    assert settings.WORKSPACES_TABLE == f"{PREFIX}-workspaces"
-    assert settings.CONFIG_VERSIONS_TABLE == f"{PREFIX}-config-versions"
-    assert settings.VCS_UPLOADS_TABLE == f"{PREFIX}-vcs-uploads"
+    assert f"{PREFIX}-workspaces" == settings.WORKSPACES_TABLE
+    assert f"{PREFIX}-config-versions" == settings.CONFIG_VERSIONS_TABLE
+    assert f"{PREFIX}-vcs-uploads" == settings.VCS_UPLOADS_TABLE
     assert {getattr(settings, field) for field in STACK_TABLE_FIELDS} == {
         f"{PREFIX}-{logical_name}" for logical_name in STACK_TABLE_FIELDS.values()
     }
 
 
-def test_the_run_role_prefix_derives_from_the_stack_prefix(prefix_only: None) -> None:
-    assert Settings().RUN_ROLE_NAME_PREFIX == f"{PREFIX}-workspace-"
+@pytest.mark.usefixtures("prefix_only")
+def test_the_run_role_prefix_derives_from_the_stack_prefix() -> None:
+    assert f"{PREFIX}-workspace-" == Settings().RUN_ROLE_NAME_PREFIX
 
 
-def test_an_explicit_table_name_wins(prefix_only: None, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.usefixtures("prefix_only")
+def test_an_explicit_table_name_wins(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("RUNS_TABLE", "custom-runs")
     assert Settings().RUNS_TABLE == "custom-runs"
 

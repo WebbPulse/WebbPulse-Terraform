@@ -171,6 +171,45 @@ describe('SignIn with a passkey', () => {
     expect(calls).toContain('/api/auth/login/totp');
   });
 
+  it('finishes the second factor with a passkey when the account has one', async () => {
+    deploymentOffering(false);
+    const { client, calls } = clientWith({
+      '/api/auth/login': () =>
+        jsonResponse({
+          mfa_required: true,
+          mfa_ticket: 'ticket-1',
+          factors: ['passkey'],
+        }),
+      '/api/auth/login/mfa/passkey/options': OPTIONS,
+      '/api/auth/login/mfa/passkey/verify': () =>
+        jsonResponse({ access_token: 'token', expires_in: 3600 }),
+    });
+    const user = userEvent.setup();
+
+    renderWithAuth(signInRoutes(), client, ['/sign-in']);
+
+    await user.type(
+      await screen.findByLabelText('Email'),
+      'owner@webbpulse.com'
+    );
+    await user.type(screen.getByLabelText('Password'), 'correct horse');
+    await user.click(screen.getByRole('button', { name: 'Sign in' }));
+
+    expect(
+      await screen.findByRole('heading', { name: 'Second factor' })
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByLabelText('Authentication or recovery code')
+    ).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Use a passkey' }));
+
+    await waitFor(() => {
+      expect(screen.getByText('Workspaces')).toBeInTheDocument();
+    });
+    expect(calls).toContain('/api/auth/login/mfa/passkey/verify');
+  });
+
   it('shows the refusal and stays on the form', async () => {
     deploymentOffering(true);
     const { client } = clientWith({

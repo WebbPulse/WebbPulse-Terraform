@@ -13,17 +13,22 @@ from __future__ import annotations
 import functools
 import json
 import logging
-from typing import Any, Final, Mapping
+from collections.abc import Mapping
+from typing import TYPE_CHECKING, Any, Final
 
 import boto3
 from webbpulse.dynamodb import now_iso
 from webbpulse.identity.crypto import EnvelopeDecryptionFailed
 
-from ..composition.settings import Settings, get_settings
-from ..core.variable_cipher import MasterKeyUnavailable
-from ..db import repositories
+from app.common.composition.settings import Settings, get_settings
+from app.common.core.variable_cipher import MasterKeyUnavailableError
+from app.common.db import repositories
+
 from . import payloads, sender, store
 from .triggers import VERIFICATION, title_for
+
+if TYPE_CHECKING:
+    from mypy_boto3_sqs.client import SQSClient
 
 MESSAGE_KIND: Final = "run_notification"
 """The `kind` a delivery message carries on the runs function's queue router."""
@@ -35,7 +40,7 @@ RETRY_DELAYS_SECONDS: Final = (30, 120, 600, 900)
 
 MAX_DELAY_SECONDS: Final = 900
 
-SECRET_UNAVAILABLE: Final = "secret_unavailable"
+SECRET_UNAVAILABLE: Final = "secret_unavailable"  # noqa: S105
 """The error a delivery records when the stored URL cannot be opened, which no retry fixes."""
 
 SUCCEEDED: Final = "succeeded"
@@ -52,7 +57,7 @@ SEND_BATCH: Final = 10
 _log = logging.getLogger(__name__)
 
 
-def _sqs(settings: Settings) -> Any:
+def _sqs(settings: Settings) -> SQSClient:
     """An SQS client in the stack's region."""
     return boto3.client("sqs", region_name=settings.AWS_REGION_NAME or None)
 
@@ -80,7 +85,7 @@ def run_url(settings: Settings, workspace_id: str, run_id: str) -> str | None:
     return f"{base}/workspaces/{workspace_id}/runs/{run_id}"
 
 
-def run_notification(
+def run_notification(  # noqa: PLR0913
     configuration: Mapping[str, Any],
     workspace: Mapping[str, Any],
     run: Mapping[str, Any],
@@ -95,7 +100,8 @@ def run_notification(
     The status is the one the transition entered, not the run's current one, so a
     delivery retried after the run moved on still describes the event that fired it.
     """
-    vcs = run.get("vcs") if isinstance(run.get("vcs"), Mapping) else {}
+    raw_vcs = run.get("vcs")
+    vcs: Mapping[str, Any] = raw_vcs if isinstance(raw_vcs, Mapping) else {}
     sha = str(vcs.get("sha") or "")
     pr_number = vcs.get("pr_number")
     branch = str(vcs.get("branch") or "") or (f"pull request #{pr_number}" if pr_number else "")
@@ -142,7 +148,7 @@ def send(
     """Open the configuration's secrets, render the body and POST it."""
     try:
         url, token = store.secrets(configuration, settings=settings)
-    except (EnvelopeDecryptionFailed, MasterKeyUnavailable):
+    except (EnvelopeDecryptionFailed, MasterKeyUnavailableError):
         return sender.SendResult(status_code=None, error=SECRET_UNAVAILABLE)
     body, headers = payloads.render(str(configuration.get("destination_type", "")), notification, token)
     return sender.post(url, body, headers)
@@ -194,7 +200,7 @@ def verify(
     return record
 
 
-def messages_for(
+def messages_for(  # noqa: PLR0913
     workspace_id: str, run_id: str, *, trigger: str, status: str, updated_at: str | None, settings: Settings
 ) -> list[dict[str, Any]]:
     """One delivery message per enabled configuration on the workspace subscribed to `trigger`."""
@@ -229,7 +235,8 @@ def enqueue(messages: list[dict[str, Any]], *, settings: Settings, delay_seconds
             ],
         )
         if response.get("Failed"):
-            raise RuntimeError(f"{len(response['Failed'])} notification message(s) were refused by the queue")
+            msg = f"{len(response['Failed'])} notification message(s) were refused by the queue"
+            raise RuntimeError(msg)
 
 
 def retry_delay(attempt: int, retry_after: int | None) -> int:
@@ -256,7 +263,7 @@ def handle_message(message: Mapping[str, Any], *, settings: Settings | None = No
     attempt = int(message.get("attempt", 1))
     try:
         configuration = store.get_configuration(workspace_id, notification_id, settings=resolved)
-    except store.NotificationNotFound:
+    except store.NotificationNotFoundError:
         return
     if not configuration.get("enabled", True) or trigger not in (configuration.get("triggers") or []):
         return

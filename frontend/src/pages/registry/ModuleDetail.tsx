@@ -6,6 +6,7 @@
  * and the side column carries the usage snippet and where the version came from.
  */
 
+import { Button, Dialog, Spinner, Table, Tabs } from '@webbpulse/ui';
 import { useState } from 'react';
 import {
   Link,
@@ -24,22 +25,14 @@ import {
   type Module,
   type ModuleDocs,
   type ModuleVersion,
-  type ModuleVersionDetail,
 } from '../../api';
 import {
-  Button,
   CodeBlock,
-  Dialog,
   ErrorNotice,
   INPUT_CLASS,
   PageHeader,
   RelativeTime,
-  Spinner,
-  Table,
-  Tabs,
-  Td,
-  Th,
-  Tr,
+  cellClass,
   formatBytes,
   useIsAdmin,
   Markdown,
@@ -62,6 +55,7 @@ import {
   usageSnippet,
 } from './moduleText';
 import { VersionStatusBadge } from './VersionStatusBadge';
+import { contract } from '../../api/contract';
 
 type TabId =
   | 'readme'
@@ -91,7 +85,7 @@ export function ModuleDetail(): React.ReactElement {
   const [search, setSearch] = useSearchParams();
   const key = moduleKey(address.namespace, address.name, address.provider);
   const [pollFast, setPollFast] = useState(false);
-  const query = usePolledQuery<Module>(
+  const query = usePolledQuery(
     async ({ signal }) => {
       const module = await api.getModule(
         address.namespace,
@@ -102,7 +96,12 @@ export function ModuleDetail(): React.ReactElement {
       setPollFast(hasPending(module.versions));
       return module;
     },
-    { intervalMs: pollFast ? 5_000 : 30_000, queryKey: key, auth }
+    {
+      parse: contract('Module'),
+      intervalMs: pollFast ? 5_000 : 30_000,
+      queryKey: key,
+      auth,
+    }
   );
   const module = query.data;
   const crumbs = [{ label: 'Registry', to: '/registry' }];
@@ -114,7 +113,7 @@ export function ModuleDetail(): React.ReactElement {
         <ErrorNotice error={query.error} />
         {query.isLoading ? (
           <div className="flex items-center gap-2 text-sm text-text-faint">
-            <Spinner label="Loading module" className="size-4" />
+            <Spinner label="Loading module" size="sm" />
             Loading module
           </div>
         ) : null}
@@ -157,7 +156,7 @@ function ModulePage({
   const isAdmin = useIsAdmin();
   const [tab, setTab] = useState<TabId>('readme');
   const published = selected?.status === 'published';
-  const detail = usePolledQuery<ModuleVersionDetail>(
+  const detail = usePolledQuery(
     ({ signal }) =>
       api.getModuleVersion(
         module.namespace,
@@ -167,6 +166,7 @@ function ModulePage({
         { signal }
       ),
     {
+      parse: contract('ModuleVersionDetail'),
       intervalMs: 300_000,
       queryKey: [
         'registry-version',
@@ -186,32 +186,52 @@ function ModulePage({
     .filter((input) => input.required)
     .map((input) => input.name);
 
+  const panel =
+    tab === 'versions' ? (
+      <VersionsTable module={module} selected={selected} onSelect={onSelect} />
+    ) : (
+      <DocsPanel
+        tab={tab}
+        module={module}
+        selected={selected}
+        docs={docs}
+        loading={published && detail.isLoading}
+        error={detail.error}
+        host={host}
+      />
+    );
   const tabs = [
-    { id: 'readme' as const, label: 'Readme' },
-    { id: 'inputs' as const, label: 'Inputs', count: docs?.inputs.length },
-    { id: 'outputs' as const, label: 'Outputs', count: docs?.outputs.length },
+    { value: 'readme' as const, label: 'Readme' },
+    { value: 'inputs' as const, label: 'Inputs', count: docs?.inputs.length },
     {
-      id: 'resources' as const,
+      value: 'outputs' as const,
+      label: 'Outputs',
+      count: docs?.outputs.length,
+    },
+    {
+      value: 'resources' as const,
       label: 'Resources',
       count: docs?.resources.length,
     },
     {
-      id: 'providers' as const,
+      value: 'providers' as const,
       label: 'Providers',
       count: docs?.providers.length,
     },
     {
-      id: 'submodules' as const,
+      value: 'submodules' as const,
       label: 'Submodules',
       count: docs?.submodules.length,
     },
     {
-      id: 'versions' as const,
+      value: 'versions' as const,
       label: 'Versions',
       count: module.versions.length,
     },
   ].map(({ count, ...rest }) =>
-    count === undefined ? rest : { ...rest, count }
+    count === undefined
+      ? { ...rest, content: panel }
+      : { ...rest, count, content: panel }
   );
 
   return (
@@ -266,26 +286,7 @@ function ModulePage({
       <ErrorNotice error={error} />
       <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_20rem]">
         <div className="min-w-0 space-y-4">
-          <Tabs tabs={tabs} value={tab} onChange={setTab} label="Module" />
-          <div role="tabpanel">
-            {tab === 'versions' ? (
-              <VersionsTable
-                module={module}
-                selected={selected}
-                onSelect={onSelect}
-              />
-            ) : (
-              <DocsPanel
-                tab={tab}
-                module={module}
-                selected={selected}
-                docs={docs}
-                loading={published && detail.isLoading}
-                error={detail.error}
-                host={host}
-              />
-            )}
-          </div>
+          <Tabs tabs={tabs} value={tab} onValueChange={setTab} label="Module" />
         </div>
         <aside className="space-y-4">
           <section className="space-y-2 rounded-lg border border-line bg-panel p-4">
@@ -338,7 +339,8 @@ function ModuleActions({ module }: { module: Module }): React.ReactElement {
     <>
       {module.vcs_repo === null || module.vcs_repo === undefined ? null : (
         <Button
-          busy={resync.isMutating}
+          variant="outline"
+          loading={resync.isMutating}
           busyLabel="Queueing resync"
           title="Import every version tag in the repository that is not published yet"
           onClick={() => {
@@ -354,7 +356,7 @@ function ModuleActions({ module }: { module: Module }): React.ReactElement {
         </Button>
       )}
       <Button
-        variant="danger"
+        variant="destructive-outline"
         onClick={() => {
           setConfirming(true);
         }}
@@ -366,8 +368,11 @@ function ModuleActions({ module }: { module: Module }): React.ReactElement {
       )}
       <Dialog
         open={confirming}
-        onClose={() => {
-          setConfirming(false);
+        hideClose
+        onOpenChange={(next) => {
+          if (!next) {
+            setConfirming(false);
+          }
         }}
         title="Delete module"
         description="Every version and stored tarball is removed, and configurations pinned to this module stop resolving. This cannot be undone."
@@ -393,8 +398,8 @@ function ModuleActions({ module }: { module: Module }): React.ReactElement {
               Cancel
             </Button>
             <Button
-              variant="danger"
-              busy={remove.isMutating}
+              variant="destructive-outline"
+              loading={remove.isMutating}
               busyLabel="Deleting module"
               onClick={() => {
                 void remove
@@ -510,7 +515,7 @@ function DocsPanel({
     return (
       <Notice>
         <span className="inline-flex items-center gap-2">
-          <Spinner label="Publishing" className="size-3.5" />
+          <Spinner label="Publishing" size="sm" />
           Version {selected.version} is being published.
         </span>
       </Notice>
@@ -531,7 +536,7 @@ function DocsPanel({
   if (loading) {
     return (
       <div className="flex items-center gap-2 text-sm text-text-faint">
-        <Spinner label="Loading documentation" className="size-4" />
+        <Spinner label="Loading documentation" size="sm" />
         Loading documentation
       </div>
     );
@@ -640,53 +645,58 @@ function VersionsTable({
     return <Notice>No versions yet.</Notice>;
   }
   return (
-    <Table label="Versions">
-      <thead>
-        <tr>
-          <Th>Version</Th>
-          <Th>Status</Th>
-          <Th>Commit</Th>
-          <Th>Created</Th>
-        </tr>
-      </thead>
-      <tbody>
-        {module.versions.map((version) => (
-          <Tr key={version.version}>
-            <Td>
-              <Link
-                to={modulePagePath(module, version.version)}
-                onClick={(event) => {
-                  event.preventDefault();
-                  onSelect(version.version);
-                }}
-                aria-current={
-                  version.version === selected?.version ? 'true' : undefined
-                }
-                className="font-mono text-xs text-text-strong hover:text-accent hover:underline"
-              >
-                {version.version}
-              </Link>
-            </Td>
-            <Td>
-              <span className="flex flex-col items-start gap-1">
-                <VersionStatusBadge status={version.status} />
-                {version.status === 'failed' && version.error ? (
-                  <span className="max-w-md font-mono text-[11px] text-danger">
-                    {version.error}
-                  </span>
-                ) : null}
-              </span>
-            </Td>
-            <Td className="font-mono text-xs text-text-muted">
-              {version.sha.slice(0, 7)}
-            </Td>
-            <Td className="text-xs whitespace-nowrap text-text-faint">
-              <RelativeTime iso={version.created_at} />
-            </Td>
-          </Tr>
-        ))}
-      </tbody>
-    </Table>
+    <Table
+      label="Versions"
+      rows={module.versions}
+      rowKey={(version) => version.version}
+      columns={[
+        {
+          key: 'version',
+          header: 'Version',
+          cell: (version) => (
+            <Link
+              to={modulePagePath(module, version.version)}
+              onClick={(event) => {
+                event.preventDefault();
+                onSelect(version.version);
+              }}
+              aria-current={
+                version.version === selected?.version ? 'true' : undefined
+              }
+              className="font-mono text-xs text-text-strong hover:text-accent hover:underline"
+            >
+              {version.version}
+            </Link>
+          ),
+        },
+        {
+          key: 'status',
+          header: 'Status',
+          cell: (version) => (
+            <span className="flex flex-col items-start gap-1">
+              <VersionStatusBadge status={version.status} />
+              {version.status === 'failed' && version.error ? (
+                <span className="max-w-md font-mono text-[11px] text-danger">
+                  {version.error}
+                </span>
+              ) : null}
+            </span>
+          ),
+        },
+        {
+          key: 'commit',
+          header: 'Commit',
+          cellClassName: cellClass('font-mono text-xs text-text-muted'),
+          cell: (version) => version.sha.slice(0, 7),
+        },
+        {
+          key: 'created',
+          header: 'Created',
+          cellClassName: cellClass('text-xs whitespace-nowrap text-text-faint'),
+          cell: (version) => <RelativeTime iso={version.created_at} />,
+        },
+      ]}
+    />
   );
 }
 

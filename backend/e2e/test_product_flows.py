@@ -22,12 +22,14 @@ from __future__ import annotations
 import io
 import tarfile
 import time
-from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import httpx
 import pytest
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 EXAMPLE = Path(__file__).resolve().parents[2] / "examples" / "first-run"
 
@@ -128,11 +130,12 @@ def _describe(run: dict[str, Any]) -> str:
 def _require_delete_refused(api: Any, workspace_id: str, error_code: str, *, force: bool) -> None:
     """Fail unless a workspace delete is a 409 carrying `error_code`, and the workspace survives it."""
     response = api.delete(f"/api/v1/workspaces/{workspace_id}", params={"force": "true"} if force else None)
-    body = response.json() if response.status_code == 409 else {}
-    assert response.status_code == 409 and body.get("error_code") == error_code, (
+    detail = (
         f"a {'force' if force else 'safe'} delete answered {response.status_code}, expected {error_code}: "
         f"{response.text[:400]}"
     )
+    assert response.status_code == 409, detail
+    assert response.json().get("error_code") == error_code, detail
     assert api.get(f"/api/v1/workspaces/{workspace_id}").status_code == 200, "a refused delete removed the workspace"
 
 

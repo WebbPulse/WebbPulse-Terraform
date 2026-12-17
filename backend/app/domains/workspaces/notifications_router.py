@@ -8,17 +8,18 @@ decides where a workspace's run details are sent. A webhook URL is never returne
 from __future__ import annotations
 
 import logging
-from typing import Any
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Path, status
 from webbpulse.identity.claims import AuthorizerClaims
 from webbpulse.ratelimit import RateLimiter
 
-from ...common.composition.settings import Settings, get_settings
-from ...common.core.auth import WORKSPACES_READ, WORKSPACES_WRITE, run_api_workspace_binding, scopes, sudo
-from ...common.core.auth import claims as auth_claims
-from ...common.core.variable_cipher import MasterKeyUnavailable
-from ...common.notifications import delivery, store
+from app.common.composition.settings import Settings, get_settings
+from app.common.core.auth import WORKSPACES_READ, WORKSPACES_WRITE, run_api_workspace_binding, scopes, sudo
+from app.common.core.auth import claims as auth_claims
+from app.common.core.variable_cipher import MasterKeyUnavailableError
+from app.common.notifications import delivery, store
+
 from . import service
 from .router import WorkspaceId
 from .schemas.notification import (
@@ -71,7 +72,7 @@ def _workspace(workspace_id: str) -> dict[str, Any]:
     """The workspace, or the 404."""
     try:
         return service.get_workspace(workspace_id)
-    except service.WorkspaceNotFound as error:
+    except service.WorkspaceNotFoundError as error:
         raise _no_workspace() from error
 
 
@@ -119,8 +120,9 @@ def list_notification_configurations(workspace_id: str = WorkspaceId) -> dict[st
 )
 def create_notification_configuration(
     payload: NotificationConfigurationCreate,
+    *,
     workspace_id: str = WorkspaceId,
-    current: AuthorizerClaims = Depends(auth_claims),
+    current: Annotated[AuthorizerClaims, Depends(auth_claims)],
 ) -> dict[str, Any]:
     """Add a notification configuration.
 
@@ -135,15 +137,15 @@ def create_notification_configuration(
     body["token"] = payload.token.get_secret_value() if payload.token is not None else None
     try:
         created = store.create_configuration(workspace_id, body)
-    except store.InvalidConfiguration as error:
+    except store.InvalidConfigurationError as error:
         raise _unprocessable(error) from error
-    except store.TooManyConfigurations as error:
+    except store.TooManyConfigurationsError as error:
         limit = store.MAX_CONFIGURATIONS_PER_WORKSPACE
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail=f"A workspace can hold at most {limit} notification configurations.",
         ) from error
-    except MasterKeyUnavailable as error:
+    except MasterKeyUnavailableError as error:
         raise _no_key() from error
     _record_change(current, "create", workspace_id, str(created["notification_id"]))
     return store.render(created)
@@ -160,7 +162,7 @@ def get_notification_configuration(
     """One notification configuration, with its last delivery."""
     try:
         return store.render(store.get_configuration(workspace_id, notification_id))
-    except store.NotificationNotFound as error:
+    except store.NotificationNotFoundError as error:
         raise _no_configuration() from error
 
 
@@ -171,9 +173,10 @@ def get_notification_configuration(
 )
 def update_notification_configuration(
     payload: NotificationConfigurationUpdate,
+    *,
     workspace_id: str = WorkspaceId,
     notification_id: str = NotificationId,
-    current: AuthorizerClaims = Depends(auth_claims),
+    current: Annotated[AuthorizerClaims, Depends(auth_claims)],
 ) -> dict[str, Any]:
     """Edit, enable or disable a notification configuration. An absent field is unchanged."""
     changes = payload.model_dump(exclude_unset=True)
@@ -183,11 +186,11 @@ def update_notification_configuration(
         changes["token"] = payload.token.get_secret_value() if payload.token is not None else None
     try:
         updated = store.update_configuration(workspace_id, notification_id, changes)
-    except store.NotificationNotFound as error:
+    except store.NotificationNotFoundError as error:
         raise _no_configuration() from error
-    except store.InvalidConfiguration as error:
+    except store.InvalidConfigurationError as error:
         raise _unprocessable(error) from error
-    except MasterKeyUnavailable as error:
+    except MasterKeyUnavailableError as error:
         raise _no_key() from error
     _record_change(current, "update", workspace_id, notification_id)
     return store.render(updated)
@@ -199,14 +202,15 @@ def update_notification_configuration(
     dependencies=[Depends(sudo(WORKSPACES_WRITE))],
 )
 def delete_notification_configuration(
+    *,
     workspace_id: str = WorkspaceId,
     notification_id: str = NotificationId,
-    current: AuthorizerClaims = Depends(auth_claims),
+    current: Annotated[AuthorizerClaims, Depends(auth_claims)],
 ) -> None:
     """Delete a notification configuration."""
     try:
         store.delete_configuration(workspace_id, notification_id)
-    except store.NotificationNotFound as error:
+    except store.NotificationNotFoundError as error:
         raise _no_configuration() from error
     _record_change(current, "delete", workspace_id, notification_id)
 
@@ -229,7 +233,7 @@ def verify_notification_configuration(
     workspace = _workspace(workspace_id)
     try:
         configuration = store.get_configuration(workspace_id, notification_id)
-    except store.NotificationNotFound as error:
+    except store.NotificationNotFoundError as error:
         raise _no_configuration() from error
     settings = get_settings()
     decision = _limiter(settings).check(notification_id, limit=VERIFY_LIMIT, window_seconds=VERIFY_WINDOW_SECONDS)

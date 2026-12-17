@@ -24,7 +24,7 @@ rather than this API's.
 from __future__ import annotations
 
 import os
-from typing import Annotated, Any, Final
+from typing import TYPE_CHECKING, Annotated, Any, Final
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Request, Response, status
 from fastapi.responses import JSONResponse
@@ -34,11 +34,10 @@ from webbpulse.identity.claims import AuthorizerClaims
 from webbpulse.identity.device_grant import DEVICE_GRANT_CLAIM
 from webbpulse.identity.scopes import FORBIDDEN_ERROR_CODE, bearer_credential, missing_scopes
 from webbpulse.identity.service import InvalidToken
-from webbpulse.identity.verifier import JwksVerifier
 from webbpulse.messages import forbidden
 
-from ...common.composition.settings import get_settings
-from ...common.core.auth import (
+from app.common.composition.settings import get_settings
+from app.common.core.auth import (
     REGISTRY_READ,
     RUN_TOKEN_TENANT,
     RUNNER_REGISTRY_SCOPE,
@@ -47,7 +46,14 @@ from ...common.core.auth import (
     device_grant_liveness,
     unauthenticated,
 )
+
 from . import providers, service
+
+if TYPE_CHECKING:
+    from webbpulse.identity.verifier import JwksVerifier
+
+JWT_SEPARATORS: Final = 2
+"""The dots in a compact JWT: header, payload and signature."""
 
 AUDIENCE_ENV: Final = "IDENTITY_AUDIENCE"
 """The browser session audience, set on every domain function by the identity module."""
@@ -112,7 +118,7 @@ async def registry_reader(request: Request) -> None:
     if is_run_registry_credential(request):
         return
     presented = bearer_credential(request)
-    if presented and not is_api_key(presented) and presented.count(".") == 2:
+    if presented and not is_api_key(presented) and presented.count(".") == JWT_SEPARATORS:
         current = access_token_claims(presented)
     else:
         current = await claims(request)
@@ -146,7 +152,7 @@ def list_versions(namespace: Segment, name: Segment, provider: Segment) -> dict[
     """The module's published versions, in the protocol's response shape."""
     try:
         versions = service.published_versions(namespace, name, provider)
-    except service.ModuleNotFound as error:
+    except service.RegistryModuleNotFoundError as error:
         raise _not_found(error) from error
     return {"modules": [{"versions": [{"version": version} for version in versions]}]}
 
@@ -161,7 +167,7 @@ def download(
     """A `204` whose `X-Terraform-Get` is a short lived presigned URL for the tarball."""
     try:
         url = service.download_url(namespace, name, provider, version)
-    except service.ModuleNotFound as error:
+    except service.RegistryModuleNotFoundError as error:
         raise _not_found(error) from error
     return Response(
         status_code=status.HTTP_204_NO_CONTENT,
@@ -183,7 +189,7 @@ def list_provider_versions(namespace: Segment, type: Segment) -> dict[str, Any]:
     """The provider's published versions with their protocols and platforms."""
     try:
         versions = providers.published_versions(namespace, type)
-    except providers.ProviderNotFound as error:
+    except providers.ProviderNotFoundError as error:
         raise _not_found(error) from error
     return {"versions": versions}
 
@@ -199,7 +205,7 @@ def download_provider(
     """The zip, checksum list, signature and signing key Terraform verifies one platform's build against."""
     try:
         body = providers.download(namespace, type, version, os, arch)
-    except providers.ProviderNotFound as error:
+    except providers.ProviderNotFoundError as error:
         raise _not_found(error) from error
     return JSONResponse(body, headers={"Cache-Control": "no-store"})
 

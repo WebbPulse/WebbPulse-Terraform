@@ -1,5 +1,6 @@
 /** The private registry: its modules and providers, with the way to connect each. */
 
+import { buttonVariants, Spinner, Table, Tabs } from '@webbpulse/ui';
 import { useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { usePolledQuery } from '@webbpulse/api-client/react';
@@ -8,9 +9,8 @@ import { useQueryAuth } from '@webbpulse/auth/react';
 import {
   api,
   type Module,
-  type ModuleList,
+  type ModuleVersionStatus,
   type Provider,
-  type ProviderList,
 } from '../../api';
 import {
   EmptyState,
@@ -18,13 +18,7 @@ import {
   INPUT_CLASS,
   PageHeader,
   RelativeTime,
-  Spinner,
-  Table,
-  Tabs,
-  Td,
-  Th,
-  Tr,
-  buttonClass,
+  cellClass,
   useIsAdmin,
 } from '../../components';
 import { MODULES_KEY, latestPublished, modulePagePath } from './moduleText';
@@ -34,6 +28,7 @@ import {
   providerPagePath,
 } from './providerText';
 import { VersionStatusBadge } from './VersionStatusBadge';
+import { contract } from '../../api/contract';
 
 type RegistryTab = 'modules' | 'providers';
 
@@ -45,53 +40,41 @@ export function Registry(): React.ReactElement {
   const tab: RegistryTab =
     search.get('tab') === 'providers' ? 'providers' : 'modules';
   const [filter, setFilter] = useState('');
-  const query = usePolledQuery<ModuleList>(
-    ({ signal }) => api.listModules({ signal }),
-    { intervalMs: 30_000, queryKey: MODULES_KEY, auth }
-  );
-  const providers = usePolledQuery<ProviderList>(
+  const query = usePolledQuery(({ signal }) => api.listModules({ signal }), {
+    parse: contract('ModuleList'),
+    intervalMs: 30_000,
+    queryKey: MODULES_KEY,
+    auth,
+  });
+  const providers = usePolledQuery(
     ({ signal }) => api.listProviders({ signal }),
-    { intervalMs: 30_000, queryKey: PROVIDERS_KEY, auth }
+    {
+      parse: contract('ProviderList'),
+      intervalMs: 30_000,
+      queryKey: PROVIDERS_KEY,
+      auth,
+    }
   );
   const active = tab === 'modules' ? query : providers;
   const connect = !isAdmin ? null : tab === 'modules' ? (
-    <Link to="/registry/new" className={buttonClass('primary')}>
+    <Link to="/registry/new" className={buttonVariants({ variant: 'primary' })}>
       Connect module
     </Link>
   ) : (
-    <Link to="/registry/providers/new" className={buttonClass('primary')}>
+    <Link
+      to="/registry/providers/new"
+      className={buttonVariants({ variant: 'primary' })}
+    >
       Connect provider
     </Link>
   );
 
-  return (
+  const panel = (
     <div className="space-y-5">
-      <PageHeader
-        title="Registry"
-        description="Private modules published from GitHub tags and providers published from signed GitHub releases."
-        meta={
-          active.isFetching && !active.isLoading ? (
-            <Spinner label={`Refreshing ${tab}`} className="size-3.5" />
-          ) : null
-        }
-        actions={connect}
-      />
-      <Tabs
-        label="Registry"
-        value={tab}
-        onChange={(next) => {
-          setFilter('');
-          setSearch(next === 'modules' ? {} : { tab: next }, { replace: true });
-        }}
-        tabs={[
-          { id: 'modules', label: 'Modules' },
-          { id: 'providers', label: 'Providers' },
-        ]}
-      />
       <ErrorNotice error={active.error} />
       {active.isLoading ? (
         <div className="flex items-center gap-2 text-sm text-text-faint">
-          <Spinner label={`Loading ${tab}`} className="size-4" />
+          <Spinner label={`Loading ${tab}`} size="sm" />
           {`Loading ${tab}`}
         </div>
       ) : tab === 'modules' ? (
@@ -106,6 +89,33 @@ export function Registry(): React.ReactElement {
       ) : providers.data === null ? null : (
         <ProviderTable providers={providers.data.providers} connect={connect} />
       )}
+    </div>
+  );
+
+  return (
+    <div className="space-y-5">
+      <PageHeader
+        title="Registry"
+        description="Private modules published from GitHub tags and providers published from signed GitHub releases."
+        meta={
+          active.isFetching && !active.isLoading ? (
+            <Spinner label={`Refreshing ${tab}`} size="sm" />
+          ) : null
+        }
+        actions={connect}
+      />
+      <Tabs
+        label="Registry"
+        value={tab}
+        onValueChange={(next) => {
+          setFilter('');
+          setSearch(next === 'modules' ? {} : { tab: next }, { replace: true });
+        }}
+        tabs={[
+          { value: 'modules', label: 'Modules', content: panel },
+          { value: 'providers', label: 'Providers', content: panel },
+        ]}
+      />
     </div>
   );
 }
@@ -128,61 +138,54 @@ function ProviderTable({
     );
   }
   return (
-    <Table label="Providers">
-      <thead>
-        <tr>
-          <Th>Provider</Th>
-          <Th>Latest version</Th>
-          <Th>Repository</Th>
-          <Th>Published</Th>
-        </tr>
-      </thead>
-      <tbody>
-        {providers.map((provider) => {
-          const latest = latestPublishedProvider(provider.versions);
-          const newest = provider.versions[0] ?? null;
-          return (
-            <Tr key={provider.source}>
-              <Td>
-                <Link
-                  to={providerPagePath(provider)}
-                  className="font-medium text-text-strong hover:text-accent hover:underline"
-                >
-                  {provider.type}
-                </Link>
-                <p className="font-mono text-xs text-text-faint">
-                  {provider.namespace}
-                </p>
-              </Td>
-              <Td>
-                <span className="inline-flex items-center gap-2">
-                  {latest === null ? (
-                    <span className="text-xs text-text-faint">
-                      None published
-                    </span>
-                  ) : (
-                    <span className="font-mono text-xs text-text">
-                      {latest.version}
-                    </span>
-                  )}
-                  {newest !== null && newest.status !== 'published' ? (
-                    <VersionStatusBadge status={newest.status} />
-                  ) : null}
-                </span>
-              </Td>
-              <Td className="font-mono text-xs text-text-muted">
-                {provider.vcs_repo}
-              </Td>
-              <Td className="text-xs whitespace-nowrap text-text-faint">
-                {latest?.published_at ? (
-                  <RelativeTime iso={latest.published_at} />
-                ) : null}
-              </Td>
-            </Tr>
-          );
-        })}
-      </tbody>
-    </Table>
+    <Table
+      label="Providers"
+      rows={providers}
+      rowKey={(provider) => provider.source}
+      columns={[
+        {
+          key: 'provider',
+          header: 'Provider',
+          cell: (provider) => (
+            <>
+              <Link
+                to={providerPagePath(provider)}
+                className="font-medium text-text-strong hover:text-accent hover:underline"
+              >
+                {provider.type}
+              </Link>
+              <p className="font-mono text-xs text-text-faint">
+                {provider.namespace}
+              </p>
+            </>
+          ),
+        },
+        {
+          key: 'latest',
+          header: 'Latest version',
+          cell: (provider) => (
+            <LatestVersion
+              latest={latestPublishedProvider(provider.versions)}
+              newest={provider.versions[0] ?? null}
+            />
+          ),
+        },
+        {
+          key: 'repository',
+          header: 'Repository',
+          cellClassName: cellClass('font-mono text-xs text-text-muted'),
+          cell: (provider) => provider.vcs_repo,
+        },
+        {
+          key: 'published',
+          header: 'Published',
+          cellClassName: cellClass('text-xs whitespace-nowrap text-text-faint'),
+          cell: (provider) => (
+            <PublishedAt latest={latestPublishedProvider(provider.versions)} />
+          ),
+        },
+      ]}
+    />
   );
 }
 
@@ -238,69 +241,102 @@ function ModuleTable({
           No modules match that filter.
         </p>
       ) : (
-        <Table label="Modules">
-          <thead>
-            <tr>
-              <Th>Module</Th>
-              <Th>Provider</Th>
-              <Th>Latest version</Th>
-              <Th>Repository</Th>
-              <Th>Published</Th>
-            </tr>
-          </thead>
-          <tbody>
-            {shown.map((module) => (
-              <ModuleRow key={module.source} module={module} />
-            ))}
-          </tbody>
-        </Table>
+        <Table
+          label="Modules"
+          rows={shown}
+          rowKey={(module) => module.source}
+          columns={[
+            {
+              key: 'module',
+              header: 'Module',
+              cell: (module) => (
+                <>
+                  <Link
+                    to={modulePagePath(module)}
+                    className="font-medium text-text-strong hover:text-accent hover:underline"
+                  >
+                    {module.name}
+                  </Link>
+                  <p className="font-mono text-xs text-text-faint">
+                    {module.namespace}
+                  </p>
+                </>
+              ),
+            },
+            {
+              key: 'provider',
+              header: 'Provider',
+              cell: (module) => (
+                <span className="rounded border border-line bg-raised px-1.5 py-0.5 font-mono text-[11px] text-text-muted">
+                  {module.provider}
+                </span>
+              ),
+            },
+            {
+              key: 'latest',
+              header: 'Latest version',
+              cell: (module) => (
+                <LatestVersion
+                  latest={latestPublished(module.versions)}
+                  newest={module.versions[0] ?? null}
+                />
+              ),
+            },
+            {
+              key: 'repository',
+              header: 'Repository',
+              cellClassName: cellClass('font-mono text-xs text-text-muted'),
+              cell: (module) =>
+                module.vcs_repo ?? (
+                  <span className="font-sans">Not connected</span>
+                ),
+            },
+            {
+              key: 'published',
+              header: 'Published',
+              cellClassName: cellClass(
+                'text-xs whitespace-nowrap text-text-faint'
+              ),
+              cell: (module) => (
+                <PublishedAt latest={latestPublished(module.versions)} />
+              ),
+            },
+          ]}
+        />
       )}
     </div>
   );
 }
 
-/** One module: its name, provider, newest version and repository. */
-function ModuleRow({ module }: { module: Module }): React.ReactElement {
-  const latest = latestPublished(module.versions);
-  const newest = module.versions[0] ?? null;
+/** The newest published version, flagged when a newer one is not published yet. */
+function LatestVersion({
+  latest,
+  newest,
+}: {
+  latest: { version: string } | null;
+  newest: { status: ModuleVersionStatus } | null;
+}): React.ReactElement {
   return (
-    <Tr>
-      <Td>
-        <Link
-          to={modulePagePath(module)}
-          className="font-medium text-text-strong hover:text-accent hover:underline"
-        >
-          {module.name}
-        </Link>
-        <p className="font-mono text-xs text-text-faint">{module.namespace}</p>
-      </Td>
-      <Td>
-        <span className="rounded border border-line bg-raised px-1.5 py-0.5 font-mono text-[11px] text-text-muted">
-          {module.provider}
-        </span>
-      </Td>
-      <Td>
-        <span className="inline-flex items-center gap-2">
-          {latest === null ? (
-            <span className="text-xs text-text-faint">None published</span>
-          ) : (
-            <span className="font-mono text-xs text-text">
-              {latest.version}
-            </span>
-          )}
-          {newest !== null && newest.status !== 'published' ? (
-            <VersionStatusBadge status={newest.status} />
-          ) : null}
-        </span>
-      </Td>
-      <Td className="font-mono text-xs text-text-muted">
-        {module.vcs_repo ?? <span className="font-sans">Not connected</span>}
-      </Td>
-      <Td className="text-xs whitespace-nowrap text-text-faint">
-        {latest?.published_at ? (
-          <RelativeTime iso={latest.published_at} />
-        ) : null}
-      </Td>
-    </Tr>
+    <span className="inline-flex items-center gap-2">
+      {latest === null ? (
+        <span className="text-xs text-text-faint">None published</span>
+      ) : (
+        <span className="font-mono text-xs text-text">{latest.version}</span>
+      )}
+      {newest !== null && newest.status !== 'published' ? (
+        <VersionStatusBadge status={newest.status} />
+      ) : null}
+    </span>
   );
+}
+
+/** When the newest published version was published, or nothing. */
+function PublishedAt({
+  latest,
+}: {
+  latest: { published_at?: string | null } | null;
+}): React.ReactElement | null {
+  return latest?.published_at ? (
+    <RelativeTime iso={latest.published_at} />
+  ) : null;
 }

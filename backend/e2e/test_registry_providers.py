@@ -19,13 +19,15 @@ from __future__ import annotations
 import os
 import subprocess
 import time
-from collections.abc import Callable, Iterator
-from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import httpx
 import pytest
 from terraform_cli import find_or_fetch_terraform
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Iterator
+    from pathlib import Path
 
 REGISTRY_HOST = "staging.terraform.webbpulse.com"
 API_HOST = "api.staging.terraform.webbpulse.com"
@@ -140,7 +142,9 @@ def test_the_protocol_serves_versions_and_a_signed_download(published: dict[str,
     assert download.status_code == 200
     body = download.json()
     assert body["filename"] == f"terraform-provider-{TYPE}_{VERSION}_linux_amd64.zip"
-    assert body["shasums_url"] and body["shasums_signature_url"] and body["download_url"]
+    assert body["shasums_url"]
+    assert body["shasums_signature_url"]
+    assert body["download_url"]
     keys = body["signing_keys"]["gpg_public_keys"]
     assert [key["key_id"] for key in keys] == [published["key_id"]]
     assert keys[0]["ascii_armor"].startswith("-----BEGIN PGP PUBLIC KEY BLOCK-----")
@@ -165,7 +169,7 @@ def test_terraform_init_installs_the_signed_provider(
     env = {name: value for name, value in os.environ.items() if not name.startswith("TF_")}
     env.update({"TF_CLI_CONFIG_FILE": str(config), "TF_IN_AUTOMATION": "1", TOKEN_VARIABLE: read_key})
 
-    result = subprocess.run(
+    result = subprocess.run(  # noqa: S603
         [terraform_binary, "init", "-input=false", "-no-color"],
         cwd=workdir,
         env=env,
@@ -188,11 +192,13 @@ def _session_token(api: Any) -> str:
     """The signed-in user's current access token, refreshed by its source when one is set."""
     source = getattr(api, "token_source", None)
     token = source.bearer_token() if source is not None else getattr(api, "token", None)
-    assert token and not str(token).startswith("wpk_"), "the run's client holds no session token"
+    assert token, "the run's client holds no session token"
+    assert not str(token).startswith("wpk_"), "the run's client holds an API key, not a session token"
     return str(token)
 
 
-def test_a_session_token_downloads_the_provider(published: dict[str, Any], api: Any) -> None:
+@pytest.mark.usefixtures("published")
+def test_a_session_token_downloads_the_provider(api: Any) -> None:
     """A person's own access token, not only a key, reads the protocol and the checksum list."""
     token = _session_token(api)
     versions = _get(f"{PROTOCOL_URL}/versions", token)
@@ -223,7 +229,7 @@ def test_terraform_providers_lock_records_both_hash_schemes(
     env = {name: value for name, value in os.environ.items() if not name.startswith("TF_")}
     env.update({"TF_CLI_CONFIG_FILE": str(config), "TF_IN_AUTOMATION": "1", TOKEN_VARIABLE: read_key})
 
-    result = subprocess.run(
+    result = subprocess.run(  # noqa: S603
         [terraform_binary, "providers", "lock", "-no-color", *(f"-platform={platform}" for platform in wanted)],
         cwd=workdir,
         env=env,

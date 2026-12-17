@@ -22,7 +22,7 @@ def events_client(settings):
 def released(monkeypatch):
     """Record every run id the consumer drops from the semaphore."""
     calls: list[str] = []
-    monkeypatch.setattr(runs_service, "release_semaphore", lambda run_id, settings=None: calls.append(run_id))
+    monkeypatch.setattr(runs_service, "release_semaphore", lambda run_id, **_kwargs: calls.append(run_id))
     return calls
 
 
@@ -59,7 +59,8 @@ def test_a_live_run_whose_execution_failed_is_errored(events_client, created_run
     assert released == [run_id]
 
 
-def test_an_execution_stopped_by_cancel_cancels_the_run(events_client, created_run, released):
+@pytest.mark.usefixtures("released")
+def test_an_execution_stopped_by_cancel_cancels_the_run(events_client, created_run):
     run_id = created_run["run_id"]
 
     post_batch(events_client, message(run_id, "ABORTED", execution_endings.CANCELLED_ERROR))

@@ -12,12 +12,16 @@ import argparse
 import os
 import sys
 from pathlib import Path
-from typing import Sequence
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from create_user import PASSWORD_VARIABLE, create_user  # noqa: E402
+from typing import TYPE_CHECKING
+
+from create_user import CREDENTIAL_VARIABLE, create_user
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
 
 LOCAL_ENVIRONMENT = "local"
 
@@ -33,7 +37,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     """Seed the user and return 0, or print why nothing was written and return 1."""
     arguments = _parse(argv)
 
-    from app.common.config import get_settings
+    from app.common.config import get_settings  # noqa: PLC0415
 
     settings = get_settings()
     resolved = settings.ENVIRONMENT.strip().lower()
@@ -44,9 +48,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
         return 1
 
-    password = os.environ.get(PASSWORD_VARIABLE, "")
+    password = os.environ.get(CREDENTIAL_VARIABLE, "")
     if not password:
-        print(f"{PASSWORD_VARIABLE} must be set. Nothing was written.", file=sys.stderr)
+        print(f"{CREDENTIAL_VARIABLE} must be set. Nothing was written.", file=sys.stderr)
         return 1
 
     user_id = create_user(arguments.email.strip(), password, settings)

@@ -30,10 +30,28 @@ One that cannot merge, whose archive the repack refuses, or that fails its last
 receive before the dead letter queue gets a failing check on its head for each such
 workspace, and a failing aggregate, rather than leaving the check "expected".
 
+A pull request whose base branch no bound workspace plans, but which is the branch
+of another open pull request, is a stacked pull request. It plans on the branch its
+whole stack targets, recorded on the upload as `plan_base`: the native stack's base
+GitHub sends as `stack_base` when a bound workspace plans that branch, otherwise the
+end of its base chain, walked through the open pull requests below it up to
+`MAX_STACK_DEPTH`, when a bound workspace plans that end. What it plans is still its
+own merge commit, its head merged into its own base, which already carries the pull
+requests below it, with its own changed paths, reported on its own head. A chain
+that ends nowhere planned, runs too deep or loops, or cannot be read is recorded on
+the upload instead, so reporting concludes its aggregate neutral, naming the chain,
+rather than a green "No runs needed" that reads like a passed plan.
+
 A pull request moved to another base branch is planned again like a new push to it,
 and every bound workspace the new base no longer plans has its check on the head
 replaced by a neutral one saying so, so no result planned against the old base is
 left standing.
+
+A re-run of one of the App's checks arrives as a pull request message naming the
+check. It plans the head again on a fresh upload, scoped to one workspace when a
+workspace check was re-run, and the older plans of that head are superseded the way a
+new commit supersedes them. A head the pull request has moved past is not planned:
+the re-run check concludes neutral, naming the new head.
 
 The upload id is derived from the delivery id, so a redelivered message lands on
 the same record and the same key, and one already written is not written again.
@@ -47,24 +65,37 @@ import logging
 import tempfile
 import time
 from collections.abc import Callable, Iterable, Mapping
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Final, Optional
+from typing import TYPE_CHECKING, Any, Final
 
+import boto3
 from boto3.dynamodb.conditions import Attr
+from botocore.exceptions import ClientError
 from webbpulse.dynamodb import ConditionFailed
 from webbpulse.integrations.github import CheckRunOutput, GitHubError, PullRequest
 
-from ....common.composition.settings import Settings, get_settings
-from ....common.db import repositories
-from ....common.github import repack as shared_repack
-from ....common.github.archive import TarballUnavailable, download_tarball
-from ....common.github.repack import ArchiveRejected
-from ....common.github.webhooks import PUSH, WEBHOOK_KIND, parse_message
-from ....common.workspaces import vcs as workspace_vcs
-from .. import reporting
-from ..vcs import INGEST_CONTENT_TYPE, RECORD_TTL, UPLOAD_ID_PREFIX, crockford, ingest_key
+from app.common.composition.settings import Settings, get_settings
+from app.common.db import repositories
+from app.common.github import repack as shared_repack
+from app.common.github.archive import TarballUnavailableError, download_tarball
+from app.common.github.repack import ArchiveRejectedError
+from app.common.github.webhooks import PUSH, WEBHOOK_KIND, parse_message
+from app.common.workspaces import vcs as workspace_vcs
+from app.domains.runs import reporting
+from app.domains.runs.vcs import (
+    INGEST_CONTENT_TYPE,
+    PULL_REQUEST_EVENT,
+    RECORD_TTL,
+    UPLOAD_ID_PREFIX,
+    crockford,
+    ingest_key,
+)
+
 from . import ingest
+
+if TYPE_CHECKING:
+    from mypy_boto3_s3.client import S3Client
 
 _log = logging.getLogger(__name__)
 
@@ -85,6 +116,9 @@ EXHAUSTED_REASON: Final = "The delivery failed on every attempt ({error}) and wa
 MERGEABLE_ATTEMPTS: Final = 4
 MERGEABLE_WAIT_SECONDS: Final = 2.0
 
+MAX_STACK_DEPTH: Final = 10
+"""How many open pull requests below one the base chain walk follows before giving up."""
+
 RESERVED_PARTS: Final = frozenset({".webbpulse"})
 """Top level directories the repack writes itself, so a repository's own are left out."""
 
@@ -97,15 +131,18 @@ BASE_CHANGED_OUTPUT: Final = CheckRunOutput(
 )
 """What a workspace's check says once the pull request's new base no longer plans it."""
 
+MOVED_ON_TITLE: Final = "Pull request has moved on"
+"""What a re-run check says when its commit is no longer the pull request's head."""
+
 sleep: Callable[[float], None] = time.sleep
 """How the merge state wait pauses. The seam the tests replace."""
 
 
-class MergeStatePending(Exception):
+class MergeStatePendingError(Exception):
     """GitHub has not computed the pull request's merge commit yet, so the message is retried."""
 
 
-class Unmergeable(Exception):
+class UnmergeableError(Exception):
     """The pull request conflicts with its base, so GitHub has no merge commit to plan."""
 
 
@@ -116,7 +153,7 @@ def upload_id_for(delivery: str) -> str:
 
 def _record(upload_id: str, message: Mapping[str, Any], resolved: Mapping[str, Any]) -> dict[str, Any]:
     """The ingest record one delivery writes, shaped like the workflow's."""
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     received = int(message.get("received_at_ms") or now.timestamp() * 1000)
     item: dict[str, Any] = {
         "upload_id": upload_id,
@@ -132,7 +169,7 @@ def _record(upload_id: str, message: Mapping[str, Any], resolved: Mapping[str, A
         "actor": str(message["actor"]),
         "installation_id": int(message["installation_id"]),
         "size_bytes": 0,
-        "created_at": datetime.fromtimestamp(received / 1000, timezone.utc).isoformat(),
+        "created_at": datetime.fromtimestamp(received / 1000, UTC).isoformat(),
         "created_at_ms": received,
         "expires_at": int((now + RECORD_TTL).timestamp()),
     }
@@ -141,18 +178,18 @@ def _record(upload_id: str, message: Mapping[str, Any], resolved: Mapping[str, A
     else:
         item["pr_number"] = int(message["pr_number"])
         item["head_sha"] = str(resolved["head_sha"])
-        for field in ("base_sha", "base_branch", "default_branch"):
+        for field in ("base_sha", "base_branch", "default_branch", "rerun_check", "rerun_workspace"):
             if message.get(field):
                 item[field] = str(message[field])
     return item
 
 
-def _settled_pull(reader: reporting.GitHubReader, message: Mapping[str, Any]) -> Optional[PullRequest]:
+def _settled_pull(reader: reporting.GitHubReader, message: Mapping[str, Any]) -> PullRequest | None:
     """The pull request once its merge state has settled, or `None` when this delivery is moot.
 
     Raises:
-        MergeStatePending: GitHub is still computing the merge commit.
-        Unmergeable: The pull request conflicts with its base.
+        MergeStatePendingError: GitHub is still computing the merge commit.
+        UnmergeableError: The pull request conflicts with its base.
     """
     number = int(message["pr_number"])
     for attempt in range(MERGEABLE_ATTEMPTS):
@@ -162,15 +199,17 @@ def _settled_pull(reader: reporting.GitHubReader, message: Mapping[str, Any]) ->
         if (pull.state or "open") != "open":
             return None
         if pull.mergeable is False:
-            raise Unmergeable(f"pull request {number} cannot merge")
+            msg = f"pull request {number} cannot merge"
+            raise UnmergeableError(msg)
         if pull.mergeable is True and pull.merge_commit_sha:
             return pull
         if attempt + 1 < MERGEABLE_ATTEMPTS:
             sleep(MERGEABLE_WAIT_SECONDS)
-    raise MergeStatePending(f"pull request {number} has no merge commit yet")
+    msg = f"pull request {number} has no merge commit yet"
+    raise MergeStatePendingError(msg)
 
 
-def _pull_paths(reader: reporting.GitHubReader, number: int) -> Optional[list[str]]:
+def _pull_paths(reader: reporting.GitHubReader, number: int) -> list[str] | None:
     """The paths a pull request changes, or `None` for every path once the listing is capped."""
     files = reader.client.list_pull_request_files(
         reader.repository, number, max_pages=reporting.MAX_PAGES, installation_id=reader.installation
@@ -185,12 +224,12 @@ def _pull_paths(reader: reporting.GitHubReader, number: int) -> Optional[list[st
     return sorted(path for path in paths if path)
 
 
-def resolve(reader: reporting.GitHubReader, message: Mapping[str, Any]) -> Optional[dict[str, Any]]:
+def resolve(reader: reporting.GitHubReader, message: Mapping[str, Any]) -> dict[str, Any] | None:
     """The commit to plan, the head it reports on and the changed paths, or `None` to drop the delivery.
 
     Raises:
-        MergeStatePending: GitHub is still computing the pull request's merge commit.
-        Unmergeable: The pull request conflicts with its base.
+        MergeStatePendingError: GitHub is still computing the pull request's merge commit.
+        UnmergeableError: The pull request conflicts with its base.
     """
     if message["event"] == PUSH:
         return {"sha": str(message["sha"]), "head_sha": None, "paths": message.get("paths")}
@@ -204,23 +243,159 @@ def resolve(reader: reporting.GitHubReader, message: Mapping[str, Any]) -> Optio
     }
 
 
-def _runs_on(workspace: Mapping[str, Any], upload: Mapping[str, Any], paths: Optional[list[str]]) -> bool:
+def _runs_on(workspace: Mapping[str, Any], upload: Mapping[str, Any], paths: list[str] | None) -> bool:
     """Whether a bound workspace would run on this upload, by the ingest consumer's own rules."""
-    return ingest._eligible(workspace, upload) and ingest.triggered(  # pyright: ignore[reportPrivateUsage]
+    return ingest._eligible(workspace, upload) and ingest.triggered(  # noqa: SLF001
         workspace, upload, paths
     )
 
 
-def _matched(workspaces: Iterable[Mapping[str, Any]], upload: Mapping[str, Any], paths: Optional[list[str]]) -> bool:
+def _matched(workspaces: Iterable[Mapping[str, Any]], upload: Mapping[str, Any], paths: list[str] | None) -> bool:
     """Whether any bound workspace would run on this upload, by the ingest consumer's own rules."""
     return any(_runs_on(workspace, upload, paths) for workspace in workspaces)
+
+
+def _plans_into(workspaces: Iterable[Mapping[str, Any]], upload: Mapping[str, Any], branch: str) -> bool:
+    """Whether any bound workspace plans a pull request into `branch`, by the ingest consumer's own rules."""
+    retargeted = {**upload, "plan_base": branch}
+    return any(
+        ingest._eligible(workspace, retargeted)  # noqa: SLF001
+        for workspace in workspaces
+    )
+
+
+def _open_pull_with_head(reader: reporting.GitHubReader, branch: str) -> PullRequest | None:
+    """The open pull request whose head is `branch` in the reader's repository, or `None` when there is none.
+
+    The branch's tip commit belongs to that pull request, so the pull requests GitHub
+    lists for the tip are searched for an open one headed by the branch.
+
+    Raises:
+        GitHubError: GitHub refused a read.
+        ValueError: The branch is not a name GitHub can be asked about.
+    """
+    tip = reader.client.get_commit(reader.repository, branch, installation_id=reader.installation)
+    listed = reader.client.list_commit_pull_requests(
+        reader.repository, tip.sha, max_pages=1, installation_id=reader.installation
+    )
+    return next((pull for pull in listed if pull.state == "open" and pull.head_ref == branch), None)
+
+
+def stack_below(
+    reader: reporting.GitHubReader, workspaces: Iterable[Mapping[str, Any]], upload: Mapping[str, Any]
+) -> reporting.PullRequestStack | None:
+    """The base chain of a pull request no bound workspace plans, or `None` when it is not stacked.
+
+    From the pull request's base branch, each branch that is an open pull request's
+    head is followed to that pull request's base, until a branch some bound workspace
+    plans, a branch no open pull request is headed by, `MAX_STACK_DEPTH` hops or a
+    loop. A GitHub refusal ends the walk as unreadable rather than as not stacked, so
+    a stack is never reported as needing no runs because a read failed.
+
+    Args:
+        reader: The App reader on the pull request's repository.
+        workspaces: The workspaces bound to the repository.
+        upload: The pull request's ingest record, naming its number and base branch.
+
+    Returns:
+        The chain, or `None` for a push, an unbound repository, a base some workspace
+        plans, or a base that is no open pull request's branch.
+    """
+    bound = list(workspaces)
+    branch = str(upload.get("base_branch") or "")
+    if upload.get("event") != PULL_REQUEST_EVENT or not bound or not branch or _plans_into(bound, upload, branch):
+        return None
+    below: list[reporting.StackLink] = []
+    seen = {int(upload["pr_number"])}
+    for _ in range(MAX_STACK_DEPTH):
+        try:
+            pull = _open_pull_with_head(reader, branch)
+        except (GitHubError, ValueError) as error:
+            _log.warning(
+                "Could not read a pull request's base chain.",
+                extra={"event": "runs.webhook.stack_unreadable", "branch": branch, "error_type": type(error).__name__},
+            )
+            return {"below": below, "ends_at": branch, "outcome": "unreadable"}
+        if pull is None:
+            return {"below": below, "ends_at": branch, "outcome": "untracked"} if below else None
+        if pull.number in seen:
+            return {"below": below, "ends_at": branch, "outcome": "too_deep"}
+        seen.add(pull.number)
+        below.append({"number": pull.number, "branch": branch})
+        branch = pull.base_ref
+        if _plans_into(bound, upload, branch):
+            return {"below": below, "ends_at": branch, "outcome": "tracked"}
+    return {"below": below, "ends_at": branch, "outcome": "too_deep"}
+
+
+def plan_on_stack(
+    reader: reporting.GitHubReader,
+    workspaces: Iterable[Mapping[str, Any]],
+    upload: dict[str, Any],
+    stack_base: str | None,
+) -> None:
+    """Point a stacked pull request's upload at the branch its stack targets, or record why it cannot plan.
+
+    A native stack's base wins when a bound workspace plans it, and costs no read.
+    Otherwise the base chain is walked: one ending at a branch a bound workspace plans
+    sets `plan_base` to it, and any other ending is recorded as `stack` for the neutral
+    aggregate. A pull request whose own base some workspace plans is left alone.
+
+    Args:
+        reader: The App reader on the pull request's repository.
+        workspaces: The workspaces bound to the repository.
+        upload: The pull request's ingest record, updated in place.
+        stack_base: The branch GitHub says the pull request's native stack targets, if any.
+    """
+    bound = list(workspaces)
+    if upload.get("event") != PULL_REQUEST_EVENT:
+        return
+    base = str(upload.get("base_branch") or "")
+    if stack_base and stack_base != base and _plans_into(bound, upload, stack_base):
+        upload["plan_base"] = stack_base
+        return
+    stack = stack_below(reader, bound, upload)
+    if stack is None:
+        return
+    if stack["outcome"] == "tracked":
+        upload["plan_base"] = stack["ends_at"]
+        return
+    upload["stack"] = stack
+
+
+def retire_old_base_plans(
+    workspaces: Iterable[Mapping[str, Any]],
+    upload: Mapping[str, Any],
+    paths: list[str] | None,
+    *,
+    settings: Settings,
+) -> list[str]:
+    """Retire the pull request's plans on every bound workspace its new base no longer plans.
+
+    A plan the old base started would otherwise finish later and post its check and an
+    aggregate built from the old base's runs onto the head, over what the new base reports.
+
+    Args:
+        workspaces: The workspaces bound to the repository.
+        upload: The pull request's ingest record, naming its new base and its head.
+        paths: The paths the pull request changes, or `None` for every path.
+        settings: The environment's settings.
+
+    Returns:
+        The ids of the runs retired.
+    """
+    retired: list[str] = []
+    for workspace in workspaces:
+        if not _runs_on(workspace, upload, paths):
+            retired.extend(ingest.retire_base_plans(str(workspace["workspace_id"]), upload, settings=settings))
+    return retired
 
 
 def retire_unplanned(
     reader: reporting.GitHubReader,
     workspaces: Iterable[Mapping[str, Any]],
     upload: Mapping[str, Any],
-    paths: Optional[list[str]],
+    paths: list[str] | None,
 ) -> list[str]:
     """Conclude neutral the check of every bound workspace a pull request's new base no longer plans.
 
@@ -268,6 +443,51 @@ def retire_unplanned(
     return retired
 
 
+def report_moved_on(reader: reporting.GitHubReader, message: Mapping[str, Any]) -> bool:
+    """Conclude a re-run check neutral when its commit is no longer the open pull request's head.
+
+    GitHub never reopens a completed check run, so a new completed check of the same
+    name carries the neutral conclusion and the one re-run is retired to point at it.
+    A closed pull request, or one whose head is still the commit, is left alone.
+
+    Args:
+        reader: The App reader on the pull request's repository.
+        message: The parsed re-run delivery, naming the check and the commit it ran on.
+
+    Returns:
+        True when the check was concluded neutral.
+
+    Raises:
+        GitHubError: GitHub refused a read or a write, so SQS retries.
+    """
+    head = str(message["head_sha"])
+    name = str(message["rerun_check"])
+    pull = reader.client.get_pull_request(
+        reader.repository, int(message["pr_number"]), installation_id=reader.installation
+    )
+    if (pull.state or "open") != "open" or pull.head_sha == head:
+        return False
+    existing = reporting.find_check_run(reader, head, name, None)
+    reader.client.create_check_run(
+        reader.repository,
+        name=name,
+        head_sha=head,
+        status="completed",
+        conclusion="neutral",
+        output=CheckRunOutput(
+            title=MOVED_ON_TITLE,
+            summary=(
+                f"Pull request #{message['pr_number']} has moved on to {pull.head_sha[:7]}, "
+                f"so {head[:7]} is not planned again. Its checks on the new head are the ones that count."
+            ),
+        ),
+        installation_id=reader.installation,
+    )
+    if existing is not None:
+        reporting.retire_check_run(reader, existing[0])
+    return True
+
+
 def _pull_request_upload(upload_id: str, message: Mapping[str, Any]) -> dict[str, Any]:
     """The upload a pull request delivery names before any commit is resolved, reporting on its head."""
     upload: dict[str, Any] = {
@@ -281,6 +501,8 @@ def _pull_request_upload(upload_id: str, message: Mapping[str, Any]) -> dict[str
     for field in ("base_branch", "default_branch"):
         if message.get(field):
             upload[field] = str(message[field])
+    if message.get("stack_base"):
+        upload["plan_base"] = str(message["stack_base"])
     return upload
 
 
@@ -348,7 +570,7 @@ def _tracked(workspaces: Iterable[Mapping[str, Any]], branch: str) -> bool:
     return any(str(workspace.get("tracked_branch") or "") == branch for workspace in workspaces if branch)
 
 
-def repack(source: Path, target: Path, paths: Optional[list[str]]) -> None:
+def repack(source: Path, target: Path, paths: list[str] | None) -> None:
     """Rewrite GitHub's archive into the layout the runner unpacks.
 
     The top level `owner-repo-sha/` directory is stripped so the configuration sits
@@ -357,7 +579,7 @@ def repack(source: Path, target: Path, paths: Optional[list[str]]) -> None:
     count and unpacked size limits are the registry's.
 
     Raises:
-        ArchiveRejected: A path escapes the root or a limit is passed.
+        ArchiveRejectedError: A path escapes the root or a limit is passed.
     """
     listing = ("*\n" if paths is None else "".join(f"{path}\n" for path in paths)).encode()
     shared_repack.repack(
@@ -371,17 +593,13 @@ def repack(source: Path, target: Path, paths: Optional[list[str]]) -> None:
     )
 
 
-def _s3(settings: Settings) -> Any:
+def _s3(settings: Settings) -> S3Client:
     """An S3 client. Imported late so nothing connects at import."""
-    import boto3
-
     return boto3.client("s3", region_name=settings.AWS_REGION_NAME or None, endpoint_url=settings.s3_endpoint_url)
 
 
 def _object_exists(key: str, settings: Settings) -> bool:
     """Whether the ingest object is already in the artifacts bucket."""
-    from botocore.exceptions import ClientError
-
     try:
         _s3(settings).head_object(Bucket=settings.ARTIFACTS_BUCKET, Key=key)
     except ClientError:
@@ -398,9 +616,7 @@ def _put_record(item: Mapping[str, Any], settings: Settings) -> bool:
     return True
 
 
-def _ingest(
-    reader: reporting.GitHubReader, item: dict[str, Any], paths: Optional[list[str]], settings: Settings
-) -> None:
+def _ingest(reader: reporting.GitHubReader, item: dict[str, Any], paths: list[str] | None, settings: Settings) -> None:
     """Fetch, repack and upload the configuration, then write the record the ingest consumer reads.
 
     The record goes in before the object, since the object's arrival is what starts
@@ -435,7 +651,18 @@ def _ingest(
         )
 
 
-def handle_record(record: Mapping[str, Any], *, settings: Settings | None = None) -> Optional[str]:
+def _bound_workspaces(message: Mapping[str, Any], settings: Settings) -> list[dict[str, Any]]:
+    """The workspaces bound to the delivery's repository, recording its id on any that lack it."""
+    bound = workspace_vcs.bound_workspaces(str(message["repo"]), str(message["repository_id"]), settings=settings)
+    for workspace in bound:
+        if workspace.get("vcs_repository_id") is None:
+            workspace_vcs.record_repository_id(
+                str(workspace["workspace_id"]), str(message["repository_id"]), settings=settings
+            )
+    return bound
+
+
+def handle_record(record: Mapping[str, Any], *, settings: Settings | None = None) -> str | None:
     """Ingest one queued delivery. Returns the upload id, or `None` when it was dropped.
 
     On the queue's last receive a failure first fails the checks of every workspace
@@ -443,9 +670,9 @@ def handle_record(record: Mapping[str, Any], *, settings: Settings | None = None
     dead letter queue.
 
     Raises:
-        MalformedDelivery: The body is not a usable `github_webhook` message.
-        MergeStatePending: A pull request's merge commit is not ready, so SQS retries.
-        TarballUnavailable: The archive could not be fetched, so SQS retries.
+        MalformedDeliveryError: The body is not a usable `github_webhook` message.
+        MergeStatePendingError: A pull request's merge commit is not ready, so SQS retries.
+        TarballUnavailableError: The archive could not be fetched, so SQS retries.
         GitHubError: GitHub failed a read, so SQS retries.
     """
     resolved_settings = settings or get_settings()
@@ -461,12 +688,12 @@ def handle_record(record: Mapping[str, Any], *, settings: Settings | None = None
         raise
 
 
-def _handle(message: Mapping[str, Any], upload_id: str, resolved_settings: Settings) -> Optional[str]:
+def _handle(message: Mapping[str, Any], upload_id: str, resolved_settings: Settings) -> str | None:  # noqa: PLR0911, C901
     """Ingest one parsed delivery. Returns the upload id, or `None` when it was dropped.
 
     Raises:
-        MergeStatePending: A pull request's merge commit is not ready, so SQS retries.
-        TarballUnavailable: The archive could not be fetched, so SQS retries.
+        MergeStatePendingError: A pull request's merge commit is not ready, so SQS retries.
+        TarballUnavailableError: The archive could not be fetched, so SQS retries.
         GitHubError: GitHub failed a read, so SQS retries.
     """
     extra: dict[str, Any] = {"upload_id": upload_id, "delivery": message["delivery"], "repository": message["repo"]}
@@ -482,31 +709,38 @@ def _handle(message: Mapping[str, Any], upload_id: str, resolved_settings: Setti
             return None
         try:
             resolved = resolve(reader, message)
-        except Unmergeable:
+        except UnmergeableError:
             report_dropped(upload_id, message, UNMERGEABLE_REASON, settings=resolved_settings)
             _log.info("Dropped a pull request that cannot merge.", extra={"event": "runs.webhook.unmergeable", **extra})
             return None
         if resolved is None:
+            if message.get("rerun_check") and report_moved_on(reader, message):
+                _log.info(
+                    "Refused a re-run of a commit the pull request has moved past.",
+                    extra={"event": "runs.webhook.rerun_moved_on", "check_name": message["rerun_check"], **extra},
+                )
+                return None
             _log.info("Dropped a delivery GitHub has moved past.", extra={"event": "runs.webhook.moot", **extra})
             return None
         item = _record(upload_id, message, resolved)
-        bound = workspace_vcs.bound_workspaces(
-            str(message["repo"]), str(message["repository_id"]), settings=resolved_settings
-        )
-        for workspace in bound:
-            if workspace.get("vcs_repository_id") is None:
-                workspace_vcs.record_repository_id(
-                    str(workspace["workspace_id"]), str(message["repository_id"]), settings=resolved_settings
-                )
+        bound = _bound_workspaces(message, resolved_settings)
+        plan_on_stack(reader, bound, item, str(message.get("stack_base") or "") or None)
         if message.get("base_changed"):
+            cancelled = retire_old_base_plans(bound, item, resolved["paths"], settings=resolved_settings)
             retired = retire_unplanned(reader, bound, item, resolved["paths"])
             _log.info(
                 "Re-planned a pull request moved to another base branch.",
-                extra={"event": "runs.webhook.base_changed", "retired": retired, **extra},
+                extra={"event": "runs.webhook.base_changed", "retired": retired, "runs": cancelled, **extra},
             )
         if message["event"] == PUSH and not _tracked(bound, str(message["branch"])):
             _log.info(
                 "Dropped a push to a branch no workspace tracks.", extra={"event": "runs.webhook.untracked", **extra}
+            )
+            return None
+        if item.get("rerun_workspace") and not _matched(bound, item, resolved["paths"]):
+            _log.info(
+                "Dropped a re-run of a workspace the pull request no longer plans.",
+                extra={"event": "runs.webhook.rerun_unmatched", "workspace": item["rerun_workspace"], **extra},
             )
             return None
         if not _matched(bound, item, resolved["paths"]):
@@ -517,7 +751,7 @@ def _handle(message: Mapping[str, Any], upload_id: str, resolved_settings: Setti
             return upload_id
         try:
             _ingest(reader, item, resolved["paths"], resolved_settings)
-        except ArchiveRejected as error:
+        except ArchiveRejectedError as error:
             report_dropped(upload_id, message, REJECTED_REASON.format(reason=error), settings=resolved_settings)
             _log.warning(
                 "Dropped a delivery whose archive the repack refused.",
@@ -534,17 +768,23 @@ def _handle(message: Mapping[str, Any], upload_id: str, resolved_settings: Setti
 __all__ = [
     "BASE_CHANGED_OUTPUT",
     "KIND",
-    "ArchiveRejected",
-    "MAX_TARBALL_BYTES",
     "MAX_RECEIVES",
-    "MergeStatePending",
-    "TarballUnavailable",
-    "Unmergeable",
+    "MAX_STACK_DEPTH",
+    "MAX_TARBALL_BYTES",
+    "MOVED_ON_TITLE",
+    "ArchiveRejectedError",
+    "MergeStatePendingError",
+    "TarballUnavailableError",
+    "UnmergeableError",
     "final_receive",
     "handle_record",
+    "plan_on_stack",
     "repack",
     "report_dropped",
+    "report_moved_on",
     "resolve",
+    "retire_old_base_plans",
     "retire_unplanned",
+    "stack_below",
     "upload_id_for",
 ]

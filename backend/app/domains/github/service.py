@@ -16,13 +16,13 @@ import logging
 import secrets
 import time
 from datetime import UTC, datetime
-from typing import Any, Final
+from http import HTTPStatus
+from typing import TYPE_CHECKING, Any, Final
 from urllib.parse import quote, urlencode
 
 import boto3
 import httpx
 from boto3.dynamodb.conditions import Key
-from webbpulse.dynamodb import Repository
 from webbpulse.integrations.github import (
     ACCEPT,
     API_ROOT,
@@ -37,10 +37,13 @@ from webbpulse.integrations.github import (
 )
 from webbpulse.ops.config import SecretStore
 
-from ...common.composition.settings import Settings, get_settings
-from ...common.db import repositories
-from ...common.github.loader import github_app_settings, invalidate
-from ...common.github.webhooks import WEBHOOK_PATH, webhook_secret
+from app.common.composition.settings import Settings, get_settings
+from app.common.db import repositories
+from app.common.github.loader import github_app_settings, invalidate
+from app.common.github.webhooks import WEBHOOK_PATH, webhook_secret
+
+if TYPE_CHECKING:
+    from webbpulse.dynamodb import Repository
 
 logger = logging.getLogger(__name__)
 
@@ -84,31 +87,31 @@ A tag push arrives as a `push`, a provider release as a `release`.
 """
 
 
-class AppAlreadyConfigured(Exception):
+class AppAlreadyConfiguredError(Exception):
     """The environment already has its one App."""
 
 
-class InvalidState(Exception):
+class InvalidStateError(Exception):
     """A state that is missing, used, expired or issued for another step."""
 
 
-class FrontendUrlMissing(Exception):
+class FrontendUrlMissingError(Exception):
     """No SPA origin is configured, so there is nowhere for GitHub to redirect back to."""
 
 
-class SlugMissing(Exception):
+class SlugMissingError(Exception):
     """The App is configured but its slug is unknown, so there is no install URL."""
 
 
-class InstallationNotFound(Exception):
+class InstallationNotFoundError(Exception):
     """No stored installation carries that id."""
 
 
-class WebhookUrlMissing(Exception):
+class WebhookUrlMissingError(Exception):
     """No API origin is configured, so there is nowhere to point the webhook."""
 
 
-class WebhookSecretMissing(Exception):
+class WebhookSecretMissingError(Exception):
     """The `app` secret holds no webhook secret to sign deliveries with."""
 
 
@@ -134,7 +137,7 @@ def _frontend_base(settings: Settings) -> str:
     """The SPA origin, without a trailing slash."""
     base = settings.IDENTITY_FRONTEND_BASE_URL.strip().rstrip("/")
     if not base:
-        raise FrontendUrlMissing
+        raise FrontendUrlMissingError
     return base
 
 
@@ -156,7 +159,7 @@ def _app_client(settings: Settings) -> GitHubAppClient:
     return GitHubAppClient.from_settings(_app_settings(settings), client=http_client())
 
 
-def _app_request(settings: GitHubAppSettings, method: str, path: str, body: dict[str, Any] | None = None) -> Any:
+def _app_request(settings: GitHubAppSettings, method: str, path: str, body: dict[str, Any] | None = None) -> object:
     """One call GitHub authenticates with the App JWT rather than an installation token."""
     with GitHubAppClient.from_settings(settings) as app:
         jwt = app.app_jwt()
@@ -170,10 +173,12 @@ def _app_request(settings: GitHubAppSettings, method: str, path: str, body: dict
                 headers={"Accept": ACCEPT, "X-GitHub-Api-Version": API_VERSION, "Authorization": f"Bearer {jwt}"},
             )
         except httpx.HTTPError as exc:
-            raise GitHubError(f"{method} {path} did not answer", method=method, path=path) from exc
-    if response.status_code >= 400:
+            msg = f"{method} {path} did not answer"
+            raise GitHubError(msg, method=method, path=path) from exc
+    if response.status_code >= HTTPStatus.BAD_REQUEST:
+        msg = f"{method} {path} answered {response.status_code}"
         raise GitHubError(
-            f"{method} {path} answered {response.status_code}",
+            msg,
             method=method,
             path=path,
             status_code=response.status_code,
@@ -191,7 +196,7 @@ def webhook_url(settings: Settings) -> str:
     """Where GitHub delivers the App's webhooks: this API's webhook route."""
     base = settings.API_BASE_URL.strip().rstrip("/")
     if not base:
-        raise WebhookUrlMissing
+        raise WebhookUrlMissingError
     return f"{base}{WEBHOOK_PATH}"
 
 
@@ -207,7 +212,7 @@ def sync_webhook(settings: Settings | None = None) -> dict[str, Any]:
     url = webhook_url(resolved)
     secret = webhook_secret(resolved)
     if secret is None:
-        raise WebhookSecretMissing
+        raise WebhookSecretMissingError
     body = _app_request(
         configured,
         "PATCH",
@@ -317,14 +322,14 @@ def _issue_state(
 
 
 def consume_state(value: str | None, purpose: str, settings: Settings | None = None) -> dict[str, Any]:
-    """Delete the state and return it, or raise `InvalidState`.
+    """Delete the state and return it, or raise `InvalidStateError`.
 
     The delete is the read, so a state works exactly once even when two callbacks race.
     Expiry is checked here rather than trusted to the table's TTL sweep, which can lag by
     days.
     """
     if not value:
-        raise InvalidState
+        raise InvalidStateError
     resolved = settings or get_settings()
     response = _table(resolved).table.delete_item(
         Key={"pk": STATE_PK, "sk": value},
@@ -332,9 +337,9 @@ def consume_state(value: str | None, purpose: str, settings: Settings | None = N
     )
     old: dict[str, Any] = dict(response.get("Attributes") or {})
     if not old or old.get("purpose") != purpose:
-        raise InvalidState
+        raise InvalidStateError
     if int(str(old.get("expires_at", 0))) <= int(time.time()):
-        raise InvalidState
+        raise InvalidStateError
     return old
 
 
@@ -358,7 +363,7 @@ def manifest_for(name: str, settings: Settings) -> dict[str, Any]:
     }
     try:
         url = webhook_url(settings)
-    except WebhookUrlMissing:
+    except WebhookUrlMissingError:
         return manifest
     return {**manifest, "default_events": list(WEBHOOK_EVENTS), "hook_attributes": {"url": url, "active": True}}
 
@@ -379,7 +384,7 @@ def start_manifest(
     """Issue a manifest state and return what the SPA posts to GitHub."""
     resolved = settings or get_settings()
     if _settings_or_none(resolved) is not None:
-        raise AppAlreadyConfigured
+        raise AppAlreadyConfiguredError
     manifest = manifest_for(name or default_app_name(resolved), resolved)
     state = _issue_state(MANIFEST, actor, resolved, organization=organization)
     query = urlencode({"state": state})
@@ -406,7 +411,7 @@ def complete_manifest(
     resolved = settings or get_settings()
     issued = consume_state(state, MANIFEST, resolved)
     if _settings_or_none(resolved) is not None:
-        raise AppAlreadyConfigured
+        raise AppAlreadyConfiguredError
     conversion = convert_manifest_code(code, client=http_client())
     values = conversion.app_secret_values()
     store = SecretStore(
@@ -443,7 +448,7 @@ def start_install(*, actor: str | None, settings: Settings | None = None) -> dic
     status = app_status(resolved)
     slug = status["slug"]
     if not slug:
-        raise SlugMissing
+        raise SlugMissingError
     state = _issue_state(INSTALL, actor, resolved)
     install_url = f"https://github.com/apps/{quote(slug)}/installations/new?{urlencode({'state': state})}"
     return {"install_url": install_url, "state": state}
@@ -521,7 +526,7 @@ def record_installation(
     if state:
         consume_state(state, INSTALL, resolved)
     elif setup_action != "update" or existing is None:
-        raise InvalidState
+        raise InvalidStateError
     with _app_client(resolved) as client:
         installation = client.get_app_installation(installation_id)
         count = _repository_count(client, installation, existing)
@@ -563,14 +568,14 @@ def refresh_installation(installation_id: int, settings: Settings | None = None)
     table = _table(resolved)
     existing = table.get(_installation_key(installation_id))
     if existing is None:
-        raise InstallationNotFound
+        raise InstallationNotFoundError
     try:
         with _app_client(resolved) as client:
             installation = client.get_app_installation(installation_id)
             count = _repository_count(client, installation, existing)
     except GitHubNotFound:
         table.delete(_installation_key(installation_id))
-        raise InstallationNotFound from None
+        raise InstallationNotFoundError from None
     row = _installation_row(installation, existing, count)
     table.put(row)
     return render_installation(row)
@@ -581,7 +586,7 @@ def remove_installation(installation_id: int, settings: Settings | None = None) 
     resolved = settings or get_settings()
     table = _table(resolved)
     if table.get(_installation_key(installation_id)) is None:
-        raise InstallationNotFound
+        raise InstallationNotFoundError
     table.delete(_installation_key(installation_id))
 
 
@@ -589,7 +594,7 @@ def list_repositories(installation_id: int, settings: Settings | None = None) ->
     """Every repository a stored installation covers, as GitHub lists them now."""
     resolved = settings or get_settings()
     if _table(resolved).get(_installation_key(installation_id)) is None:
-        raise InstallationNotFound
+        raise InstallationNotFoundError
     with _app_client(resolved) as client:
         repositories_found = client.list_installation_repositories(installation_id)
     return [
@@ -610,11 +615,11 @@ __all__ = [
     "CREATED_PATH",
     "LOGO_PATH",
     "SETUP_PATH",
-    "AppAlreadyConfigured",
-    "FrontendUrlMissing",
-    "InstallationNotFound",
-    "InvalidState",
-    "SlugMissing",
+    "AppAlreadyConfiguredError",
+    "FrontendUrlMissingError",
+    "InstallationNotFoundError",
+    "InvalidStateError",
+    "SlugMissingError",
     "app_status",
     "complete_manifest",
     "consume_state",

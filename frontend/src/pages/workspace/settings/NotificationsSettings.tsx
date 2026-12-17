@@ -1,5 +1,6 @@
 /** The notifications page: where a workspace sends word of its runs, and a test send for each. */
 
+import { Button, Dialog, Field, Spinner } from '@webbpulse/ui';
 import { Fragment, useState } from 'react';
 import {
   useMutationWithRefetch,
@@ -10,20 +11,15 @@ import { useQueryAuth } from '@webbpulse/auth/react';
 import {
   api,
   type NotificationConfiguration,
-  type NotificationConfigurationList,
   type NotificationDelivery,
   type NotificationTrigger,
 } from '../../../api';
 import {
-  Button,
-  Dialog,
   EmptyState,
   ErrorNotice,
-  Field,
   INPUT_CLASS,
   RelativeTime,
   SegmentedControl,
-  Spinner,
   Table,
   Td,
   Th,
@@ -44,6 +40,7 @@ import {
   updateBody,
   type NotificationDraft,
 } from './notifications';
+import { contract } from '../../../api/contract';
 
 /** The refetch key for one workspace's notification configurations. */
 function notificationsKey(workspaceId: string): string {
@@ -56,9 +53,14 @@ export function NotificationsSettings(): React.ReactElement {
   const workspaceId = workspace.workspace_id;
   const auth = useQueryAuth();
   const queryKey = notificationsKey(workspaceId);
-  const query = usePolledQuery<NotificationConfigurationList>(
+  const query = usePolledQuery(
     ({ signal }) => api.listNotificationConfigurations(workspaceId, { signal }),
-    { intervalMs: 60_000, queryKey, auth }
+    {
+      parse: contract('NotificationConfigurationList'),
+      intervalMs: 60_000,
+      queryKey,
+      auth,
+    }
   );
   const [form, setForm] = useState<{
     editing: NotificationConfiguration | null;
@@ -96,6 +98,7 @@ export function NotificationsSettings(): React.ReactElement {
           </h3>
           {form === null && items.length > 0 ? (
             <Button
+              variant="outline"
               size="sm"
               disabled={full}
               title={
@@ -122,7 +125,7 @@ export function NotificationsSettings(): React.ReactElement {
         )}
         {query.isLoading ? (
           <div className="flex items-center gap-2 text-sm text-text-faint">
-            <Spinner label="Loading notifications" className="size-4" />
+            <Spinner label="Loading notifications" size="sm" />
             Loading notifications
           </div>
         ) : items.length === 0 ? (
@@ -248,7 +251,7 @@ function NotificationTable({
                   <Button
                     size="sm"
                     variant="ghost"
-                    busy={testing === item.id}
+                    loading={testing === item.id}
                     busyLabel="Sending a test"
                     disabled={testing !== null && testing !== item.id}
                     onClick={() => {
@@ -296,8 +299,11 @@ function NotificationTable({
       </Table>
       <Dialog
         open={deleting !== null}
-        onClose={() => {
-          setDeleting(null);
+        hideClose
+        onOpenChange={(next) => {
+          if (!next) {
+            setDeleting(null);
+          }
         }}
         title="Delete notification"
         description="This cannot be undone."
@@ -489,8 +495,8 @@ function DeleteConfirm({
           Cancel
         </Button>
         <Button
-          variant="danger"
-          busy={isMutating}
+          variant="destructive-outline"
+          loading={isMutating}
           busyLabel="Deleting the notification"
           onClick={() => {
             void mutate()
@@ -733,7 +739,7 @@ function NotificationForm({
         <Button
           type="submit"
           variant="primary"
-          busy={isMutating}
+          loading={isMutating}
           busyLabel="Saving the notification"
         >
           {editing === null ? 'Create notification' : 'Save notification'}

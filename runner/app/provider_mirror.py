@@ -37,11 +37,16 @@ import tarfile
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Callable, Iterator, Literal, Protocol, Sequence
+from typing import TYPE_CHECKING, Final, Literal, Protocol
 
 from botocore.exceptions import BotoCoreError, ClientError
 
+SHA256_DIGEST_BYTES: Final = 32
+"""The length of an `h1:` hash, which is a SHA256 digest."""
+
 if TYPE_CHECKING:
+    from collections.abc import Callable, Iterator, Sequence
+
     from mypy_boto3_s3.client import S3Client
 else:
     S3Client = object
@@ -161,7 +166,8 @@ def target_platform(machine: str | None = None) -> str:
     name = machine or platform.machine()
     architecture = ARCHITECTURES.get(name.lower())
     if architecture is None:
-        raise MirrorError(f"no provider platform for {name}")
+        msg = f"no provider platform for {name}"
+        raise MirrorError(msg)
     return f"linux_{architecture}"
 
 
@@ -233,7 +239,8 @@ def _package_files(directory: Path) -> Iterator[tuple[str, Path]]:
             if stat.S_ISDIR(status.st_mode):
                 continue
             if not stat.S_ISREG(status.st_mode) or status.st_nlink != 1:
-                raise MirrorError(f"{path.relative_to(directory)} is not a plain file")
+                msg = f"{path.relative_to(directory)} is not a plain file"
+                raise MirrorError(msg)
             yield path.relative_to(directory).as_posix(), path
 
 
@@ -270,11 +277,13 @@ def package_hash(directory: Path) -> str:
         MirrorError: The package is not a directory of plain files.
     """
     if not _is_plain_directory(directory):
-        raise MirrorError(f"{directory.name} is not a directory")
+        msg = f"{directory.name} is not a directory"
+        raise MirrorError(msg)
     summary = hashlib.sha256()
     for name, path in sorted(_package_files(directory)):
         if "\n" in name:
-            raise MirrorError("a package file name holds a newline")
+            msg = "a package file name holds a newline"
+            raise MirrorError(msg)
         summary.update(f"{_file_digest(path)}  {name}\n".encode())
     return "h1:" + base64.b64encode(summary.digest()).decode()
 
@@ -292,7 +301,7 @@ def hash_key(package: str) -> str | None:
         digest = base64.b64decode(package.removeprefix("h1:"), validate=True)
     except (binascii.Error, ValueError):
         return None
-    return digest.hex() if package.startswith("h1:") and len(digest) == 32 else None
+    return digest.hex() if package.startswith("h1:") and len(digest) == SHA256_DIGEST_BYTES else None
 
 
 def _is_plain_directory(path: Path) -> bool:
@@ -505,7 +514,8 @@ class ProviderMirror:
             MirrorError: The mirror has no source to fetch from.
         """
         if self._source is None:
-            raise MirrorError("seeding needs a package source")
+            msg = "seeding needs a package source"
+            raise MirrorError(msg)
         results: list[SeedResult] = []
         for provider in self._mirrored(providers):
             try:

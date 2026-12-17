@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any, Optional
+from typing import Any
 
 from pydantic import BaseModel, Field
 
@@ -18,14 +18,14 @@ class GitHubAppStatus(BaseModel):
 
     configured: bool
     """The `app` secret holds a usable App id and private key."""
-    slug: Optional[str] = None
-    app_id: Optional[str] = None
-    name: Optional[str] = None
-    html_url: Optional[str] = None
-    owner_login: Optional[str] = None
-    settings_url: Optional[str] = None
+    slug: str | None = None
+    app_id: str | None = None
+    name: str | None = None
+    html_url: str | None = None
+    owner_login: str | None = None
+    settings_url: str | None = None
     """The App's settings page on GitHub, where its logo is uploaded by hand."""
-    created_at: Optional[str] = None
+    created_at: str | None = None
     can_create: bool
     """No App yet, so the manifest flow may create one."""
     can_install: bool
@@ -39,9 +39,9 @@ class GitHubAppStatus(BaseModel):
 class ManifestStartRequest(BaseModel):
     """Where the App is created."""
 
-    organization: Optional[str] = Field(default=None, pattern=GITHUB_LOGIN_PATTERN)
+    organization: str | None = Field(default=None, pattern=GITHUB_LOGIN_PATTERN)
     """The organization to own the App; the signed-in GitHub account when omitted."""
-    name: Optional[str] = Field(default=None, min_length=1, max_length=34)
+    name: str | None = Field(default=None, min_length=1, max_length=34)
     """The App's name; the product and environment when omitted."""
 
 
@@ -72,8 +72,8 @@ class InstallationCallback(BaseModel):
     """The setup callback's query, forwarded by the SPA."""
 
     installation_id: int = Field(gt=0)
-    setup_action: Optional[str] = Field(default=None, max_length=32)
-    state: Optional[str] = Field(default=None, pattern=STATE_PATTERN)
+    setup_action: str | None = Field(default=None, max_length=32)
+    state: str | None = Field(default=None, pattern=STATE_PATTERN)
     """Required for an install. An `update` from GitHub carries none of ours."""
 
 
@@ -83,15 +83,15 @@ class Installation(BaseModel):
     installation_id: str
     account_login: str
     account_type: str
-    account_avatar_url: Optional[str] = None
+    account_avatar_url: str | None = None
     repository_selection: str
     """`all` or `selected`."""
-    repository_count: Optional[int] = None
+    repository_count: int | None = None
     """How many repositories a `selected` installation covers, as last counted."""
-    html_url: Optional[str] = None
+    html_url: str | None = None
     """The installation's configuration page on GitHub."""
     suspended: bool
-    suspended_at: Optional[str] = None
+    suspended_at: str | None = None
     installed_at: str
     updated_at: str
 
@@ -109,8 +109,8 @@ class Repository(BaseModel):
     name: str
     full_name: str
     private: bool
-    html_url: Optional[str] = None
-    default_branch: Optional[str] = None
+    html_url: str | None = None
+    default_branch: str | None = None
 
 
 class RepositoryList(BaseModel):

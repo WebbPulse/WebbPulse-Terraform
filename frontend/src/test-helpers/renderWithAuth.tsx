@@ -1,7 +1,7 @@
 /** The wrapper every page test mounts through: a router plus `AuthProvider`. */
 
 import { render, type RenderResult } from '@testing-library/react';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, type InitialEntry } from 'react-router-dom';
 import { vi, type Mock } from 'vitest';
 import type { ReactNode } from 'react';
 import {
@@ -9,7 +9,7 @@ import {
   type AuthClient,
   type WebAuthnAdapter,
 } from '@webbpulse/auth';
-import { AuthProvider, type AnyAuthClient } from '@webbpulse/auth/react';
+import { AuthProvider } from '@webbpulse/auth/react';
 
 /** A JSON `Response`, which is what every route answers with. */
 export function jsonResponse(body: unknown, status = 200): Response {
@@ -97,13 +97,11 @@ export function signedInAuthClient(): AuthClient<unknown> {
 export function renderWithAuth(
   children: ReactNode,
   client: AuthClient<unknown>,
-  initialEntries: string[] = ['/']
+  initialEntries: InitialEntry[] = ['/']
 ): RenderResult {
   return render(
     <MemoryRouter initialEntries={initialEntries}>
-      <AuthProvider client={client as unknown as AnyAuthClient}>
-        {children}
-      </AuthProvider>
+      <AuthProvider client={client}>{children}</AuthProvider>
     </MemoryRouter>
   );
 }

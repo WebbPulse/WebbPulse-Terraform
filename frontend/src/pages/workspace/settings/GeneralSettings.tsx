@@ -1,14 +1,13 @@
 /** The general settings page: the editable fields of the workspace. */
 
+import { Button, Field } from '@webbpulse/ui';
 import { useEffect, useState } from 'react';
 import { useMutationWithRefetch } from '@webbpulse/api-client/react';
 
 import { api, type Engine, type Workspace } from '../../../api';
 import {
-  Button,
   CopyButton,
   ErrorNotice,
-  Field,
   INPUT_CLASS,
   useIsAdmin,
 } from '../../../components';
@@ -17,6 +16,7 @@ import { EngineFields } from '../EngineFields';
 import { engineVersionProblem } from '../engineVersions';
 import { ProjectSettings } from './ProjectSettings';
 import { RemoteStateSettings } from './RemoteStateSettings';
+import { RunApiAccessSettings } from './RunApiAccessSettings';
 
 /** The engine to edit, defaulted the way the backend defaults an absent one. */
 function engineOf(workspace: Workspace): Engine {
@@ -34,6 +34,7 @@ export function GeneralSettings(): React.ReactElement {
       <SettingsForm workspace={workspace} queryKey={keys.workspace} />
       <ProjectSettings workspace={workspace} queryKey={keys.workspace} />
       <RemoteStateSettings workspace={workspace} queryKey={keys.workspace} />
+      <RunApiAccessSettings workspace={workspace} queryKey={keys.workspace} />
     </div>
   );
 }
@@ -184,7 +185,7 @@ function SettingsForm({
         <Button
           type="submit"
           variant="primary"
-          busy={isMutating}
+          loading={isMutating}
           busyLabel="Saving the workspace"
           disabled={engineVersionProblem(engine.version) !== null}
         >

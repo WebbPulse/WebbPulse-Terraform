@@ -9,13 +9,8 @@ import {
   renderWithAuth,
   stubAuthenticator,
 } from '../test-helpers/renderWithAuth';
-import {
-  STEP_UP_FACTOR_KEY,
-  StepUpBoundary,
-  confirmationWindow,
-  rememberedFactor,
-  stepUpErrorMessage,
-} from './StepUpBoundary';
+import { StepUpBoundary } from './StepUpBoundary';
+import { STEP_UP_FACTOR_KEY, confirmationWindow } from './stepUp';
 
 /** The refusal the control plane answers a stale sign-in with. */
 function stepUpRequired(): Response {
@@ -101,7 +96,17 @@ function backend(correctPassword: string): {
     if (path.endsWith('/api-keys')) {
       return Promise.resolve(
         steppedUp
-          ? jsonResponse({ key_id: 'k', key: 'wpk_x', name: 'agent' }, 201)
+          ? jsonResponse(
+              {
+                key_id: 'k',
+                key: 'wpk_x',
+                name: 'agent',
+                prefix: 'wpk_x',
+                scopes: [],
+                created_at: '2026-12-10T00:00:00Z',
+              },
+              201
+            )
           : stepUpRequired()
       );
     }
@@ -164,39 +169,12 @@ describe('confirmationWindow', () => {
   });
 });
 
-describe('stepUpErrorMessage', () => {
-  it('says nothing for a dismissed passkey prompt', () => {
-    expect(stepUpErrorMessage(null)).toBeNull();
-    expect(
-      stepUpErrorMessage({
-        ok: false,
-        reason: 'cancelled',
-        code: undefined,
-        message: 'Cancelled.',
-      })
-    ).toBeNull();
-    expect(stepUpErrorMessage(new Error('That password is not right.'))).toBe(
-      'That password is not right.'
-    );
-  });
-});
-
 beforeEach(() => {
   globalThis.localStorage.clear();
 });
 
 afterEach(() => {
   vi.unstubAllGlobals();
-});
-
-describe('rememberedFactor', () => {
-  it('defaults to the authenticator and remembers a password', () => {
-    expect(rememberedFactor()).toBe('code');
-    globalThis.localStorage.setItem(STEP_UP_FACTOR_KEY, 'password');
-    expect(rememberedFactor()).toBe('password');
-    globalThis.localStorage.setItem(STEP_UP_FACTOR_KEY, 'junk');
-    expect(rememberedFactor()).toBe('code');
-  });
 });
 
 describe('StepUpBoundary', () => {

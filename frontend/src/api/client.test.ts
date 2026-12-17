@@ -6,6 +6,7 @@ import {
   aDelivery,
   aNotification,
   aRun,
+  aListedWorkspace,
   aVariable,
   aWorkspace,
 } from '../test-helpers/fixtures';
@@ -34,7 +35,7 @@ function apiOver(routes: Parameters<typeof mockFetch>[0]): {
 describe('TerraformApi workspaces', () => {
   it('lists workspaces', async () => {
     const { api } = apiOver({
-      'GET /api/v1/workspaces': { body: { items: [aWorkspace()] } },
+      'GET /api/v1/workspaces': { body: { items: [aListedWorkspace()] } },
     });
     const result = await api.listWorkspaces();
     expect(result.items).toHaveLength(1);
@@ -621,7 +622,7 @@ describe('TerraformApi authorizer denials', () => {
         attempts += 1;
         return attempts === 1
           ? GATEWAY_DENIAL
-          : { body: { items: [aWorkspace()] } };
+          : { body: { items: [aListedWorkspace()] } };
       },
     });
     await api.getAuthClient().refresh();

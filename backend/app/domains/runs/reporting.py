@@ -20,7 +20,9 @@ through the App on the first report.
 
 Every ingested push and pull request gets the aggregate, so it can be a required
 check. An upload no bound workspace runs on concludes it `success` as "No runs
-needed". A workspace the upload matched but could not run, for a missing or
+needed", except a pull request stacked on another open pull request, which
+concludes it `neutral` naming the base chain, so a stack never shows a green check
+with no plan behind it. A workspace the upload matched but could not run, for a missing or
 malformed run role, concludes it `failure` naming the workspace and the reason,
 and every run started from that upload carries the skip in `vcs.skipped` so later
 reports keep the failure.
@@ -47,7 +49,7 @@ import time
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import Any, Final
+from typing import TYPE_CHECKING, Any, Final, Literal, TypedDict
 
 import httpx
 from boto3.dynamodb.conditions import Attr, Key
@@ -62,14 +64,21 @@ from webbpulse.integrations.github import (
     IssueComment,
 )
 
-from ...common.composition.settings import Settings, get_settings
-from ...common.db import repositories
-from ...common.db.tables import RUNS_BY_WORKSPACE_INDEX
-from ...common.github.loader import github_app_settings
-from ...common.workspaces import reads as workspace_reads
-from ...common.workspaces import vcs as workspace_vcs
-from . import service
+from app.common.composition.settings import Settings, get_settings
+from app.common.db import repositories
+from app.common.db.tables import RUNS_BY_WORKSPACE_INDEX
+from app.common.github.loader import github_app_settings
+from app.common.workspaces import reads as workspace_reads
+from app.common.workspaces import vcs as workspace_vcs
+
+from . import check_text, service
 from .vcs import PULL_REQUEST_EVENT
+
+if TYPE_CHECKING:
+    from .schemas.run import Phase
+
+MERGE_COMMIT_PARENTS: Final = 2
+"""The parents a merge commit has at least."""
 
 _log = logging.getLogger(__name__)
 
@@ -98,6 +107,9 @@ COMMENT_ROUNDS: Final = 3
 """How many times one report reads the runs and writes the comment before leaving it to the next."""
 SUPERSEDED_TITLE: Final = "Superseded by a newer commit"
 
+FAILURE_PHASES: Final[tuple[Phase, ...]] = ("apply", "plan")
+"""The phases an errored run's log is searched in, the later first, since an apply only runs once its plan succeeded."""
+
 ACTIVE: Final = frozenset({"planning", "planned", "applying"})
 TITLES: Final = {
     "pending": "Run queued",
@@ -123,7 +135,7 @@ CONCLUSIONS: Final[dict[str, CheckRunConclusion]] = {
 }
 
 
-class UnverifiedCommit(Exception):
+class UnverifiedCommitError(Exception):
     """GitHub does not confirm the commit a run would report on."""
 
 
@@ -141,7 +153,7 @@ def http_client() -> httpx.Client:
     return httpx.Client(timeout=READ_TIMEOUT_SECONDS, follow_redirects=False)
 
 
-def check_state(run: Mapping[str, Any]) -> CheckState:
+def check_state(run: Mapping[str, Any]) -> CheckState:  # noqa: PLR0911
     """The check run status, conclusion and title for a run's current status.
 
     A push run held for confirmation completes as `action_required`: GitHub offers no
@@ -167,7 +179,7 @@ def check_state(run: Mapping[str, Any]) -> CheckState:
     return CheckState("completed", conclusion, title)
 
 
-def _counts(values: Any) -> tuple[int, int, int] | None:
+def _counts(values: object) -> tuple[int, int, int] | None:
     """The add, change and destroy counts one changes object holds."""
     if not isinstance(values, Mapping):
         return None
@@ -181,7 +193,9 @@ def counts_line(run: Mapping[str, Any]) -> str:
         return f"Apply: {applied[0]} added, {applied[1]} changed, {applied[2]} destroyed."
     planned = _counts(run.get("changes"))
     if planned is None:
-        return "Plan not finished yet."
+        return (
+            "Plan did not finish." if str(run.get("status")) in service.TERMINAL_STATUSES else "Plan not finished yet."
+        )
     if planned == (0, 0, 0):
         return "Terraform plan: no changes."
     return f"Terraform plan: {planned[0]} to add, {planned[1]} to change, {planned[2]} to destroy."
@@ -217,30 +231,36 @@ def verified_commit(reader: GitHubReader, run: Mapping[str, Any]) -> str:
     """The commit this run reports on, once GitHub confirms it belongs to the run.
 
     Raises:
-        UnverifiedCommit: The commit is not the pushed branch's, or not the pull
+        UnverifiedCommitError: The commit is not the pushed branch's, or not the pull
             request's head.
     """
     vcs = run.get("vcs") or {}
     sha = str(vcs.get("sha", ""))
     if not sha:
-        raise UnverifiedCommit("the run carries no commit")
+        msg = "the run carries no commit"
+        raise UnverifiedCommitError(msg)
     if str(run.get("source")) == SOURCE_PUSH:
         branch = str(vcs.get("branch") or "")
         if not branch:
-            raise UnverifiedCommit("the push run carries no branch")
+            msg = "the push run carries no branch"
+            raise UnverifiedCommitError(msg)
         compared = reader.client.compare_commits(reader.repository, branch, sha, installation_id=reader.installation)
         if compared.status not in ("identical", "behind"):
-            raise UnverifiedCommit("the commit is not on the pushed branch")
+            msg = "the commit is not on the pushed branch"
+            raise UnverifiedCommitError(msg)
         return sha
     number = vcs.get("pr_number")
     if number is None:
-        raise UnverifiedCommit("the pull request run carries no number")
+        msg = "the pull request run carries no number"
+        raise UnverifiedCommitError(msg)
     parents = list(reader.client.get_commit(reader.repository, sha, installation_id=reader.installation).parents)
-    if len(parents) < 2:
-        raise UnverifiedCommit("the signed commit is not a merge commit")
+    if len(parents) < MERGE_COMMIT_PARENTS:
+        msg = "the signed commit is not a merge commit"
+        raise UnverifiedCommitError(msg)
     head = str(vcs.get("head_sha") or parents[-1])
     if head not in parents[1:]:
-        raise UnverifiedCommit("the head is not a parent of the signed merge commit")
+        msg = "the head is not a parent of the signed merge commit"
+        raise UnverifiedCommitError(msg)
     pull = reader.client.get_pull_request(reader.repository, int(number), installation_id=reader.installation)
     if pull.head_sha == head:
         return head
@@ -249,7 +269,8 @@ def verified_commit(reader: GitHubReader, run: Mapping[str, Any]) -> str:
     )
     if any(commit.sha == head for commit in commits):
         return head
-    raise UnverifiedCommit("the head is not a commit of the pull request")
+    msg = "the head is not a commit of the pull request"
+    raise UnverifiedCommitError(msg)
 
 
 def find_check_run(reader: GitHubReader, sha: str, name: str, external_id: str | None) -> tuple[int, str] | None:
@@ -299,7 +320,7 @@ def retire_check_run(reader: GitHubReader, check_run_id: int) -> None:
         return
 
 
-def upsert_check_run(
+def upsert_check_run(  # noqa: PLR0913
     reader: GitHubReader,
     sha: str,
     name: str,
@@ -347,7 +368,7 @@ def skipped_workspaces(runs: Iterable[Mapping[str, Any]]) -> list[dict[str, str]
     return [{"workspace_name": name, "reason": reason} for name, reason in sorted(found.items())]
 
 
-def aggregate_state(runs: Iterable[Mapping[str, Any]], skipped: Iterable[Mapping[str, Any]] = ()) -> CheckState:
+def aggregate_state(runs: Iterable[Mapping[str, Any]], skipped: Iterable[Mapping[str, Any]] = ()) -> CheckState:  # noqa: PLR0911
     """One check state for a set of runs and skipped workspaces.
 
     A skipped workspace fails it outright. Otherwise it is still going, failed,
@@ -649,7 +670,8 @@ def commit_runs(
     The commit is the one the checks land on: a pull request's head, or the pushed
     commit. A pull request whose head was planned again, against a newer merge
     commit, counts only the newer run of each workspace, so an older run of the
-    same head can never stand in for one still planning.
+    same head can never stand in for one still planning. A run the pull request's
+    base change retired is left out, so the aggregate counts only the current base.
 
     Args:
         run: The run being reported.
@@ -665,7 +687,13 @@ def commit_runs(
         """Whether a run came from the same commit."""
         return _same_stream(run, item) and commit_of(item) == commit
 
-    return _newest_per_workspace(_bound_runs(run, match, settings=settings, workspace_name=workspace_name))
+    found = _bound_runs(run, match, settings=settings, workspace_name=workspace_name)
+    return _newest_per_workspace([item for item in found if not base_retired(item)])
+
+
+def base_retired(run: Mapping[str, Any]) -> bool:
+    """Whether the pull request moved to a base the run's workspace no longer plans, retiring the run."""
+    return isinstance(run.get(service.BASE_RETIRED_ATTRIBUTE), Mapping)
 
 
 def superseded_on_commit(run: Mapping[str, Any]) -> bool:
@@ -674,7 +702,7 @@ def superseded_on_commit(run: Mapping[str, Any]) -> bool:
     return bool(by) and by == commit_of(run)
 
 
-def publish_comment(
+def publish_comment(  # noqa: PLR0913
     reader: GitHubReader,
     run: Mapping[str, Any],
     *,
@@ -742,12 +770,69 @@ def record_pull_request(reader: GitHubReader, run: Mapping[str, Any], sha: str, 
     service.record_pull_request(str(run["run_id"]), number, url, settings=settings)
 
 
+def planned_changes(run: Mapping[str, Any], *, settings: Settings) -> list[dict[str, Any]]:
+    """The resource changes a run's finished plan stored, or none before it finished or without its plan JSON.
+
+    Args:
+        run: The run.
+        settings: The settings.
+
+    Returns:
+        The summarised plan's `resource_changes`, addresses and actions with values redacted.
+    """
+    if run.get("changes") is None:
+        return []
+    try:
+        plan = service.run_plan(str(run["run_id"]), settings=settings)
+    except (service.PlanNotFoundError, ValueError):
+        return []
+    return list(plan.get("resource_changes") or [])
+
+
+def check_summary(run: Mapping[str, Any], *, settings: Settings) -> str:
+    """A workspace check's summary: the counts, the run's error, and what an errored run failed on.
+
+    An errored run lists the engine's diagnostics the runner parsed, the apply's
+    first, and without any falls back to the first error line in its logs.
+
+    Args:
+        run: The run.
+        settings: The settings.
+
+    Returns:
+        The summary Markdown.
+    """
+    parts = [counts_line(run)]
+    if run.get("error"):
+        parts.append(str(run["error"]))
+    if str(run.get("status")) == "errored":
+        diagnostics = sorted(
+            run.get("diagnostics") or [], key=lambda entry: FAILURE_PHASES.index(str(entry.get("phase")))
+        )
+        if diagnostics:
+            parts.append(check_text.diagnostics_text(diagnostics))
+            return "\n\n".join(parts)
+        run_id = str(run["run_id"])
+        for phase in FAILURE_PHASES:
+            line = service.failure_line(run_id, phase, settings=settings)
+            if line:
+                parts.append(f"First error in the {phase} log: {check_text.code(line)}")
+                break
+    return "\n\n".join(parts)
+
+
 def publish(reader: GitHubReader, run: Mapping[str, Any], *, settings: Settings) -> str:
     """Report one run: its own check, the commit's aggregate and the pull request comment.
+
+    A run the pull request's base change retired posts neither its check nor the
+    aggregate, which belong to the new base's runs, and only brings the comment up to date.
 
     Returns the commit the reports landed on.
     """
     sha = verified_commit(reader, run)
+    if base_retired(run):
+        publish_comment(reader, run, settings=settings)
+        return sha
     record_message(reader, run, sha, settings=settings)
     record_pull_request(reader, run, sha, settings=settings)
     workspace = workspace_reads.get_workspace(str(run["workspace_id"]), settings=settings)
@@ -755,15 +840,13 @@ def publish(reader: GitHubReader, run: Mapping[str, Any], *, settings: Settings)
     name = f"{CHECK_NAME}/{workspace_name}"
     state = check_state(run)
     url = run_url(settings, run)
-    summary = counts_line(run)
-    if run.get("error"):
-        summary = f"{summary}\n\n{run['error']}"
+    text = check_text.render(str(run.get("message") or ""), planned_changes(run, settings=settings))
     upsert_check_run(
         reader,
         sha,
         name,
         state,
-        CheckRunOutput(title=state.title, summary=summary, text=str(run.get("message") or "") or None),
+        CheckRunOutput(title=state.title, summary=check_summary(run, settings=settings), text=text),
         details_url=url,
         external_id=str(run["run_id"]),
     )
@@ -793,6 +876,90 @@ DROPPED_TITLE: Final = "Pull request not planned"
 """What a workspace that plans every pull request shows when a delivery could not be planned."""
 
 
+STACKED_TITLE: Final = "Stacked pull request not planned"
+"""What the aggregate shows on a pull request whose base is another open pull request's branch."""
+STACKED_UNKNOWN_TITLE: Final = "Pull request not planned"
+"""What the aggregate shows when GitHub could not say whether the base is another pull request's branch."""
+
+StackOutcome = Literal["tracked", "untracked", "too_deep", "unreadable"]
+"""Where a pull request's base chain ended: at a branch a bound workspace plans pull
+requests into, at one none does, past the walk's bound or in a loop, or at a read
+GitHub refused."""
+
+
+class StackLink(TypedDict):
+    """One open pull request below another in a stack, by number and head branch."""
+
+    number: int
+    branch: str
+
+
+class PullRequestStack(TypedDict):
+    """The base chain of a pull request no bound workspace plans, as the upload records it."""
+
+    below: list[StackLink]
+    ends_at: str
+    outcome: StackOutcome
+
+
+STACK_ENDINGS: Final[dict[StackOutcome, str]] = {
+    "tracked": (
+        "The chain ends at `{branch}`, which a bound workspace plans, so this pull request "
+        "plans once it is retargeted onto `{branch}`, as merging the pull requests below it does."
+    ),
+    "untracked": "The chain ends at `{branch}`, which no bound workspace plans either.",
+    "too_deep": "The chain is longer than the walk follows, or loops back on itself, after `{branch}`.",
+    "unreadable": "GitHub could not say whether `{branch}` is another open pull request's branch.",
+}
+
+
+def stacked_output(stack: PullRequestStack) -> CheckRunOutput:
+    """The aggregate's output for a pull request whose base no bound workspace plans.
+
+    Args:
+        stack: The base chain the upload recorded.
+
+    Returns:
+        A title and a summary naming each pull request below this one and where the chain ends.
+    """
+    title = STACKED_TITLE if stack["below"] else STACKED_UNKNOWN_TITLE
+    lines = [
+        (
+            "No plan ran for this pull request: no workspace bound to this repository plans "
+            "pull requests into its base branch, so this check gates nothing."
+        )
+    ]
+    if stack["below"]:
+        hops = " → ".join(f"#{int(link['number'])} (`{link['branch']}`)" for link in stack["below"])
+        lines.append(f"Stacked on {hops}.")
+    lines.append(STACK_ENDINGS[stack["outcome"]].format(branch=stack["ends_at"]))
+    return CheckRunOutput(title=title, summary="\n\n".join(lines))
+
+
+def recorded_stack(upload: Mapping[str, Any]) -> PullRequestStack | None:
+    """The base chain an upload recorded, or `None` when it recorded none or an unreadable one.
+
+    Args:
+        upload: The ingest record.
+
+    Returns:
+        The recorded stack, re-read into its typed shape.
+    """
+    stack = upload.get("stack")
+    if not isinstance(stack, Mapping):
+        return None
+    outcome: StackOutcome | None = next((known for known in STACK_ENDINGS if known == stack.get("outcome")), None)
+    below = stack.get("below")
+    if outcome is None or not isinstance(below, list):
+        return None
+    links: list[StackLink] = [
+        {"number": int(link["number"]), "branch": str(link["branch"])}
+        for link in below
+        if isinstance(link, Mapping) and "number" in link and "branch" in link
+    ]
+    return PullRequestStack(below=links, ends_at=str(stack.get("ends_at") or ""), outcome=outcome)
+
+
 def upload_as_run(upload: Mapping[str, Any]) -> dict[str, Any]:
     """The run shaped view of an upload that `verified_commit` reads."""
     is_pr = str(upload.get("event")) == PULL_REQUEST_EVENT
@@ -814,10 +981,26 @@ def publish_upload(
 ) -> str:
     """Report an upload that started no run: a failing check per skipped workspace and the aggregate.
 
+    A pull request whose upload recorded a base chain gets a neutral aggregate naming
+    it instead of "No runs needed".
+
     Returns the commit the reports landed on.
     """
     run = upload_as_run(upload)
     sha = verified_commit(reader, run)
+    stack = recorded_stack(upload)
+    if stack is not None and not skipped and run["source"] == SOURCE_PR:
+        output = stacked_output(stack)
+        upsert_check_run(
+            reader,
+            sha,
+            CHECK_NAME,
+            CheckState("completed", "neutral", output.title),
+            output,
+            details_url=None,
+            external_id=None,
+        )
+        return sha
     _publish_failures(reader, sha, skipped, title=SKIPPED_TITLE, settings=settings)
     if skipped and run["source"] == SOURCE_PR:
         publish_comment(reader, run, settings=settings, head=sha, skipped=skipped)
@@ -874,18 +1057,21 @@ def verified_head(reader: GitHubReader, upload: Mapping[str, Any]) -> str:
         The head commit.
 
     Raises:
-        UnverifiedCommit: The upload names no number or head, the request is closed,
+        UnverifiedCommitError: The upload names no number or head, the request is closed,
             or its head has moved on.
     """
     number = upload.get("pr_number")
     head = str(upload.get("head_sha") or "")
     if number is None or not head:
-        raise UnverifiedCommit("the pull request upload carries no number or head")
+        msg = "the pull request upload carries no number or head"
+        raise UnverifiedCommitError(msg)
     pull = reader.client.get_pull_request(reader.repository, int(number), installation_id=reader.installation)
     if (pull.state or "open") != "open":
-        raise UnverifiedCommit("the pull request is no longer open")
+        msg = "the pull request is no longer open"
+        raise UnverifiedCommitError(msg)
     if pull.head_sha != head:
-        raise UnverifiedCommit("the head is no longer the pull request's")
+        msg = "the head is no longer the pull request's"
+        raise UnverifiedCommitError(msg)
     return head
 
 
@@ -925,17 +1111,18 @@ def report_dropped(
             "Reported a pull request delivery that could not be planned.",
             extra={"event": "runs.report.dropped_sent", "sha": sha, "workspaces": len(skipped), **extra},
         )
-        return True
-    except UnverifiedCommit as exc:
+    except UnverifiedCommitError as exc:
         _log.info(
             "Skipped reporting a dropped delivery GitHub has moved past.",
             extra={"event": "runs.report.unverified", "reason": str(exc), **extra},
         )
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001
         _log.warning(
             "Reporting a dropped delivery to GitHub failed.",
             extra={"event": "runs.report.failed", "error_type": type(exc).__name__, **extra},
         )
+    else:
+        return True
     return False
 
 
@@ -968,17 +1155,18 @@ def report_upload(
             "Reported an upload that started no run.",
             extra={"event": "runs.report.upload_sent", "sha": sha, "skipped": len(skipped), **extra},
         )
-        return True
-    except UnverifiedCommit as exc:
+    except UnverifiedCommitError as exc:
         _log.warning(
             "Skipped reporting an upload on an unverified commit.",
             extra={"event": "runs.report.unverified", "reason": str(exc), **extra},
         )
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001
         _log.warning(
             "Reporting an upload to GitHub failed.",
             extra={"event": "runs.report.failed", "error_type": type(exc).__name__, **extra},
         )
+    else:
+        return True
     return False
 
 
@@ -1012,47 +1200,59 @@ def report_run(run_id: str, *, image: Mapping[str, Any] | None = None, settings:
                 return False
             sha = publish(reader, run, settings=resolved)
         _log.info("Reported a run to GitHub.", extra={"event": "runs.report.sent", "sha": sha, **extra})
-        return True
-    except UnverifiedCommit as exc:
+    except UnverifiedCommitError as exc:
         _log.warning(
             "Skipped reporting a run on an unverified commit.",
             extra={"event": "runs.report.unverified", "reason": str(exc), **extra},
         )
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001
         _log.warning(
             "Reporting a run to GitHub failed.",
             extra={"event": "runs.report.failed", "error_type": type(exc).__name__, **extra},
         )
+    else:
+        return True
     return False
 
 
 __all__ = [
     "CHECK_NAME",
     "COMMENT_MARKER",
+    "FAILURE_PHASES",
+    "STACKED_TITLE",
+    "STACKED_UNKNOWN_TITLE",
     "CheckState",
     "GitHubReader",
-    "UnverifiedCommit",
+    "PullRequestStack",
+    "StackLink",
+    "StackOutcome",
+    "UnverifiedCommitError",
     "aggregate_state",
-    "check_state",
-    "counts_line",
-    "http_client",
     "app_reader",
+    "base_retired",
+    "check_state",
+    "check_summary",
     "comment_body",
     "commit_of",
     "commit_runs",
+    "counts_line",
     "head_commit",
+    "http_client",
+    "planned_changes",
     "publish",
     "publish_comment",
     "publish_upload",
     "pull_request_runs",
     "record_message",
     "record_pull_request",
-    "retire_check_run",
+    "recorded_stack",
     "report_dropped",
     "report_run",
     "report_upload",
+    "retire_check_run",
     "run_url",
     "skipped_workspaces",
+    "stacked_output",
     "superseded_on_commit",
     "upload_as_run",
     "verified_commit",

@@ -130,26 +130,26 @@ def test_valid_expressions_are_accepted(expression: str) -> None:
 @pytest.mark.parametrize("expression", INVALID)
 def test_impossible_expressions_are_refused(expression: str) -> None:
     """A shape that cannot parse whatever it means is refused."""
-    with pytest.raises(hcl.InvalidHcl):
+    with pytest.raises(hcl.InvalidHclError):
         hcl.validate(expression)
 
 
 @pytest.mark.parametrize("expression", INJECTIONS)
 def test_a_value_cannot_start_another_assignment(expression: str) -> None:
     """Nothing that could close the wrapping parenthesis or add an attribute passes."""
-    with pytest.raises(hcl.InvalidHcl):
+    with pytest.raises(hcl.InvalidHclError):
         hcl.validate(expression)
 
 
 def test_an_overlong_expression_is_refused() -> None:
     """The scan is bounded, so nothing unbounded is scanned."""
-    with pytest.raises(hcl.InvalidHcl):
+    with pytest.raises(hcl.InvalidHclError):
         hcl.validate("[" + ("a," * hcl.MAX_HCL_LENGTH) + "]")
 
 
 def test_the_message_never_carries_the_expression() -> None:
     """The refusal is safe to return for a sensitive value as well as a plain one."""
-    with pytest.raises(hcl.InvalidHcl) as raised:
+    with pytest.raises(hcl.InvalidHclError) as raised:
         hcl.validate('["super-secret-value"')
     assert "super-secret-value" not in str(raised.value)
 
@@ -157,7 +157,7 @@ def test_the_message_never_carries_the_expression() -> None:
 def test_deep_templates_raise_a_validation_error() -> None:
     """Nested templates must not exhaust the API worker's call stack."""
     expression = '"${' * 600 + "true" + '}"' * 600
-    with pytest.raises(hcl.InvalidHcl):
+    with pytest.raises(hcl.InvalidHclError):
         hcl.validate(expression)
 
 
@@ -170,7 +170,7 @@ def test_identifier_names_are_accepted(name: str) -> None:
 @pytest.mark.parametrize("name", ["dotted.name", "1digit", "has space", ""])
 def test_names_that_cannot_be_written_unquoted_are_refused(name: str) -> None:
     """A name the runner would refuse to write is refused at the API instead."""
-    with pytest.raises(hcl.InvalidHcl):
+    with pytest.raises(hcl.InvalidHclError):
         hcl.validate_name(name)
 
 
@@ -186,7 +186,7 @@ def terraform_dir(tmp_path_factory: pytest.TempPathFactory) -> Path:
         'variable "x" {\n  type    = any\n  default = "safe"\n}\n'
         'variable "y" {\n  type    = any\n  default = "safe"\n}\n'
     )
-    subprocess.run([terraform, "init", "-input=false"], cwd=directory, capture_output=True, check=True, timeout=120)
+    subprocess.run([terraform, "init", "-input=false"], cwd=directory, capture_output=True, check=True, timeout=120)  # noqa: S603
     return directory
 
 
@@ -194,7 +194,7 @@ def _terraform_reads(directory: Path, expression: str) -> object | None:
     """What terraform makes of `x` with the value written as the runner writes it."""
     (directory / "zz_webbpulse.auto.tfvars").write_text(f"key = (\n{expression}\n)\n")
     result = subprocess.run(
-        ["terraform", "console"],
+        ["terraform", "console"],  # noqa: S607
         input="jsonencode([var.x, var.key])\n",
         cwd=directory,
         capture_output=True,

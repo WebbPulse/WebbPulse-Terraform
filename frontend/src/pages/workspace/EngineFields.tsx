@@ -1,9 +1,10 @@
 /** The engine and engine version pair, with a way out to any exact release. */
 
+import { Field } from '@webbpulse/ui';
 import { useState } from 'react';
 
 import type { Engine } from '../../api';
-import { Field, INPUT_CLASS } from '../../components';
+import { INPUT_CLASS } from '../../components';
 import {
   ENGINES,
   ENGINE_LABELS,

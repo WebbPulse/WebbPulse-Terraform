@@ -24,13 +24,8 @@ dev = [
 package = false
 
 [tool.ruff]
-line-length = 120
-target-version = "py313"
+extend = "../.webbpulse/ruff.toml"
 extend-exclude = ["build", "dist", "htmlcov", ".venv", "venv"]
-
-[tool.ruff.lint]
-select = ["E", "F", "I"]
-ignore = ["E203"]
 
 [tool.ruff.lint.isort]
 known-first-party = ["app"]

@@ -14,30 +14,36 @@ nothing twice. Each call scans at most `--max-pages` pages; continue with
 
 import argparse
 import json
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from itertools import islice
-from typing import Any
+from typing import Any, Final
 
 import boto3
 from boto3.dynamodb.conditions import Attr
 
 from app.common.core.auth import RUN_KEY_RETENTION, RUN_KEY_TTL_ATTRIBUTE, RUN_KEY_USER_PREFIX
 
+MAX_PAGE_SIZE: Final = 1000
+"""The largest DynamoDB page the backfill reads at once."""
+
+MAX_PAGES: Final = 100
+"""The most pages one backfill invocation reads."""
+
 
 def died_at(item: dict[str, Any], now: datetime) -> datetime | None:
     """When a run key stopped working: its revocation, else a past expiry, else `None`."""
     revoked = str(item.get("revoked_at", "") or "")
     if revoked:
-        parsed = datetime.fromisoformat(revoked.replace("Z", "+00:00"))
-        return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+        parsed = datetime.fromisoformat(revoked)
+        return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
     expires = int(item.get("expires_at", 0) or 0)
     if expires and expires <= now.timestamp():
-        return datetime.fromtimestamp(expires, timezone.utc)
+        return datetime.fromtimestamp(expires, UTC)
     return None
 
 
-def backfill(
-    table: Any,
+def backfill(  # noqa: PLR0913
+    table: object,
     *,
     write: bool = False,
     page_size: int = 100,
@@ -46,9 +52,10 @@ def backfill(
     now: datetime | None = None,
 ) -> dict[str, Any]:
     """Process bounded scan pages and return a restart key plus non-sensitive counts."""
-    if not 1 <= page_size <= 1000 or not 1 <= max_pages <= 100:
-        raise ValueError("page_size must be 1..1000 and max_pages must be 1..100")
-    moment = now or datetime.now(timezone.utc)
+    if not 1 <= page_size <= MAX_PAGE_SIZE or not 1 <= max_pages <= MAX_PAGES:
+        msg = "page_size must be 1..1000 and max_pages must be 1..100"
+        raise ValueError(msg)
+    moment = now or datetime.now(UTC)
     arguments: dict[str, Any] = {
         "TableName": table.name,
         "ProjectionExpression": "key_hash, user_id, revoked_at, expires_at, #purge",

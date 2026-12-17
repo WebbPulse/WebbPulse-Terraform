@@ -1,18 +1,12 @@
 /** Organization settings for the audit log: who changed what, filtered, paged and exported as CSV. */
 
+import { Button } from '@webbpulse/ui';
 import { useId, useState } from 'react';
 import { usePolledQuery } from '@webbpulse/api-client/react';
 import { useQueryAuth } from '@webbpulse/auth/react';
 
+import { api, type AuditEvent, type AuditEventQuery } from '../../api';
 import {
-  api,
-  type AuditEvent,
-  type AuditEventList,
-  type AuditEventQuery,
-  type WorkspaceList,
-} from '../../api';
-import {
-  Button,
   EmptyState,
   ErrorNotice,
   formatDateTime,
@@ -21,6 +15,7 @@ import {
   RelativeTime,
 } from '../../components';
 import { RowsSkeleton } from './Skeleton';
+import { contract } from '../../api/contract';
 
 /** The page's crumbs, the page itself left to the title. */
 const CRUMBS = [{ label: 'Settings' }] as const;
@@ -242,13 +237,14 @@ export function Audit(): React.ReactElement {
   const [exporting, setExporting] = useState(false);
   const [actionError, setActionError] = useState<unknown>(null);
 
-  const events = usePolledQuery<AuditEventList>(
+  const events = usePolledQuery(
     ({ signal }) =>
       api.listAuditEvents(
         { ...auditQuery(filters), limit: PAGE_SIZE },
         { signal }
       ),
     {
+      parse: contract('AuditEventList'),
       intervalMs: 60_000,
       queryKey: [
         'audit-events',
@@ -260,9 +256,14 @@ export function Audit(): React.ReactElement {
       auth,
     }
   );
-  const workspaces = usePolledQuery<WorkspaceList>(
+  const workspaces = usePolledQuery(
     ({ signal }) => api.listWorkspaces({ signal }),
-    { intervalMs: 300_000, queryKey: 'audit-workspaces', auth }
+    {
+      parse: contract('WorkspaceList'),
+      intervalMs: 300_000,
+      queryKey: 'audit-workspaces',
+      auth,
+    }
   );
 
   const first = events.data?.items ?? [];
@@ -329,8 +330,8 @@ export function Audit(): React.ReactElement {
         description="Every change to workspaces, their access settings, variables and API keys, every state download and every run decision. Kept for a year. Variable values and key secrets are never recorded."
         actions={
           <Button
-            variant="secondary"
-            busy={exporting}
+            variant="outline"
+            loading={exporting}
             busyLabel="Exporting"
             onClick={() => {
               void exportCsv();
@@ -414,7 +415,7 @@ export function Audit(): React.ReactElement {
               <Button
                 variant="ghost"
                 size="sm"
-                busy={loadingMore}
+                loading={loadingMore}
                 busyLabel="Loading"
                 onClick={() => {
                   void loadMore();

@@ -25,7 +25,7 @@ LINEAGE = "6b3b3c3e-0000-4000-8000-000000000001"
 
 
 @pytest.fixture(autouse=True)
-def _versioned_state_bucket(aws_environment) -> None:
+def _versioned_state_bucket(aws_environment) -> None:  # noqa: ARG001
     """Turn on object versioning for the state bucket, as the stack does, since every id names a version."""
     boto3.client("s3", region_name=REGION).put_bucket_versioning(
         Bucket=STATE_BUCKET,
@@ -52,7 +52,7 @@ def _attributes(content: bytes, **overrides) -> dict:
     parsed = json.loads(content)
     attributes = {
         "serial": parsed["serial"],
-        "md5": hashlib.md5(content).hexdigest(),
+        "md5": hashlib.md5(content, usedforsecurity=False).hexdigest(),
         "lineage": parsed["lineage"],
         "state": base64.b64encode(content).decode(),
         "force": False,
@@ -93,7 +93,8 @@ def test_ids_round_trip():
     assert tfe_state.parse_state_version_id(sv) == (workspace_id, "abc.DEF_123-x")
     out = tfe_state.output_id(workspace_id, "abc", "endpoint")
     assert out.startswith("wsout-")
-    assert "/" not in out and "=" not in out
+    assert "/" not in out
+    assert "=" not in out
     assert tfe_state.parse_output_id(out) == (workspace_id, "abc", "endpoint")
 
 

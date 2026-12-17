@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -14,6 +15,47 @@ Engine = Literal["terraform", "tofu"]
 
 _QUOTED_LITERAL = re.compile(r'"((?:\\[^\r\n]|[^"\\\r\n])*)"')
 _HEREDOC_BODY = re.compile(r"<<-?([^\W\d][\w-]*)\r?\n(.*?)^[ \t]*\1[ \t]*$", re.MULTILINE | re.DOTALL)
+_NAME_SEPARATORS = re.compile(r"[^a-z0-9]")
+
+CREDENTIAL_NAME_MARKERS: tuple[str, ...] = (
+    "secret",
+    "token",
+    "password",
+    "passwd",
+    "passphrase",
+    "credential",
+    "private",
+    "apikey",
+    "accesskey",
+    "signingkey",
+    "sshkey",
+    "auth",
+    "cookie",
+    "session",
+    "dsn",
+    "connectionstring",
+    "webhook",
+)
+"""Fragments of a variable name that mark its value as a credential.
+
+A variable whose name holds one is masked even when it is not flagged sensitive,
+so a provider key stored as a plain environment variable stays out of the log."""
+
+
+def looks_like_credential(name: str) -> bool:
+    """Whether a variable's name says its value is a credential, whatever its flag.
+
+    Case and separators are ignored, so `AWS_SECRET_ACCESS_KEY`, `apiKey` and
+    `db-password` all match.
+
+    Args:
+        name: The variable's key.
+
+    Returns:
+        True when the normalised name contains any of `CREDENTIAL_NAME_MARKERS`.
+    """
+    normalised = _NAME_SEPARATORS.sub("", name.lower())
+    return any(marker in normalised for marker in CREDENTIAL_NAME_MARKERS)
 
 
 def hcl_literal_fragments(expression: str) -> list[str]:
@@ -29,10 +71,8 @@ def hcl_literal_fragments(expression: str) -> list[str]:
     for match in _QUOTED_LITERAL.finditer(expression):
         raw = match.group(1)
         fragments.append(raw)
-        try:
+        with contextlib.suppress(ValueError):
             fragments.append(json.loads(f'"{raw}"'))
-        except ValueError:
-            pass
     for match in _HEREDOC_BODY.finditer(expression):
         body = match.group(2)
         fragments.append(body.rstrip("\r\n"))
@@ -55,9 +95,11 @@ def _interval(raw: str) -> float:
     try:
         value = float(raw)
     except ValueError as error:
-        raise RunnerEnvError(f"HEARTBEAT_INTERVAL_SECONDS must be a number, not {raw}") from error
+        msg = f"HEARTBEAT_INTERVAL_SECONDS must be a number, not {raw}"
+        raise RunnerEnvError(msg) from error
     if value <= 0:
-        raise RunnerEnvError("HEARTBEAT_INTERVAL_SECONDS must be positive")
+        msg = "HEARTBEAT_INTERVAL_SECONDS must be positive"
+        raise RunnerEnvError(msg)
     return value
 
 
@@ -84,7 +126,8 @@ class RunnerEnv(BaseModel):
         def required(name: str) -> str:
             value = source.get(name, "").strip()
             if not value:
-                raise RunnerEnvError(f"{name} is required but was not set")
+                msg = f"{name} is required but was not set"
+                raise RunnerEnvError(msg)
             return value
 
         raw_phase = required("PHASE")
@@ -94,7 +137,8 @@ class RunnerEnv(BaseModel):
         elif raw_phase == "apply":
             phase = "apply"
         else:
-            raise RunnerEnvError(f"PHASE must be plan or apply, not {raw_phase}")
+            msg = f"PHASE must be plan or apply, not {raw_phase}"
+            raise RunnerEnvError(msg)
         return cls(
             run_id=required("RUN_ID"),
             phase=phase,
@@ -197,7 +241,7 @@ class RegistryCredentials(BaseModel):
 
     model_config = ConfigDict(frozen=True)
 
-    hosts: list[str] = Field(default_factory=lambda: list[str]())
+    hosts: list[str] = Field(default_factory=list[str])
     token: str
     expires_at: str = ""
 
@@ -278,6 +322,19 @@ class ArtifactUpload(BaseModel):
     expires_in: int = 0
 
 
+class SensitiveVariables(BaseModel):
+    """The keys of the workspace variables flagged sensitive, by category.
+
+    `terraform` covers both `terraform_variables` and `hcl_variables`, since an
+    HCL variable is a terraform variable whose value is an expression.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    terraform: frozenset[str] = frozenset()
+    env: frozenset[str] = frozenset()
+
+
 class Bundle(BaseModel):
     """Everything the runs domain hands the runner for one phase."""
 
@@ -302,10 +359,10 @@ class Bundle(BaseModel):
     """Plan the destruction of every managed resource with `plan -destroy`. Only the
     plan phase reads it: the apply applies the saved plan, which already carries the
     destroy mode. A bundle from a control plane that predates destroy runs has none."""
-    target_addrs: list[str] = Field(default_factory=lambda: list[str]())
+    target_addrs: list[str] = Field(default_factory=list[str])
     """Resource addresses the plan is limited to, each passed as `-target`. Only the plan
     phase reads them, since the saved plan already carries the targeting."""
-    replace_addrs: list[str] = Field(default_factory=lambda: list[str]())
+    replace_addrs: list[str] = Field(default_factory=list[str])
     """Resource addresses the plan must replace, each passed as `-replace`."""
     refresh: bool = True
     """False plans with `-refresh=false`, skipping the read of remote objects."""
@@ -325,6 +382,11 @@ class Bundle(BaseModel):
     a list or map typed input variable can be given one. They go to a native HCL
     tfvars file, where the engine parses each one. A bundle from a control plane
     that predates the flag carries none."""
+    sensitive_variables: SensitiveVariables | None = None
+    """Which workspace variables are flagged sensitive. Only their values, and those
+    of variables named like credentials, are masked in the log. A bundle from a
+    control plane that predates the field carries none, and then every variable
+    value is masked as before, so the runner and the API can deploy in either order."""
     artifacts: Artifacts = Field(default_factory=Artifacts)
     registry: RegistryCredentials | None = None
     """The private registry credential for `init`. A bundle from a control plane with
@@ -339,16 +401,42 @@ class Bundle(BaseModel):
         """The variables `init` alone adds to the engine's environment."""
         return self.registry.environment() if self.registry else {}
 
-    def sensitive_values(self) -> list[str]:
-        """Every value that must never reach a log line."""
+    def _masks(self, name: str, keys: frozenset[str] | None) -> bool:
+        """Whether a variable's value is masked: flagged sensitive, named like a credential, or of unknown sensitivity.
+
+        Args:
+            name: The variable's key.
+            keys: The sensitive keys of its category, or None when the bundle does not say.
+
+        Returns:
+            True when the value must be registered with the redactor.
+        """
+        return keys is None or name in keys or looks_like_credential(name)
+
+    def sensitive_values(self) -> list[str]:  # noqa: C901
+        """Every value that must never reach a log line.
+
+        Workspace variables contribute only when `_masks` says so. Run variables carry
+        no sensitivity flag, so their values are always masked. Credentials and tokens
+        the bundle carries are always masked.
+
+        Returns:
+            The values, in no particular order, for `Redactor.extend`.
+        """
+        flags = self.sensitive_variables
+        terraform_keys = flags.terraform if flags else None
+        env_keys = flags.env if flags else None
         values: list[str] = []
-        for value in self.environment_variables.values():
-            if value:
+        for name, value in self.environment_variables.items():
+            if value and self._masks(name, env_keys):
                 values.append(value)
-        for variable in self.terraform_variables.values():
-            if isinstance(variable, str) and variable:
+        for name, variable in self.terraform_variables.items():
+            if isinstance(variable, str) and variable and self._masks(name, terraform_keys):
                 values.append(variable)
-        for expression in [*self.hcl_variables.values(), *self.run_variables.values()]:
+        for name, expression in self.hcl_variables.items():
+            if self._masks(name, terraform_keys):
+                values.extend(hcl_literal_fragments(expression))
+        for expression in self.run_variables.values():
             values.extend(hcl_literal_fragments(expression))
         values.extend(self.aws_credentials.secrets())
         values.extend(self.backend.credentials.secrets())
@@ -371,6 +459,40 @@ class Changes(BaseModel):
     destroy: int = 0
 
 
+MAX_DIAGNOSTICS = 20
+"""The most diagnostics one phase reports, the API's bound as well."""
+
+DIAGNOSTIC_SUMMARY_MAX_LENGTH = 300
+"""The longest summary a diagnostic carries."""
+
+DIAGNOSTIC_DETAIL_MAX_LENGTH = 2000
+"""The longest detail a diagnostic carries."""
+
+DIAGNOSTIC_LOCATION_MAX_LENGTH = 300
+"""The longest address or file name a diagnostic carries."""
+
+
+class Diagnostic(BaseModel):
+    """One error diagnostic the engine printed in a failed phase.
+
+    The bounds are the API's, so a result the runner builds is never refused for them.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    summary: str = Field(min_length=1, max_length=DIAGNOSTIC_SUMMARY_MAX_LENGTH)
+    detail: str = Field(default="", max_length=DIAGNOSTIC_DETAIL_MAX_LENGTH)
+    """The prose under the summary, without the configuration snippet it quotes."""
+    address: str | None = Field(default=None, max_length=DIAGNOSTIC_LOCATION_MAX_LENGTH)
+    """The resource or module address of its `with` line."""
+    filename: str | None = Field(default=None, max_length=DIAGNOSTIC_LOCATION_MAX_LENGTH)
+    """The configuration file of its `on` line."""
+    line: int | None = Field(default=None, ge=1)
+    """The line in `filename` of its `on` line."""
+    log_line: int = Field(ge=1)
+    """The 1-based line of its `Error:` summary in the phase's log."""
+
+
 class PhaseResult(BaseModel):
     """What the runner reports to the API, which resolves the phase's task token."""
 
@@ -387,3 +509,6 @@ class PhaseResult(BaseModel):
     error_name: str | None = None
     """The short error name of a phase that failed before it had a result. The
     API fails the phase's task with it, so the run's error names it."""
+    diagnostics: list[Diagnostic] = Field(default_factory=list[Diagnostic], max_length=MAX_DIAGNOSTICS)
+    """The engine's error diagnostics when `init`, the plan or the apply failed,
+    empty otherwise. An empty list is left out of the payload."""

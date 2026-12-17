@@ -9,9 +9,11 @@ import tarfile
 import boto3
 import pytest
 
+from app.common.composition import settings as settings_module
 from app.common.db import repositories
-from app.common.github.archive import TarballUnavailable
-from app.common.github.webhooks import MalformedDelivery
+from app.common.github import loader
+from app.common.github.archive import TarballUnavailableError
+from app.common.github.webhooks import MalformedDeliveryError
 from app.domains.registry import service
 from app.domains.registry.consumers import dispatch, tags
 from tests.domains.registry.conftest import SHA, github_tarball, tag_record
@@ -34,7 +36,8 @@ def _members(settings, version: str) -> list[str]:
         return sorted(archive.getnames())
 
 
-def test_a_tag_publishes_the_module_at_its_root(module, publish, github, settings):
+@pytest.mark.usefixtures("module")
+def test_a_tag_publishes_the_module_at_its_root(publish, github, settings):
     """GitHub's top directory is stripped, so Terraform finds the root module."""
     assert publish("1.2.3") == {ADDRESS: "published"}
 
@@ -47,13 +50,15 @@ def test_a_tag_publishes_the_module_at_its_root(module, publish, github, setting
     assert any(f"/tarball/{SHA}" in request.url.path for request in github.requests)
 
 
-def test_a_bare_version_tag_publishes_too(module, publish, settings):
+@pytest.mark.usefixtures("module")
+def test_a_bare_version_tag_publishes_too(publish, settings):
     """`1.2.3` is as good a tag as `v1.2.3`."""
     assert publish("1.2.3", prefix="") == {ADDRESS: "published"}
     assert _row(settings, "1.2.3")["tag"] == "1.2.3"
 
 
-def test_a_redelivery_changes_nothing(module, publish, github, settings):
+@pytest.mark.usefixtures("module")
+def test_a_redelivery_changes_nothing(publish, github, settings):
     """A published version is immutable, so the second delivery fetches nothing."""
     publish("1.2.3")
     published_at = _row(settings, "1.2.3")["published_at"]
@@ -71,7 +76,8 @@ def test_an_unconnected_repository_publishes_nothing(github, publish):
     assert github.tarball_fetches() == 0
 
 
-def test_a_repository_with_no_root_terraform_fails_the_version(module, publish, github, settings):
+@pytest.mark.usefixtures("module")
+def test_a_repository_with_no_root_terraform_fails_the_version(publish, github, settings):
     """The failure is recorded rather than retried, since the commit cannot change."""
     github.archive = github_tarball({"README.md": "hello", "modules/child/main.tf": ""})
 
@@ -82,7 +88,8 @@ def test_a_repository_with_no_root_terraform_fails_the_version(module, publish, 
     assert "no .tf file" in row["error"]
 
 
-def test_an_archive_escaping_its_root_fails_the_version(module, publish, github, settings):
+@pytest.mark.usefixtures("module")
+def test_an_archive_escaping_its_root_fails_the_version(publish, github, settings):
     """A member naming `..` never reaches the bucket."""
 
     def escape(archive: tarfile.TarFile) -> None:
@@ -96,14 +103,16 @@ def test_an_archive_escaping_its_root_fails_the_version(module, publish, github,
     assert "escapes" in _row(settings, "1.2.3")["error"]
 
 
-def test_a_garbled_archive_fails_the_version(module, publish, github, settings):
+@pytest.mark.usefixtures("module", "settings")
+def test_a_garbled_archive_fails_the_version(publish, github):
     """Bytes that are not a gzipped tar are rejected."""
     github.archive = b"not a tarball"
 
     assert publish("1.2.3") == {ADDRESS: "failed"}
 
 
-def test_links_state_and_git_are_left_out(module, publish, github, settings):
+@pytest.mark.usefixtures("module")
+def test_links_state_and_git_are_left_out(publish, github, settings):
     """Only regular files and directories of the module are served."""
 
     def extras(archive: tarfile.TarFile) -> None:
@@ -122,7 +131,8 @@ def test_links_state_and_git_are_left_out(module, publish, github, settings):
     assert _members(settings, "1.2.3") == ["main.tf"]
 
 
-def test_a_failed_version_can_be_tagged_again(module, publish, github, settings):
+@pytest.mark.usefixtures("module")
+def test_a_failed_version_can_be_tagged_again(publish, github, settings):
     """Retagging a fixed commit replaces a failure."""
     github.archive = github_tarball({"README.md": ""})
     publish("1.2.3")
@@ -132,11 +142,12 @@ def test_a_failed_version_can_be_tagged_again(module, publish, github, settings)
     assert _row(settings, "1.2.3")["sha"] == "f" * 40
 
 
-def test_github_refusing_the_archive_raises_for_a_retry(module, publish, github, settings):
+@pytest.mark.usefixtures("module")
+def test_github_refusing_the_archive_raises_for_a_retry(publish, github, settings):
     """A transient fault leaves the version pending and the message on the queue."""
     github.redirect = "https://evil.example.com/archive.tar.gz"
 
-    with pytest.raises(TarballUnavailable):
+    with pytest.raises(TarballUnavailableError):
         publish("1.2.3")
     assert _row(settings, "1.2.3")["status"] == "pending"
 
@@ -144,7 +155,8 @@ def test_github_refusing_the_archive_raises_for_a_retry(module, publish, github,
     assert publish("1.2.3") == {ADDRESS: "published"}
 
 
-def test_every_connected_module_publishes(auth_client, github, publish):
+@pytest.mark.usefixtures("github")
+def test_every_connected_module_publishes(auth_client, publish):
     """Two modules on one repository each get the version."""
     for body in (
         {"vcs_repo": "WebbPulse/terraform-aws-example"},
@@ -155,10 +167,9 @@ def test_every_connected_module_publishes(auth_client, github, publish):
     assert publish("1.0.0") == {ADDRESS: "published", "WebbPulse/other/null": "published"}
 
 
-def test_no_app_publishes_nothing(module, publish, monkeypatch):
+@pytest.mark.usefixtures("module")
+def test_no_app_publishes_nothing(publish, monkeypatch):
     """A module connected before the App went away is left alone."""
-    from app.common.composition import settings as settings_module
-    from app.common.github import loader
 
     monkeypatch.delenv("GITHUB_APP_ID")
     settings_module.reset_settings_cache()
@@ -167,7 +178,8 @@ def test_no_app_publishes_nothing(module, publish, monkeypatch):
     assert publish("1.2.3") == {}
 
 
-def test_dispatch_routes_the_tag_message(module, github, settings):
+@pytest.mark.usefixtures("module", "github")
+def test_dispatch_routes_the_tag_message(settings):
     """The consumer route hands a `module_tag` body to the tag consumer."""
     dispatch.route_record(tag_record("3.0.0"), settings=settings)
     assert _row(settings, "3.0.0")["status"] == "published"
@@ -175,11 +187,11 @@ def test_dispatch_routes_the_tag_message(module, github, settings):
 
 def test_dispatch_refuses_an_unknown_kind(settings):
     """The retired upload message parks on the dead letter queue."""
-    with pytest.raises(dispatch.UnknownRecordKind):
+    with pytest.raises(dispatch.UnknownRecordKindError):
         dispatch.route_record({"body": json.dumps({"kind": "module_ingested"})}, settings=settings)
 
 
 def test_a_message_of_another_kind_is_malformed(settings):
     """Anything but a tag message is refused."""
-    with pytest.raises(MalformedDelivery):
+    with pytest.raises(MalformedDeliveryError):
         tags.handle_record({"body": json.dumps({"kind": "module_ingested"})}, settings=settings)

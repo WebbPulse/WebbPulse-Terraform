@@ -13,14 +13,17 @@ from __future__ import annotations
 import base64
 import json
 import os
-from typing import Iterator
+from typing import TYPE_CHECKING
 
 import pytest
 from webbpulse.identity.crypto import MASTER_KEY_SECRET_ENTRY, resolve_totp_master_key
 
 from app.common.composition.settings import Settings
 
-SECRET_ARN = "arn:aws:secretsmanager:us-west-2:870550636948:secret:webbpulse-terraform-test/app-AbCdEf"
+if TYPE_CHECKING:
+    from collections.abc import Iterator
+
+SECRET_ARN = "arn:aws:secretsmanager:us-west-2:870550636948:secret:webbpulse-terraform-test/app-AbCdEf"  # noqa: S105
 
 MASTER_KEY = base64.b64encode(b"r" * 32).decode()
 
@@ -56,7 +59,8 @@ def secret_environment() -> Iterator[None]:
                 os.environ[name] = value
 
 
-def test_the_package_resolves_the_totp_key_from_the_terraform_variable(secret_environment: None) -> None:
+@pytest.mark.usefixtures("secret_environment")
+def test_the_package_resolves_the_totp_key_from_the_terraform_variable() -> None:
     """`resolve_totp_master_key` finds the key through the name Terraform sets.
 
     The resolver reads `APP_SECRETS_ARN` from the environment itself, so this fails
@@ -69,7 +73,8 @@ def test_the_package_resolves_the_totp_key_from_the_terraform_variable(secret_en
     assert resolved == MASTER_KEY
 
 
-def test_a_missing_master_key_entry_resolves_empty(secret_environment: None) -> None:
+@pytest.mark.usefixtures("secret_environment")
+def test_a_missing_master_key_entry_resolves_empty() -> None:
     """An app secret without the entry resolves to `""` rather than raising here.
 
     The named failure belongs to `MfaService`, which reports which variable to set.
@@ -79,7 +84,8 @@ def test_a_missing_master_key_entry_resolves_empty(secret_environment: None) -> 
     assert resolve_totp_master_key(secret_arn=os.environ[TERRAFORM_ENV_VARIABLE], client=client) == ""
 
 
-def test_settings_accept_the_standard_variable(secret_environment: None) -> None:
+@pytest.mark.usefixtures("secret_environment")
+def test_settings_accept_the_standard_variable() -> None:
     """`Settings` reads the standard name and mirrors it onto the base field."""
     settings = Settings()
 
@@ -109,7 +115,7 @@ def test_the_standard_variable_wins_over_the_legacy_one() -> None:
     """With both set, the standard name is the one the package and this agree on."""
     previous = {name: os.environ.get(name) for name in (TERRAFORM_ENV_VARIABLE, "APP_SECRET_ID")}
     os.environ[TERRAFORM_ENV_VARIABLE] = SECRET_ARN
-    os.environ["APP_SECRET_ID"] = "arn:aws:secretsmanager:us-west-2:870550636948:secret:legacy-XxYyZz"
+    os.environ["APP_SECRET_ID"] = "arn:aws:secretsmanager:us-west-2:870550636948:secret:legacy-XxYyZz"  # noqa: S105
     try:
         assert Settings().app_secret_arn == SECRET_ARN
     finally:

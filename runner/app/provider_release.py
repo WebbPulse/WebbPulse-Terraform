@@ -20,12 +20,17 @@ import io
 import stat
 import zipfile
 from dataclasses import dataclass
+from http import HTTPStatus
 from pathlib import Path, PurePosixPath
+from typing import Final
 
 import httpx
 
 from app.install import InstallError, verify_signature
 from app.provider_mirror import MIRRORED_HOSTS, LockedProvider, MirrorError, package_hash
+
+SUMS_LINE_FIELDS: Final = 2
+"""A SUMS line is a digest and a file name."""
 
 HASHICORP_NAMESPACE = "hashicorp"
 """The namespace whose packages are published on `releases.hashicorp.com` and signed by HashiCorp."""
@@ -69,7 +74,8 @@ def release_for(provider: LockedProvider, target: str) -> ProviderRelease:
         ReleaseError: The provider is not from a public registry.
     """
     if provider.host not in MIRRORED_HOSTS:
-        raise ReleaseError(f"{provider.address} is not from a public registry")
+        msg = f"{provider.address} is not from a public registry"
+        raise ReleaseError(msg)
     _, namespace, kind = provider.address.split("/")
     name = f"terraform-provider-{kind}"
     archive_name = f"{name}_{provider.version}_{target}.zip"
@@ -96,9 +102,10 @@ def listed_sum(sums: str, archive_name: str) -> str:
     """
     for line in sums.splitlines():
         parts = line.split()
-        if len(parts) == 2 and parts[1].lstrip("*") == archive_name:
+        if len(parts) == SUMS_LINE_FIELDS and parts[1].lstrip("*") == archive_name:
             return parts[0].lower()
-    raise ReleaseError(f"{archive_name} is not listed in its SHA256SUMS")
+    msg = f"{archive_name} is not listed in its SHA256SUMS"
+    raise ReleaseError(msg)
 
 
 def unpack(archive: bytes, destination: Path) -> None:
@@ -121,13 +128,15 @@ def unpack(archive: bytes, destination: Path) -> None:
                 mode = entry.external_attr >> 16
                 kind = stat.S_IFMT(mode)
                 if path.is_absolute() or ".." in path.parts or (kind and kind != stat.S_IFREG):
-                    raise ReleaseError(f"{entry.filename} is not a plain file inside the package")
+                    msg = f"{entry.filename} is not a plain file inside the package"
+                    raise ReleaseError(msg)
                 target = destination.joinpath(*path.parts)
                 target.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
                 target.write_bytes(bundle.read(entry))
                 target.chmod(0o755 if mode & stat.S_IXUSR or path.name.startswith("terraform-provider-") else 0o644)
     except zipfile.BadZipFile as error:
-        raise ReleaseError("the package is not a zip archive") from error
+        msg = "the package is not a zip archive"
+        raise ReleaseError(msg) from error
 
 
 class ReleaseSource:
@@ -163,18 +172,22 @@ class ReleaseSource:
             try:
                 verify_signature("terraform", sums, self._download(release.signature))
             except InstallError as error:
-                raise ReleaseError(f"{release.archive_name}: {error}") from error
+                msg = f"{release.archive_name}: {error}"
+                raise ReleaseError(msg) from error
             if listed_sum(sums.decode(errors="replace"), release.archive_name) != digest:
-                raise ReleaseError(f"{release.archive_name} does not match its signed SHA256SUMS")
+                msg = f"{release.archive_name} does not match its signed SHA256SUMS"
+                raise ReleaseError(msg)
         if digest not in provider.archives:
-            raise ReleaseError(f"{release.archive_name} is not an archive the lock file records")
+            msg = f"{release.archive_name} is not an archive the lock file records"
+            raise ReleaseError(msg)
         unpack(archive, destination)
         try:
             package = package_hash(destination)
         except MirrorError as error:
             raise ReleaseError(str(error)) from error
         if package not in provider.hashes:
-            raise ReleaseError(f"{release.archive_name} unpacks to a package the lock file does not record")
+            msg = f"{release.archive_name} unpacks to a package the lock file does not record"
+            raise ReleaseError(msg)
         return package
 
     def _download(self, url: str) -> bytes:
@@ -192,9 +205,12 @@ class ReleaseSource:
         try:
             response = self._client.get(url, timeout=DOWNLOAD_TIMEOUT, follow_redirects=True)
         except httpx.HTTPError as error:
-            raise ReleaseError(f"download of {url} failed: {type(error).__name__}") from error
-        if response.status_code != 200:
-            raise ReleaseError(f"download of {url} returned {response.status_code}")
+            msg = f"download of {url} failed: {type(error).__name__}"
+            raise ReleaseError(msg) from error
+        if response.status_code != HTTPStatus.OK:
+            msg = f"download of {url} returned {response.status_code}"
+            raise ReleaseError(msg)
         if len(response.content) > MAX_ARCHIVE_BYTES:
-            raise ReleaseError(f"download of {url} is too large")
+            msg = f"download of {url} is too large"
+            raise ReleaseError(msg)
         return response.content

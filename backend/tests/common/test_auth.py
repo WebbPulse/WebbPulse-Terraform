@@ -6,11 +6,14 @@ enforcing its scope would otherwise pass every other test in the suite.
 """
 
 import pytest
+from fastapi.testclient import TestClient
+from webbpulse.identity.api_keys import mint, verify
 
 from app.common.core.auth import (
     ALL_SCOPES,
     CONFIGS_READ,
     CONFIGS_WRITE,
+    RUN_TOKEN_TENANT,
     RUNNER_SCOPE,
     RUNS_APPLY,
     RUNS_READ,
@@ -19,7 +22,10 @@ from app.common.core.auth import (
     VARIABLES_WRITE,
     WORKSPACES_READ,
     WORKSPACES_WRITE,
+    api_key_store,
 )
+from app.common.db.users import UserRepository
+from tests.conftest import seed_user
 
 WORKSPACE_BODY = {
     "name": "scoped",
@@ -59,7 +65,7 @@ def call(test_client, method: str, path: str, body: dict | None):
     return test_client.request(method, path, json=body)
 
 
-@pytest.mark.parametrize("method,path,body", [(m, p, b) for _, m, p, b in routes("ws-x", "run-x")])
+@pytest.mark.parametrize(("method", "path", "body"), [(m, p, b) for _, m, p, b in routes("ws-x", "run-x")])
 def test_every_guarded_route_refuses_an_anonymous_caller(client, method, path, body):
     """No route on the surface answers without a credential."""
     assert call(client, method, path, body).status_code == 401
@@ -105,7 +111,8 @@ def test_every_guarded_route_accepts_its_own_scope(scoped_client, workspace, cre
     assert not blocked, "\n".join(blocked)
 
 
-def test_a_read_scope_cannot_write(scoped_client, workspace):
+@pytest.mark.usefixtures("workspace")
+def test_a_read_scope_cannot_write(scoped_client):
     """A read-only key cannot create a workspace."""
     with scoped_client(WORKSPACES_READ, VARIABLES_READ, CONFIGS_READ, RUNS_READ) as caller:
         response = caller.post("/api/v1/workspaces", json=WORKSPACE_BODY)
@@ -152,12 +159,9 @@ def test_a_runner_token_cannot_reach_a_human_route(runner_client, workspace):
     assert response.status_code == 403
 
 
-def test_a_revoked_key_stops_working(app, scoped_client, workspace):
+@pytest.mark.usefixtures("scoped_client", "workspace")
+def test_a_revoked_key_stops_working(app):
     """Revoking a key takes effect on the next request."""
-    from webbpulse.identity.api_keys import mint, verify
-
-    from app.common.core.auth import RUN_TOKEN_TENANT, api_key_store
-    from tests.conftest import seed_user
 
     seed_user("user-revoked")
     store = api_key_store()
@@ -167,7 +171,6 @@ def test_a_revoked_key_stops_working(app, scoped_client, workspace):
         scopes=(WORKSPACES_READ,),
         store=store,
     )
-    from fastapi.testclient import TestClient
 
     with TestClient(app, headers={"Authorization": f"Bearer {minted.plaintext}"}) as caller:
         assert caller.get("/api/v1/workspaces").status_code == 200
@@ -179,7 +182,6 @@ def test_a_revoked_key_stops_working(app, scoped_client, workspace):
 
 def test_a_malformed_bearer_is_refused(app):
     """A bearer that is not a key at all is a 401, not a 500."""
-    from fastapi.testclient import TestClient
 
     with TestClient(app, headers={"Authorization": "Bearer not-even-a-wpk-key"}) as caller:
         assert caller.get("/api/v1/workspaces").status_code == 401
@@ -192,10 +194,6 @@ def test_the_health_route_needs_no_credential(client):
 
 def _key_client(app, user_id: str, *scopes: str):
     """A client presenting a freshly minted key for `user_id` carrying `scopes`."""
-    from fastapi.testclient import TestClient
-    from webbpulse.identity.api_keys import mint
-
-    from app.common.core.auth import RUN_TOKEN_TENANT, api_key_store
 
     minted = mint(user_id=user_id, tenant_id=RUN_TOKEN_TENANT, scopes=scopes, store=api_key_store())
     return TestClient(app, headers={"Authorization": f"Bearer {minted.plaintext}"})
@@ -203,8 +201,6 @@ def _key_client(app, user_id: str, *scopes: str):
 
 def test_a_key_loses_write_scopes_when_its_owner_is_demoted(app):
     """A demoted admin's key falls to the read scopes the owner now holds."""
-    from app.common.db.users import UserRepository
-    from tests.conftest import seed_user
 
     seed_user("user-demoted")
     with _key_client(app, "user-demoted", WORKSPACES_READ, WORKSPACES_WRITE) as caller:
@@ -217,8 +213,6 @@ def test_a_key_loses_write_scopes_when_its_owner_is_demoted(app):
 @pytest.mark.parametrize("change", [{"disabled": True}, {"email_verified": False}, None])
 def test_a_key_holds_nothing_once_its_owner_cannot_sign_in(app, change):
     """A disabled, unverified or deleted owner's key reaches no guarded route."""
-    from app.common.db.users import UserRepository
-    from tests.conftest import seed_user
 
     seed_user("user-gone")
     with _key_client(app, "user-gone", WORKSPACES_READ) as caller:

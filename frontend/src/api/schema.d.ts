@@ -1337,6 +1337,11 @@ export interface paths {
         /**
          * Run Logs
          * @description One page of a phase's logs. Pass `next_after` back as `after` to continue.
+         *
+         *     A page is empty only at the end of what the stream holds so far, where
+         *     `next_after` is the `after` that was passed. `tail` returns the phase's last
+         *     `tail` events in order instead, with a `next_after` that follows them; it
+         *     cannot be combined with `after`.
          */
         get: operations["run_logs_api_v1_runs__run_id__logs_get"];
         put?: never;
@@ -1546,6 +1551,9 @@ export interface paths {
         /**
          * Create Config Version
          * @description Create a config version and return the presigned PUT for its tarball.
+         *
+         *     A workspace bound to a repository takes no upload here: a v1 upload is never
+         *     speculative, and that workspace applies only what its tracked branch holds.
          */
         post: operations["create_config_version_api_v1_workspaces__workspace_id__config_versions_post"];
         delete?: never;
@@ -2219,7 +2227,12 @@ export interface components {
              * @default api
              * @enum {string}
              */
-            source?: "api" | "vcs";
+            source?: "api" | "vcs" | "vcs_push" | "vcs_pr" | "aws_connect";
+            /**
+             * Speculative
+             * @default false
+             */
+            speculative?: boolean;
             /**
              * Status
              * @enum {string}
@@ -2261,7 +2274,12 @@ export interface components {
              * @default api
              * @enum {string}
              */
-            source?: "api" | "vcs";
+            source?: "api" | "vcs" | "vcs_push" | "vcs_pr" | "aws_connect";
+            /**
+             * Speculative
+             * @default false
+             */
+            speculative?: boolean;
             /**
              * Status
              * @enum {string}
@@ -2936,11 +2954,35 @@ export interface components {
             status: "connected" | "failed" | "unverified";
         };
         /**
+         * PhaseDiagnostic
+         * @description One error diagnostic the engine printed in a failed phase, as the runner reports it.
+         *
+         *     The runner parses it from the phase's redacted log and leaves out the
+         *     configuration snippet the engine quotes, so the detail is the engine's prose.
+         */
+        PhaseDiagnostic: {
+            /** Address */
+            address?: string | null;
+            /**
+             * Detail
+             * @default
+             */
+            detail?: string;
+            /** Filename */
+            filename?: string | null;
+            /** Line */
+            line?: number | null;
+            /** Log Line */
+            log_line: number;
+            /** Summary */
+            summary: string;
+        };
+        /**
          * PhaseResult
          * @description What the runner reports when a phase ends.
          *
-         *     Extra top level fields the runner sends, such as `run_id` and `has_changes`,
-         *     are ignored: the id comes from the path and the change flag from `changes`.
+         *     Extra top level fields the runner sends, such as `run_id`, are ignored: the id
+         *     comes from the path.
          */
         PhaseResult: {
             /**
@@ -2951,6 +2993,8 @@ export interface components {
              *     }
              */
             changes?: components["schemas"]["RunChanges"];
+            /** Diagnostics */
+            diagnostics?: components["schemas"]["PhaseDiagnostic"][];
             /**
              * Error
              * @default
@@ -2960,6 +3004,8 @@ export interface components {
             error_name?: string | null;
             /** Exit Code */
             exit_code: number;
+            /** Has Changes */
+            has_changes?: boolean | null;
             /**
              * Phase
              * @enum {string}
@@ -3298,6 +3344,8 @@ export interface components {
             /** Created At */
             created_at: string;
             decision?: components["schemas"]["RunDecision"] | null;
+            /** Diagnostics */
+            diagnostics?: components["schemas"]["RunDiagnostic"][];
             /** Error */
             error?: string | null;
             /** Execution Arn */
@@ -3442,6 +3490,7 @@ export interface components {
             run_variables?: {
                 [key: string]: string;
             };
+            sensitive_variables: components["schemas"]["SensitiveVariables"];
             /**
              * Target Addrs
              * @default []
@@ -3529,6 +3578,8 @@ export interface components {
             /** Created At */
             created_at: string;
             decision?: components["schemas"]["RunDecision"] | null;
+            /** Diagnostics */
+            diagnostics?: components["schemas"]["RunDiagnostic"][];
             /** Error */
             error?: string | null;
             /** Execution Arn */
@@ -3608,6 +3659,32 @@ export interface components {
              * @default
              */
             comment?: string;
+        };
+        /**
+         * RunDiagnostic
+         * @description A stored diagnostic, naming the phase whose log it came from.
+         */
+        RunDiagnostic: {
+            /** Address */
+            address?: string | null;
+            /**
+             * Detail
+             * @default
+             */
+            detail?: string;
+            /** Filename */
+            filename?: string | null;
+            /** Line */
+            line?: number | null;
+            /** Log Line */
+            log_line: number;
+            /**
+             * Phase
+             * @enum {string}
+             */
+            phase: "plan" | "apply";
+            /** Summary */
+            summary: string;
         };
         /**
          * RunList
@@ -3863,6 +3940,19 @@ export interface components {
             headers: {
                 [key: string]: string;
             };
+        };
+        /**
+         * SensitiveVariables
+         * @description The keys of the workspace variables whose values the runner masks in its logs.
+         *
+         *     `terraform` covers both `terraform_variables` and `hcl_variables`. A key in
+         *     neither list is shown unless its name looks like a credential.
+         */
+        SensitiveVariables: {
+            /** Env */
+            env: string[];
+            /** Terraform */
+            terraform: string[];
         };
         /**
          * StateVersion
@@ -7186,6 +7276,7 @@ export interface operations {
             query?: {
                 phase?: string;
                 after?: string | null;
+                tail?: number | null;
             };
             header?: never;
             path: {

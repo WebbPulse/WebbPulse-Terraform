@@ -14,6 +14,7 @@ import boto3
 import pytest
 
 from app.common.composition import settings as settings_module
+from app.common.db import repositories
 from app.domains.workspaces import quick_setup
 from tests.conftest import (
     ARTIFACTS_BUCKET,
@@ -143,7 +144,6 @@ def test_template_trusts_only_the_vending_role_with_the_external_id(auth_client,
 
 def test_template_pins_the_name_and_id_patterns(settings):
     """A parameter edited in the console cannot move the role outside the runner's grant."""
-    import re
 
     parameters = quick_setup.template_body(settings)["Parameters"]
     name_pattern = re.compile(parameters["RoleName"]["AllowedPattern"])
@@ -188,7 +188,6 @@ def test_template_is_uploaded_once_per_content(auth_client, settings, monkeypatc
 
 def test_reopening_keeps_the_check_outcome(auth_client, settings):
     """The same account again keeps the saved ARN, so a recorded success is not dropped."""
-    from app.common.db import repositories
 
     workspace_id = _create(auth_client)["workspace_id"]
     _start(auth_client, workspace_id)
@@ -203,7 +202,6 @@ def test_reopening_keeps_the_check_outcome(auth_client, settings):
 
 def test_a_new_account_is_staged_and_keeps_the_working_role(auth_client, settings):
     """Another account is staged, so the role runs use and its check outcome stay put."""
-    from app.common.db import repositories
 
     workspace_id = _create(auth_client)["workspace_id"]
     first = _start(auth_client, workspace_id).json()

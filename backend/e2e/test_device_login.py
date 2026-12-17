@@ -16,15 +16,17 @@ import re
 import subprocess
 import sys
 import time
-from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from html import unescape
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
 import httpx
 import pytest
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Iterator, Mapping
 
 REGISTRY_HOST = "staging.terraform.webbpulse.com"
 API_HOST = "api.staging.terraform.webbpulse.com"
@@ -140,7 +142,7 @@ def device_login(
         assert response.status_code == 200, f"polling answered {response.status_code}: {response.text[:300]}"
         body = response.json()
         opened.append(body["refresh_token"])
-        assert body["token_type"] == "Bearer"
+        assert body["token_type"] == "Bearer"  # noqa: S105
         assert not body["access_token"].startswith("wpk_"), "the device login issued a long-lived key"
         return DeviceSession(body["access_token"], body["refresh_token"], str(body.get("scope", "")))
 
@@ -261,7 +263,7 @@ def _wp_tf() -> list[str]:
 
 def _run_wp_tf(env: Mapping[str, str], *arguments: str) -> subprocess.CompletedProcess[str]:
     """Run one `wp-tf` command against the staging host, never raising on its exit code."""
-    return subprocess.run(
+    return subprocess.run(  # noqa: S603
         [*_wp_tf(), "--host", REGISTRY_HOST, *arguments],
         env=dict(env),
         capture_output=True,

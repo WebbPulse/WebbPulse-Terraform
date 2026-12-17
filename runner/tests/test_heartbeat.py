@@ -6,13 +6,12 @@ import subprocess
 import sys
 import threading
 import time
-from pathlib import Path
-from typing import Callable
+from typing import TYPE_CHECKING
 
 import httpx
 import pytest
 
-from app.api import ApiError, HeartbeatRefused, RunnerApi
+from app.api import ApiError, HeartbeatRefusedError, RunnerApi
 from app.engine import INTERRUPTED_EXIT, EngineRunner, Interrupt
 from app.heartbeat import Heartbeat
 from app.logs import LogSink
@@ -26,6 +25,10 @@ from tests.conftest import (
     make_env,
     make_transport,
 )
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+    from pathlib import Path
 
 
 class ListSink(LogSink):
@@ -71,7 +74,7 @@ def test_a_heartbeat_posts_the_phase_with_the_run_token() -> None:
 @pytest.mark.parametrize("status", [401, 403, 404, 409])
 def test_a_refused_heartbeat_raises_a_refusal(status: int) -> None:
     """Answers that mean the run moved on are refusals carrying the error code."""
-    with pytest.raises(HeartbeatRefused) as raised:
+    with pytest.raises(HeartbeatRefusedError) as raised:
         _api(status, ApiRecorder()).heartbeat()
     assert raised.value.error_code == "PHASE_TASK_ENDED"
 
@@ -81,7 +84,7 @@ def test_a_server_error_is_not_a_refusal(status: int) -> None:
     """A throttle or an outage is a passing failure, not a reason to stop."""
     with pytest.raises(ApiError) as raised:
         _api(status, ApiRecorder()).heartbeat()
-    assert not isinstance(raised.value, HeartbeatRefused)
+    assert not isinstance(raised.value, HeartbeatRefusedError)
 
 
 def test_the_heartbeat_keeps_beating_past_passing_failures() -> None:
@@ -110,7 +113,8 @@ def test_a_refusal_stops_the_heartbeat_and_reports_it() -> None:
 
     def beat() -> None:
         calls.append(1)
-        raise HeartbeatRefused("heartbeat refused with 409 PHASE_TASK_ENDED", "PHASE_TASK_ENDED")
+        msg = "heartbeat refused with 409 PHASE_TASK_ENDED"
+        raise HeartbeatRefusedError(msg, "PHASE_TASK_ENDED")
 
     heartbeat = Heartbeat(beat, 0.01, refusals.append)
     heartbeat.start()
@@ -161,18 +165,19 @@ def test_an_interrupt_sends_sigint_to_the_running_subcommand(tmp_path: Path) -> 
     assert "interrupted gracefully" in sink.lines
 
 
-def test_a_process_attached_after_the_interrupt_is_stopped(tmp_path: Path) -> None:
+@pytest.mark.usefixtures("tmp_path")
+def test_a_process_attached_after_the_interrupt_is_stopped() -> None:
     """An interrupt that lands between the check and the start still reaches the process."""
     interrupt = Interrupt()
     interrupt.trigger("already stopping")
-    process = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"], text=True)  # noqa: S603
+    process = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"], text=True)
     interrupt.attach(process)
     assert process.wait(timeout=10) != 0
     interrupt.detach()
 
 
+@pytest.mark.usefixtures("aws")
 def test_a_long_plan_beats_and_succeeds(
-    aws: None,
     run_role_arn: str,
     config_tarball: bytes,
     fake_engine: Callable[..., Path],
@@ -191,8 +196,8 @@ def test_a_long_plan_beats_and_succeeds(
     assert recorder.phase_results[0]["exit_code"] == 0
 
 
+@pytest.mark.usefixtures("aws")
 def test_a_refused_heartbeat_stops_the_plan(
-    aws: None,
     run_role_arn: str,
     config_tarball: bytes,
     fake_engine: Callable[..., Path],
@@ -212,8 +217,8 @@ def test_a_refused_heartbeat_stops_the_plan(
     assert "PHASE_TASK_ENDED" in recorder.phase_results[0]["error"]
 
 
+@pytest.mark.usefixtures("aws")
 def test_an_interrupt_from_the_task_stop_fails_the_phase(
-    aws: None,
     run_role_arn: str,
     config_tarball: bytes,
     fake_engine: Callable[..., Path],

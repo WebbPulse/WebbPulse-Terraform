@@ -795,10 +795,18 @@
             "default": "api",
             "enum": [
               "api",
-              "vcs"
+              "vcs",
+              "vcs_push",
+              "vcs_pr",
+              "aws_connect"
             ],
             "title": "Source",
             "type": "string"
+          },
+          "speculative": {
+            "default": false,
+            "title": "Speculative",
+            "type": "boolean"
           },
           "status": {
             "enum": [
@@ -892,10 +900,18 @@
             "default": "api",
             "enum": [
               "api",
-              "vcs"
+              "vcs",
+              "vcs_push",
+              "vcs_pr",
+              "aws_connect"
             ],
             "title": "Source",
             "type": "string"
+          },
+          "speculative": {
+            "default": false,
+            "title": "Speculative",
+            "type": "boolean"
           },
           "status": {
             "enum": [
@@ -2685,8 +2701,72 @@
         "title": "PendingRunRoleCheck",
         "type": "object"
       },
+      "PhaseDiagnostic": {
+        "description": "One error diagnostic the engine printed in a failed phase, as the runner reports it.\n\nThe runner parses it from the phase's redacted log and leaves out the\nconfiguration snippet the engine quotes, so the detail is the engine's prose.",
+        "properties": {
+          "address": {
+            "anyOf": [
+              {
+                "maxLength": 300,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Address"
+          },
+          "detail": {
+            "default": "",
+            "maxLength": 2000,
+            "title": "Detail",
+            "type": "string"
+          },
+          "filename": {
+            "anyOf": [
+              {
+                "maxLength": 300,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Filename"
+          },
+          "line": {
+            "anyOf": [
+              {
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Line"
+          },
+          "log_line": {
+            "minimum": 1.0,
+            "title": "Log Line",
+            "type": "integer"
+          },
+          "summary": {
+            "maxLength": 300,
+            "minLength": 1,
+            "title": "Summary",
+            "type": "string"
+          }
+        },
+        "required": [
+          "summary",
+          "log_line"
+        ],
+        "title": "PhaseDiagnostic",
+        "type": "object"
+      },
       "PhaseResult": {
-        "description": "What the runner reports when a phase ends.\n\nExtra top level fields the runner sends, such as `run_id` and `has_changes`,\nare ignored: the id comes from the path and the change flag from `changes`.",
+        "description": "What the runner reports when a phase ends.\n\nExtra top level fields the runner sends, such as `run_id`, are ignored: the id\ncomes from the path.",
         "properties": {
           "changes": {
             "$ref": "#/components/schemas/RunChanges",
@@ -2695,6 +2775,14 @@
               "change": 0,
               "destroy": 0
             }
+          },
+          "diagnostics": {
+            "items": {
+              "$ref": "#/components/schemas/PhaseDiagnostic"
+            },
+            "maxItems": 20,
+            "title": "Diagnostics",
+            "type": "array"
           },
           "error": {
             "anyOf": [
@@ -2724,6 +2812,17 @@
           "exit_code": {
             "title": "Exit Code",
             "type": "integer"
+          },
+          "has_changes": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Has Changes"
           },
           "phase": {
             "enum": [
@@ -3459,6 +3558,13 @@
               }
             ]
           },
+          "diagnostics": {
+            "items": {
+              "$ref": "#/components/schemas/RunDiagnostic"
+            },
+            "title": "Diagnostics",
+            "type": "array"
+          },
           "error": {
             "anyOf": [
               {
@@ -3783,6 +3889,9 @@
             "title": "Run Variables",
             "type": "object"
           },
+          "sensitive_variables": {
+            "$ref": "#/components/schemas/SensitiveVariables"
+          },
           "target_addrs": {
             "default": [],
             "items": {
@@ -3831,6 +3940,7 @@
           "aws_credentials",
           "terraform_variables",
           "environment_variables",
+          "sensitive_variables",
           "artifacts"
         ],
         "title": "RunBundle",
@@ -3957,6 +4067,13 @@
                 "type": "null"
               }
             ]
+          },
+          "diagnostics": {
+            "items": {
+              "$ref": "#/components/schemas/RunDiagnostic"
+            },
+            "title": "Diagnostics",
+            "type": "array"
           },
           "error": {
             "anyOf": [
@@ -4187,6 +4304,79 @@
           }
         },
         "title": "RunDecisionRequest",
+        "type": "object"
+      },
+      "RunDiagnostic": {
+        "description": "A stored diagnostic, naming the phase whose log it came from.",
+        "properties": {
+          "address": {
+            "anyOf": [
+              {
+                "maxLength": 300,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Address"
+          },
+          "detail": {
+            "default": "",
+            "maxLength": 2000,
+            "title": "Detail",
+            "type": "string"
+          },
+          "filename": {
+            "anyOf": [
+              {
+                "maxLength": 300,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Filename"
+          },
+          "line": {
+            "anyOf": [
+              {
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Line"
+          },
+          "log_line": {
+            "minimum": 1.0,
+            "title": "Log Line",
+            "type": "integer"
+          },
+          "phase": {
+            "enum": [
+              "plan",
+              "apply"
+            ],
+            "title": "Phase",
+            "type": "string"
+          },
+          "summary": {
+            "maxLength": 300,
+            "minLength": 1,
+            "title": "Summary",
+            "type": "string"
+          }
+        },
+        "required": [
+          "summary",
+          "log_line",
+          "phase"
+        ],
+        "title": "RunDiagnostic",
         "type": "object"
       },
       "RunList": {
@@ -4763,6 +4953,31 @@
           "headers"
         ],
         "title": "RunnerTokenRequest",
+        "type": "object"
+      },
+      "SensitiveVariables": {
+        "description": "The keys of the workspace variables whose values the runner masks in its logs.\n\n`terraform` covers both `terraform_variables` and `hcl_variables`. A key in\nneither list is shown unless its name looks like a credential.",
+        "properties": {
+          "env": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Env",
+            "type": "array"
+          },
+          "terraform": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Terraform",
+            "type": "array"
+          }
+        },
+        "required": [
+          "terraform",
+          "env"
+        ],
+        "title": "SensitiveVariables",
         "type": "object"
       },
       "StateVersion": {
@@ -6278,6 +6493,13 @@
         "title": "WorkspaceUpdate",
         "type": "object"
       }
+    },
+    "securitySchemes": {
+      "HTTPBearer": {
+        "description": "An identity access token or a `wpk_` API key, sent as `Authorization: Bearer`.",
+        "scheme": "bearer",
+        "type": "http"
+      }
     }
   },
   "info": {
@@ -7424,6 +7646,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "List Api Keys",
         "tags": [
           "workspaces"
@@ -7464,6 +7691,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Create Api Key",
         "tags": [
           "workspaces"
@@ -7510,6 +7742,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Revoke Api Key",
         "tags": [
           "workspaces"
@@ -7687,6 +7924,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "List Audit Events",
         "tags": [
           "workspaces"
@@ -7831,6 +8073,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Export Audit Events",
         "tags": [
           "workspaces"
@@ -7863,6 +8110,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Get App",
         "tags": [
           "github"
@@ -7905,6 +8157,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Convert Manifest",
         "tags": [
           "github"
@@ -7947,6 +8204,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Start Manifest",
         "tags": [
           "github"
@@ -7979,6 +8241,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Configure Webhook",
         "tags": [
           "github"
@@ -8011,6 +8278,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Start Install",
         "tags": [
           "github"
@@ -8043,6 +8315,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "List Installations",
         "tags": [
           "github"
@@ -8083,6 +8360,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Record Installation",
         "tags": [
           "github"
@@ -8121,6 +8403,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Remove Installation",
         "tags": [
           "github"
@@ -8166,6 +8453,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Refresh Installation",
         "tags": [
           "github"
@@ -8211,6 +8503,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "List Repositories",
         "tags": [
           "github"
@@ -8243,6 +8540,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Read Legal Acceptance",
         "tags": [
           "workspaces"
@@ -8283,6 +8585,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Accept Legal Documents",
         "tags": [
           "workspaces"
@@ -8325,6 +8632,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Create Authorization",
         "tags": [
           "workspaces"
@@ -8357,6 +8669,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "List Projects",
         "tags": [
           "workspaces"
@@ -8397,6 +8714,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Create Project",
         "tags": [
           "workspaces"
@@ -8436,6 +8758,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Delete Project",
         "tags": [
           "workspaces"
@@ -8480,6 +8807,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Get Project",
         "tags": [
           "workspaces"
@@ -8534,6 +8866,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Update Project",
         "tags": [
           "workspaces"
@@ -8566,6 +8903,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "List Modules",
         "tags": [
           "registry"
@@ -8602,6 +8944,11 @@
             "description": "The App is not installed on the repository, or the address is not valid."
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Create Module",
         "tags": [
           "registry"
@@ -8668,6 +9015,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Delete Module",
         "tags": [
           "registry"
@@ -8739,6 +9091,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Get Module",
         "tags": [
           "registry"
@@ -8815,6 +9172,11 @@
             "description": "The sync could not be queued."
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Resync Module",
         "tags": [
           "registry"
@@ -8900,6 +9262,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Get Version",
         "tags": [
           "registry"
@@ -8932,6 +9299,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "List Providers",
         "tags": [
           "registry"
@@ -8968,6 +9340,11 @@
             "description": "The App is not installed on the repository, or it is not a provider repository."
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Create Provider",
         "tags": [
           "registry"
@@ -9022,6 +9399,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Delete Provider",
         "tags": [
           "registry"
@@ -9081,6 +9463,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Get Provider",
         "tags": [
           "registry"
@@ -9145,6 +9532,11 @@
             "description": "The sync could not be queued."
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Resync Provider",
         "tags": [
           "registry"
@@ -9251,6 +9643,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "List Runs",
         "tags": [
           "runs"
@@ -9291,6 +9688,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Create Run",
         "tags": [
           "runs"
@@ -9337,6 +9739,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Get Run",
         "tags": [
           "runs"
@@ -9479,6 +9886,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Cancel Run",
         "tags": [
           "runs"
@@ -9542,6 +9954,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Confirm Run",
         "tags": [
           "runs"
@@ -9658,6 +10075,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Discard Run",
         "tags": [
           "runs"
@@ -9712,7 +10134,7 @@
     },
     "/api/v1/runs/{run_id}/logs": {
       "get": {
-        "description": "One page of a phase's logs. Pass `next_after` back as `after` to continue.",
+        "description": "One page of a phase's logs. Pass `next_after` back as `after` to continue.\n\nA page is empty only at the end of what the stream holds so far, where\n`next_after` is the `after` that was passed. `tail` returns the phase's last\n`tail` events in order instead, with a `next_after` that follows them; it\ncannot be combined with `after`.",
         "operationId": "run_logs_api_v1_runs__run_id__logs_get",
         "parameters": [
           {
@@ -9754,6 +10176,24 @@
               ],
               "title": "After"
             }
+          },
+          {
+            "in": "query",
+            "name": "tail",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maximum": 10000,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Tail"
+            }
           }
         ],
         "responses": {
@@ -9778,6 +10218,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Run Logs",
         "tags": [
           "runs"
@@ -9877,6 +10322,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Run Plan",
         "tags": [
           "runs"
@@ -10032,6 +10482,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "List Workspaces",
         "tags": [
           "workspaces"
@@ -10072,6 +10527,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Create Workspace",
         "tags": [
           "workspaces"
@@ -10123,6 +10583,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Delete Workspace",
         "tags": [
           "workspaces"
@@ -10167,6 +10632,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Get Workspace",
         "tags": [
           "workspaces"
@@ -10221,6 +10691,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Update Workspace",
         "tags": [
           "workspaces"
@@ -10267,13 +10742,18 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "List Config Versions",
         "tags": [
           "workspaces"
         ]
       },
       "post": {
-        "description": "Create a config version and return the presigned PUT for its tarball.",
+        "description": "Create a config version and return the presigned PUT for its tarball.\n\nA workspace bound to a repository takes no upload here: a v1 upload is never\nspeculative, and that workspace applies only what its tracked branch holds.",
         "operationId": "create_config_version_api_v1_workspaces__workspace_id__config_versions_post",
         "parameters": [
           {
@@ -10321,6 +10801,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Create Config Version",
         "tags": [
           "workspaces"
@@ -10379,6 +10864,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Get Config Version",
         "tags": [
           "workspaces"
@@ -10425,6 +10915,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "List Notification Configurations",
         "tags": [
           "workspaces"
@@ -10479,6 +10974,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Create Notification Configuration",
         "tags": [
           "workspaces"
@@ -10530,6 +11030,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Delete Notification Configuration",
         "tags": [
           "workspaces"
@@ -10586,6 +11091,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Get Notification Configuration",
         "tags": [
           "workspaces"
@@ -10652,6 +11162,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Update Notification Configuration",
         "tags": [
           "workspaces"
@@ -10710,6 +11225,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Verify Notification Configuration",
         "tags": [
           "workspaces"
@@ -10756,6 +11276,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Read Workspace Outputs",
         "tags": [
           "workspaces"
@@ -10802,6 +11327,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Read Run Role Check",
         "tags": [
           "workspaces"
@@ -10846,6 +11376,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Check Run Role",
         "tags": [
           "workspaces"
@@ -10902,6 +11437,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Start Run Role Quick Setup",
         "tags": [
           "workspaces"
@@ -10977,6 +11517,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "List State Versions",
         "tags": [
           "workspaces"
@@ -11035,6 +11580,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Get State Version",
         "tags": [
           "workspaces"
@@ -11093,6 +11643,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Download State Version",
         "tags": [
           "workspaces"
@@ -11139,6 +11694,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "List Variables",
         "tags": [
           "workspaces"
@@ -11190,6 +11750,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Delete Variable",
         "tags": [
           "workspaces"
@@ -11246,6 +11811,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Get Variable",
         "tags": [
           "workspaces"
@@ -11312,6 +11882,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Put Variable",
         "tags": [
           "workspaces"

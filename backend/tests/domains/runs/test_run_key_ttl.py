@@ -1,8 +1,9 @@
 """Revoked run-scoped keys carry the TTL that removes them, and agent keys never do."""
 
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 import boto3
+import pytest
 from webbpulse.identity.api_keys import mint
 
 from app.common.core.auth import (
@@ -40,12 +41,13 @@ def mint_hash(user_id: str, *, expires_at: datetime | None = None) -> str:
     ).record.key_hash
 
 
-def test_a_terminal_transition_stamps_the_run_token_ttl(runner_client, created_run):
+@pytest.mark.usefixtures("runner_client")
+def test_a_terminal_transition_stamps_the_run_token_ttl(created_run):
     """The token a finished run held is revoked and scheduled for deletion a day later."""
     run_id = created_run["run_id"]
     runs_table = boto3.resource("dynamodb", region_name=REGION).Table(local_table_name(RUNS, ENVIRONMENT))
     key_hash = str(runs_table.get_item(Key={"run_id": run_id}).get("Item", {})["run_token_hash"])
-    before = datetime.now(timezone.utc)
+    before = datetime.now(UTC)
 
     runs_service.finish_run(run_id, "applied")
 
@@ -53,7 +55,7 @@ def test_a_terminal_transition_stamps_the_run_token_ttl(runner_client, created_r
     assert row["revoked_at"]
     purge_at = int(row[RUN_KEY_TTL_ATTRIBUTE])
     assert int((before + RUN_KEY_RETENTION).timestamp()) <= purge_at
-    assert purge_at <= int((datetime.now(timezone.utc) + RUN_KEY_RETENTION).timestamp())
+    assert purge_at <= int((datetime.now(UTC) + RUN_KEY_RETENTION).timestamp())
 
 
 def test_revoke_run_key_leaves_agent_keys_without_a_ttl():
@@ -78,7 +80,7 @@ def test_revoke_run_key_stamps_an_already_revoked_key_and_creates_nothing():
 
 def test_backfill_stamps_dead_run_keys_only():
     """Revoked and expired run keys get a TTL from when they died; live and agent keys do not."""
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     revoked = mint_hash("run-01J00000000000000000000001")
     revoked_at = now - timedelta(days=10)
     api_key_store().revoke(revoked, revoked_at=revoked_at.isoformat())

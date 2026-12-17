@@ -148,7 +148,7 @@ variable "runner_task_memory" {
 }
 
 variable "provider_mirror_retention_days" {
-  description = "Days before a provider package in the runner's provider mirror expires; the next run that installs it keeps it again"
+  description = "Days before a provider package or pinned engine release in the runner's provider mirror expires; the next run that installs it keeps it again"
   type        = number
   default     = 90
 
@@ -268,5 +268,16 @@ variable "lambda_api_consumers_enabled" {
   validation {
     condition     = !var.lambda_api_consumers_enabled || var.lambda_api_enabled
     error_message = "lambda_api_consumers_enabled needs lambda_api_enabled. Without the -api and -worker functions, the cutover would disable the domain functions' mappings and leave nothing consuming the queues."
+  }
+}
+
+variable "lambda_api_routes_enabled" {
+  description = "Which function serves the HTTP API. False, the default, keeps every route on its domain function. True is the route cutover: every route's target moves in place to the api integration, the -api function's live alias, and the lambda-api warm ping keeps one -api environment initialised. Requires lambda_api_enabled, and the -api function must already be deployed in the environment."
+  type        = bool
+  default     = false
+
+  validation {
+    condition     = !var.lambda_api_routes_enabled || var.lambda_api_enabled
+    error_message = "lambda_api_routes_enabled needs lambda_api_enabled. Without the -api function there is no api integration for the routes to target."
   }
 }

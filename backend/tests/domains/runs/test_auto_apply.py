@@ -10,14 +10,16 @@ from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
+from webbpulse.audit import AuditQuery
 
+from app.common import audit
 from app.common.core.auth import ADMIN, ALL_SCOPES
 from app.domains.runs import reporting
 from app.domains.runs import service as runs_service
 from app.domains.runs.consumers import confirmations
-from tests.conftest import person_headers, seed_user
+from tests.conftest import WORKSPACE_PAYLOAD, person_headers, seed_user
 
-TASK_TOKEN = "auto-apply-task-token"
+TASK_TOKEN = "auto-apply-task-token"  # noqa: S105
 PERSON = "user-auto-apply"
 
 
@@ -42,7 +44,8 @@ class RecordingStepFunctions:
     def send_task_success(self, **kwargs: Any) -> None:
         """Record a success, or raise as Step Functions would on a dead token."""
         if self.refuse:
-            raise RuntimeError("Step Functions refused the token.")
+            msg = "Step Functions refused the token."
+            raise RuntimeError(msg)
         self.successes.append(kwargs)
 
 
@@ -60,7 +63,7 @@ def _record(run_id: str) -> dict[str, Any]:
     return {"messageId": f"msg-{run_id}", "body": json.dumps(body)}
 
 
-def _set_auto_apply(auth_client: TestClient, workspace: dict[str, Any], value: bool) -> None:
+def _set_auto_apply(auth_client: TestClient, workspace: dict[str, Any], *, value: bool) -> None:
     """Turn the workspace's auto-apply on or off as an admin."""
     response = auth_client.patch(f"/api/v1/workspaces/{workspace['workspace_id']}", json={"auto_apply": value})
     assert response.status_code == 200, response.text
@@ -89,9 +92,9 @@ def _plan(run_id: str, *, exit_code: int = 0, add: int = 1) -> dict[str, Any]:
 
 
 @pytest.fixture
-def auto_workspace(auth_client, workspace, uploaded_config_version, state_machine):
+def auto_workspace(auth_client, workspace, uploaded_config_version, state_machine):  # noqa: ARG001
     """A workspace with auto-apply on and an uploaded config version."""
-    _set_auto_apply(auth_client, workspace, True)
+    _set_auto_apply(auth_client, workspace, value=True)
     return workspace
 
 
@@ -123,9 +126,8 @@ def test_a_planned_run_is_confirmed_by_the_system(
     assert rendered["auto_apply"] is True
 
 
-def test_a_workspace_without_auto_apply_waits(
-    auth_client, workspace, uploaded_config_version, state_machine, stepfunctions
-):
+@pytest.mark.usefixtures("state_machine")
+def test_a_workspace_without_auto_apply_waits(auth_client, workspace, uploaded_config_version, stepfunctions):
     """The token lands and the run stays for a person."""
     run = _create(auth_client, workspace, uploaded_config_version)
     assert run["auto_apply"] is False
@@ -146,7 +148,8 @@ def test_a_plan_only_run_never_auto_applies(auth_client, auto_workspace, uploade
     assert stepfunctions.successes == []
 
 
-def test_a_pull_request_run_is_never_marked_to_auto_apply(auto_workspace, uploaded_config_version, state_machine):
+@pytest.mark.usefixtures("state_machine")
+def test_a_pull_request_run_is_never_marked_to_auto_apply(auto_workspace, uploaded_config_version):
     """A `vcs_pr` run is not created to auto-apply, even one that somehow is not plan only."""
     run = runs_service.create_run(
         {
@@ -161,7 +164,8 @@ def test_a_pull_request_run_is_never_marked_to_auto_apply(auto_workspace, upload
     assert runs_service.auto_apply_eligible(run | {"status": "awaiting_confirmation", "auto_apply": True}) is False
 
 
-def test_a_push_run_auto_applies(auto_workspace, uploaded_config_version, state_machine, stepfunctions):
+@pytest.mark.usefixtures("state_machine", "stepfunctions")
+def test_a_push_run_auto_applies(auto_workspace, uploaded_config_version):
     """A push to the tracked branch is a normal run and applies."""
     run = runs_service.create_run(
         {
@@ -183,7 +187,7 @@ def test_an_errored_plan_never_applies(auth_client, auto_workspace, uploaded_con
     run = _create(auth_client, auto_workspace, uploaded_config_version)
 
     assert _plan(run["run_id"], exit_code=1)["status"] == "errored"
-    with pytest.raises(runs_service.RunNotFound):
+    with pytest.raises(runs_service.RunNotFoundError):
         confirmations.handle_record(_record(run["run_id"]))
     assert stepfunctions.successes == []
 
@@ -200,7 +204,7 @@ def test_turning_it_off_mid_run_stops_the_apply(auth_client, auto_workspace, upl
     """The workspace is read again when the token lands, so turning it off holds the run."""
     run = _create(auth_client, auto_workspace, uploaded_config_version)
     _plan(run["run_id"])
-    _set_auto_apply(auth_client, auto_workspace, False)
+    _set_auto_apply(auth_client, auto_workspace, value=False)
 
     confirmations.handle_record(_record(run["run_id"]))
 
@@ -274,7 +278,6 @@ def test_a_non_admin_may_resend_the_stored_value(app, workspace):
 
 def test_a_non_admin_cannot_create_a_workspace_with_it_on(scoped_client):
     """The create is held to the same rule as the edit."""
-    from tests.conftest import WORKSPACE_PAYLOAD
 
     with scoped_client("workspaces:read", "workspaces:write") as client:
         response = client.post("/api/v1/workspaces", json=WORKSPACE_PAYLOAD | {"auto_apply": True})
@@ -292,9 +295,6 @@ def test_turning_it_on_takes_the_step_up(app, workspace):
 
 def test_an_admin_change_is_audited(app, workspace):
     """The change names who made it and both values."""
-    from webbpulse.audit import AuditQuery
-
-    from app.common import audit
 
     with _person(app, admin=True) as client:
         response = client.patch(f"/api/v1/workspaces/{workspace['workspace_id']}", json={"auto_apply": True})

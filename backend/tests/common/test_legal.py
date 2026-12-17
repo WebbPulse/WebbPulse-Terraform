@@ -12,7 +12,7 @@ from app.common.legal import (
     CURRENT_LEGAL_VERSIONS,
     LEGAL_DOCUMENTS,
     LegalAcceptance,
-    LegalAcceptanceRequired,
+    LegalAcceptanceRequiredError,
     acceptances_at,
     outstanding_documents,
     require_current_versions,
@@ -43,7 +43,7 @@ def test_the_current_versions_are_accepted() -> None:
 )
 def test_anything_else_is_refused(offered: object) -> None:
     """A sign-up or acceptance naming anything but every current version is refused."""
-    with pytest.raises(LegalAcceptanceRequired):
+    with pytest.raises(LegalAcceptanceRequiredError):
         require_current_versions(offered)
 
 

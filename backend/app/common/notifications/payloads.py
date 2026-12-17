@@ -12,8 +12,9 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Any, Final, Mapping
+from typing import Any, Final
 
 from .triggers import RUN_COMPLETED, RUN_ERRORED, RUN_NEEDS_ATTENTION, VERIFICATION
 
@@ -67,7 +68,7 @@ class Notification:
     counts: str | None = None
 
 
-def _changes(values: Any) -> tuple[int, int, int] | None:
+def _changes(values: object) -> tuple[int, int, int] | None:
     """The add, change and destroy counts one stored changes map holds."""
     if not isinstance(values, Mapping):
         return None
@@ -87,7 +88,7 @@ def counts_line(run: Mapping[str, Any]) -> str | None:
     return f"Terraform plan: {planned[0]} to add, {planned[1]} to change, {planned[2]} to destroy."
 
 
-def actor_name(actor: Any) -> str | None:
+def actor_name(actor: object) -> str | None:
     """The display name of a run's recorded actor, else its id, else `None`."""
     if not isinstance(actor, Mapping):
         return None

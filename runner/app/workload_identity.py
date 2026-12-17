@@ -14,11 +14,15 @@ the token through `ARM_OIDC_TOKEN_FILE_PATH` with `ARM_USE_OIDC` and `ARM_CLIENT
 from __future__ import annotations
 
 import json
-from datetime import datetime
-from pathlib import Path
+from typing import TYPE_CHECKING
 
 from app.credential_files import parse_expiration, private_directory, write_private
-from app.models import GcpWorkloadIdentity, WorkloadIdentity
+
+if TYPE_CHECKING:
+    from datetime import datetime
+    from pathlib import Path
+
+    from app.models import GcpWorkloadIdentity, WorkloadIdentity
 
 GOOGLE_STS_URL = "https://sts.googleapis.com/v1/token"
 """Where Google exchanges the identity token for a federated access token."""
@@ -28,7 +32,7 @@ GOOGLE_IMPERSONATION_URL = (
 )
 """Where the federated token is traded for the named service account's."""
 
-JWT_TOKEN_TYPE = "urn:ietf:params:oauth:token-type:jwt"
+JWT_TOKEN_TYPE = "urn:ietf:params:oauth:token-type:jwt"  # noqa: S105
 """The subject token type of an OIDC identity token at Google STS."""
 
 
@@ -56,6 +60,7 @@ class WorkloadIdentityFiles:
     """
 
     def __init__(self, directory: Path, group: int | None = None) -> None:
+        """Keep the token files in `directory`, shared with `group` when one is given."""
         self.directory = directory
         self._group = group
         self.expires_at: datetime | None = None

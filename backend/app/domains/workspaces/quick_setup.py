@@ -36,13 +36,21 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from typing import Any, Final, Literal
+from typing import TYPE_CHECKING, Any, Final, Literal
 from urllib.parse import quote
 
-from ...common.composition.settings import Settings, get_settings
-from ...common.workspaces import aws_connect
-from ...common.workspaces.reads import get_workspace
+import boto3
+from botocore.exceptions import ClientError
+from webbpulse.storage import presigned_get
+
+from app.common.composition.settings import Settings, get_settings
+from app.common.workspaces import aws_connect
+from app.common.workspaces.reads import get_workspace
+
 from . import service
+
+if TYPE_CHECKING:
+    from mypy_boto3_s3.client import S3Client
 
 PermissionsChoice = Literal["administrator", "power_user", "read_only", "none"]
 """Which AWS managed policy the stack attaches to the role, if any."""
@@ -85,7 +93,7 @@ def reset_template_cache() -> None:
     _uploaded_keys.clear()
 
 
-class QuickSetupUnavailable(Exception):
+class QuickSetupUnavailableError(Exception):
     """This deployment cannot render a template: no runner principals or no bucket."""
 
 
@@ -164,7 +172,7 @@ def _bounded_in_plane_account(template: dict[str, Any], settings: Settings) -> d
     return template | {"Conditions": conditions, "Resources": resources}
 
 
-def _trust(principals: list[str], phases: Any) -> dict[str, Any]:
+def _trust(principals: list[str], phases: object) -> dict[str, Any]:
     """A role trust for the vending role, holding the session tags to this workspace and `phases`.
 
     STS checks `sts:TagSession` without the external id, so tagging needs its own
@@ -203,11 +211,12 @@ def template_body(settings: Settings) -> dict[str, Any]:
     """The CloudFormation template for this environment's run roles.
 
     Raises:
-        QuickSetupUnavailable: No credential vending role is configured to trust.
+        QuickSetupUnavailableError: No credential vending role is configured to trust.
     """
     principals = settings.run_role_principal_arns
     if not principals or not settings.RUN_ROLE_NAME_PREFIX:
-        raise QuickSetupUnavailable("No credential vending role is configured for this environment.")
+        msg = "No credential vending role is configured for this environment."
+        raise QuickSetupUnavailableError(msg)
     policy_values = [arn for arn in PERMISSIONS_POLICY_ARNS.values() if arn is not None]
     run_trust = _trust(principals, {"Fn::If": ["CreatePlanRole", ["apply"], ["plan", "apply"]]})
     plan_trust = _trust(principals, ["plan"])
@@ -337,10 +346,8 @@ def render_template(settings: Settings) -> tuple[str, str]:
     return text, f"{TEMPLATE_KEY_PREFIX}{digest}.json"
 
 
-def _s3(settings: Settings) -> Any:
+def _s3(settings: Settings) -> S3Client:
     """An S3 client for the artifacts bucket."""
-    import boto3
-
     return boto3.client("s3", region_name=settings.AWS_REGION_NAME or None, endpoint_url=settings.s3_endpoint_url)
 
 
@@ -351,14 +358,14 @@ def ensure_template(settings: Settings) -> str:
     new key and an existing object never needs rewriting.
 
     Raises:
-        QuickSetupUnavailable: No artifacts bucket or no vending principal.
+        QuickSetupUnavailableError: No artifacts bucket or no vending principal.
     """
     if not settings.ARTIFACTS_BUCKET:
-        raise QuickSetupUnavailable("ARTIFACTS_BUCKET is unset, so no template can be served.")
+        msg = "ARTIFACTS_BUCKET is unset, so no template can be served."
+        raise QuickSetupUnavailableError(msg)
     text, key = render_template(settings)
     if key in _uploaded_keys:
         return key
-    from botocore.exceptions import ClientError
 
     client = _s3(settings)
     try:
@@ -404,17 +411,16 @@ def start_quick_setup(
     the stack also creates the read only plan role, which travels with the run role.
 
     Raises:
-        WorkspaceNotFound: No such workspace.
-        QuickSetupUnavailable: This deployment cannot serve the template, or has no
+        WorkspaceNotFoundError: No such workspace.
+        QuickSetupUnavailableError: This deployment cannot serve the template, or has no
             topic to report back to and no account id was given.
     """
-    from webbpulse.storage import presigned_get
-
     resolved = settings or get_settings()
     get_workspace(workspace_id, settings=resolved)
     reports_back = bool(resolved.AWS_CONNECT_TOPIC_ARN)
     if not reports_back and not account_id:
-        raise QuickSetupUnavailable("No connect topic is configured, so the account id is required.")
+        msg = "No connect topic is configured, so the account id is required."
+        raise QuickSetupUnavailableError(msg)
     key = ensure_template(resolved)
     role_name = service.run_role_name(workspace_id, settings=resolved)
     plan_role_name = aws_connect.plan_role_name(workspace_id) if plan_role else ""

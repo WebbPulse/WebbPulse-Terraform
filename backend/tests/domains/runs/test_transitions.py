@@ -5,6 +5,7 @@ the status it is legal in and refused from one it is not.
 """
 
 import boto3
+import pytest
 
 from app.common.db.tables import RUNS, local_table_name
 from app.domains.runs import service as runs_service
@@ -16,6 +17,13 @@ PLAN_WITH_CHANGES = {
     "phase": "plan",
     "exit_code": 0,
     "changes": {"add": 2, "change": 1, "destroy": 0},
+    "error": "",
+}
+PLAN_OUTPUTS_ONLY = {
+    "phase": "plan",
+    "exit_code": 0,
+    "changes": {"add": 0, "change": 0, "destroy": 0},
+    "has_changes": True,
     "error": "",
 }
 PLAN_NO_CHANGES = {
@@ -56,6 +64,26 @@ def test_a_plan_with_no_changes_finishes(created_run):
     updated = runs_service.record_phase_result(created_run["run_id"], PLAN_NO_CHANGES)
     assert updated["status"] == "planned_and_finished"
     assert updated["finished_at"]
+
+
+def test_a_plan_changing_only_outputs_awaits_confirmation(created_run):
+    """A plan that changes outputs and no resource still has an apply to do, which writes the outputs."""
+    updated = runs_service.record_phase_result(created_run["run_id"], PLAN_OUTPUTS_ONLY)
+    assert updated["status"] == "awaiting_confirmation"
+    assert updated["changes"] == {"add": 0, "change": 0, "destroy": 0}
+    assert stored_run(created_run["run_id"])["has_changes"] is True
+
+
+def test_a_plan_with_no_changes_records_that_it_has_none(created_run):
+    """A finished plan stores its verdict next to its counts."""
+    runs_service.record_phase_result(created_run["run_id"], PLAN_NO_CHANGES)
+    assert stored_run(created_run["run_id"])["has_changes"] is False
+
+
+def test_a_plan_only_run_changing_only_outputs_finishes(plan_only_run):
+    """A plan only run never applies, whatever its plan changes."""
+    updated = runs_service.record_phase_result(plan_only_run["run_id"], PLAN_OUTPUTS_ONLY)
+    assert updated["status"] == "planned_and_finished"
 
 
 def test_a_plan_only_run_finishes_even_with_changes(plan_only_run):
@@ -199,9 +227,8 @@ def test_a_phase_result_for_the_wrong_phase_is_refused(created_run):
     Accepting it would let a runner skip the confirmation gate by reporting an
     apply that never happened.
     """
-    import pytest
 
-    with pytest.raises(runs_service.PhaseMismatch):
+    with pytest.raises(runs_service.PhaseMismatchError):
         runs_service.record_phase_result(
             created_run["run_id"],
             {"phase": "apply", "exit_code": 0, "changes": {}, "error": ""},
@@ -210,10 +237,9 @@ def test_a_phase_result_for_the_wrong_phase_is_refused(created_run):
 
 def test_a_phase_result_on_a_finished_run_is_refused(created_run):
     """A terminal run accepts no further phase results."""
-    import pytest
 
     runs_service.record_phase_result(created_run["run_id"], PLAN_NO_CHANGES)
-    with pytest.raises(runs_service.PhaseMismatch):
+    with pytest.raises(runs_service.PhaseMismatchError):
         runs_service.record_phase_result(created_run["run_id"], PLAN_WITH_CHANGES)
 
 
@@ -370,7 +396,8 @@ def _destroy_run(auth_client, workspace, uploaded_config_version, *, plan_only: 
     return response.json()
 
 
-def test_a_destroy_plan_awaits_confirmation(auth_client, workspace, uploaded_config_version, state_machine):
+@pytest.mark.usefixtures("state_machine")
+def test_a_destroy_plan_awaits_confirmation(auth_client, workspace, uploaded_config_version):
     """A destroy plan that found resources stops for a human like any plan."""
     run = _destroy_run(auth_client, workspace, uploaded_config_version, plan_only=False)
     updated = runs_service.record_phase_result(run["run_id"], DESTROY_PLAN)
@@ -378,7 +405,8 @@ def test_a_destroy_plan_awaits_confirmation(auth_client, workspace, uploaded_con
     assert updated["is_destroy"] is True
 
 
-def test_a_plan_only_destroy_run_never_applies(auth_client, workspace, uploaded_config_version, state_machine):
+@pytest.mark.usefixtures("state_machine")
+def test_a_plan_only_destroy_run_never_applies(auth_client, workspace, uploaded_config_version):
     """`plan_only` holds for a destroy run: the plan finishes and nothing is destroyed."""
     run = _destroy_run(auth_client, workspace, uploaded_config_version, plan_only=True)
     updated = runs_service.record_phase_result(run["run_id"], DESTROY_PLAN)

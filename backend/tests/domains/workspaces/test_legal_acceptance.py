@@ -23,7 +23,7 @@ def person(app) -> TestClient:
 
 def _current() -> dict[str, str]:
     """The current versions, as the page that shows them sends them."""
-    return {document: version for document, version in legal.CURRENT_LEGAL_VERSIONS.items()}
+    return {str(document): version for document, version in legal.CURRENT_LEGAL_VERSIONS.items()}
 
 
 def test_a_person_who_accepted_nothing_has_every_document_outstanding(person: TestClient) -> None:

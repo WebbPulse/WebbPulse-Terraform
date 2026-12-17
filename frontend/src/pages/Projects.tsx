@@ -3,6 +3,7 @@
  * it side by side and each one's latest run, and the form that adds a project.
  */
 
+import { Button, Field, Spinner, Table } from '@webbpulse/ui';
 import { useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import {
@@ -15,22 +16,9 @@ import {
   api,
   type Project,
   type ProjectCreate,
-  type ProjectList,
-  type WorkspaceList,
   type WorkspaceListItem,
 } from '../api';
-import {
-  Button,
-  ErrorNotice,
-  Field,
-  INPUT_CLASS,
-  PageHeader,
-  Spinner,
-  Table,
-  Td,
-  Th,
-  Tr,
-} from '../components';
+import { ErrorNotice, INPUT_CLASS, PageHeader } from '../components';
 import { RunStatusCell } from './workspaceListing';
 import {
   browsableProjects,
@@ -39,6 +27,7 @@ import {
   withParam,
 } from './workspaceListingRules';
 import { PROJECTS_KEY, WORKSPACES_KEY } from './Workspaces';
+import { contract } from '../api/contract';
 
 /** The longest project name the API accepts. */
 const PROJECT_NAME_MAX = 40;
@@ -49,13 +38,23 @@ export function Projects(): React.ReactElement {
   const [params, setParams] = useSearchParams();
   const search = params.get('q') ?? '';
   const [creating, setCreating] = useState(false);
-  const projects = usePolledQuery<ProjectList>(
+  const projects = usePolledQuery(
     ({ signal }) => api.listProjects({ signal }),
-    { intervalMs: 30_000, queryKey: PROJECTS_KEY, auth }
+    {
+      parse: contract('ProjectList'),
+      intervalMs: 30_000,
+      queryKey: PROJECTS_KEY,
+      auth,
+    }
   );
-  const workspaces = usePolledQuery<WorkspaceList>(
+  const workspaces = usePolledQuery(
     ({ signal }) => api.listWorkspaces({ signal }, { sort: 'name' }),
-    { intervalMs: 30_000, queryKey: [WORKSPACES_KEY, 'name'], auth }
+    {
+      parse: contract('WorkspaceList'),
+      intervalMs: 30_000,
+      queryKey: [WORKSPACES_KEY, 'name'],
+      auth,
+    }
   );
   const listed = browsableProjects(projects.data?.items ?? []);
   const shown = matchingName(listed, search);
@@ -73,7 +72,7 @@ export function Projects(): React.ReactElement {
         description="Projects group the workspaces that ship together, such as one service's staging and production."
         meta={
           projects.isFetching && !projects.isLoading ? (
-            <Spinner label="Refreshing projects" className="size-3.5" />
+            <Spinner label="Refreshing projects" size="sm" />
           ) : null
         }
         actions={
@@ -100,7 +99,7 @@ export function Projects(): React.ReactElement {
       <ErrorNotice error={workspaces.error} />
       {projects.isLoading ? (
         <div className="flex items-center gap-2 text-sm text-text-faint">
-          <Spinner label="Loading projects" className="size-4" />
+          <Spinner label="Loading projects" size="sm" />
           Loading projects
         </div>
       ) : (
@@ -130,23 +129,29 @@ export function Projects(): React.ReactElement {
                 : 'No projects match that name.'}
             </p>
           ) : (
-            <Table label="Projects">
-              <thead>
-                <tr>
-                  <Th className="w-1/3">Project</Th>
-                  <Th>Workspaces and their latest runs</Th>
-                </tr>
-              </thead>
-              <tbody>
-                {shown.map((project) => (
-                  <ProjectRow
-                    key={project.project_id}
-                    project={project}
-                    workspaces={groups.get(project.project_id) ?? []}
-                  />
-                ))}
-              </tbody>
-            </Table>
+            <Table
+              label="Projects"
+              rows={shown}
+              rowKey={(project) => project.project_id}
+              columns={[
+                {
+                  key: 'project',
+                  header: 'Project',
+                  width: '33.333%',
+                  verticalAlign: 'top',
+                  cell: (project) => <ProjectCell project={project} />,
+                },
+                {
+                  key: 'workspaces',
+                  header: 'Workspaces and their latest runs',
+                  cell: (project) => (
+                    <ProjectWorkspaces
+                      workspaces={groups.get(project.project_id) ?? []}
+                    />
+                  ),
+                },
+              ]}
+            />
           )}
         </div>
       )}
@@ -154,57 +159,55 @@ export function Projects(): React.ReactElement {
   );
 }
 
-/** One project, with each of its workspaces and the state of its newest run. */
-function ProjectRow({
-  project,
+/** The project's name, workspace count and description. */
+function ProjectCell({ project }: { project: Project }): React.ReactElement {
+  return (
+    <>
+      <Link
+        to={`/projects/${project.project_id}`}
+        className="font-medium text-text-strong hover:text-accent hover:underline"
+      >
+        {project.name}
+      </Link>
+      <p className="text-xs text-text-faint">
+        {project.workspace_count === 1
+          ? '1 workspace'
+          : `${String(project.workspace_count ?? 0)} workspaces`}
+      </p>
+      {(project.description ?? '') === '' ? null : (
+        <p className="line-clamp-2 text-xs text-text-faint">
+          {project.description}
+        </p>
+      )}
+    </>
+  );
+}
+
+/** Each of a project's workspaces and the state of its newest run. */
+function ProjectWorkspaces({
   workspaces,
 }: {
-  project: Project;
   workspaces: readonly WorkspaceListItem[];
 }): React.ReactElement {
-  return (
-    <Tr>
-      <Td className="w-1/3 align-top">
-        <Link
-          to={`/projects/${project.project_id}`}
-          className="font-medium text-text-strong hover:text-accent hover:underline"
+  return workspaces.length === 0 ? (
+    <span className="text-xs text-text-faint">No workspaces yet</span>
+  ) : (
+    <ul className="flex flex-wrap gap-2">
+      {workspaces.map((workspace) => (
+        <li
+          key={workspace.workspace_id}
+          className="flex items-center gap-2 rounded-md border border-line bg-raised px-2 py-1"
         >
-          {project.name}
-        </Link>
-        <p className="text-xs text-text-faint">
-          {project.workspace_count === 1
-            ? '1 workspace'
-            : `${String(project.workspace_count ?? 0)} workspaces`}
-        </p>
-        {(project.description ?? '') === '' ? null : (
-          <p className="line-clamp-2 text-xs text-text-faint">
-            {project.description}
-          </p>
-        )}
-      </Td>
-      <Td>
-        {workspaces.length === 0 ? (
-          <span className="text-xs text-text-faint">No workspaces yet</span>
-        ) : (
-          <ul className="flex flex-wrap gap-2">
-            {workspaces.map((workspace) => (
-              <li
-                key={workspace.workspace_id}
-                className="flex items-center gap-2 rounded-md border border-line bg-raised px-2 py-1"
-              >
-                <Link
-                  to={`/workspaces/${workspace.workspace_id}`}
-                  className="text-xs font-medium text-text-strong hover:text-accent hover:underline"
-                >
-                  {workspace.name}
-                </Link>
-                <RunStatusCell workspace={workspace} />
-              </li>
-            ))}
-          </ul>
-        )}
-      </Td>
-    </Tr>
+          <Link
+            to={`/workspaces/${workspace.workspace_id}`}
+            className="text-xs font-medium text-text-strong hover:text-accent hover:underline"
+          >
+            {workspace.name}
+          </Link>
+          <RunStatusCell workspace={workspace} />
+        </li>
+      ))}
+    </ul>
   );
 }
 
@@ -276,7 +279,7 @@ function CreateProjectForm({
         <Button
           type="submit"
           variant="primary"
-          busy={isMutating}
+          loading={isMutating}
           busyLabel="Creating the project"
           disabled={name.trim() === ''}
         >

@@ -1,8 +1,7 @@
 /** A button that copies a string and says so for a moment. */
 
+import { Button, type ButtonProps } from '@webbpulse/ui';
 import { useEffect, useState } from 'react';
-
-import { Button, type ButtonProps } from './Button';
 
 /** Props for {@link CopyButton}. */
 export interface CopyButtonProps extends Omit<

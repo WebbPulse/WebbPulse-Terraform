@@ -2,7 +2,7 @@
 
 import type { Run, RunDecision } from '../../api';
 import { RelativeTime } from '../RelativeTime';
-import { runStages, type StageStatus } from './runTimeline';
+import { runStages, type StageStatus } from './runTimelineModel';
 
 /** Props for {@link RunTimeline}. */
 export interface RunTimelineProps {

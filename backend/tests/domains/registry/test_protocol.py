@@ -14,7 +14,7 @@ VERSIONS = "/v1/modules/WebbPulse/example/aws/versions"
 
 
 @pytest.fixture
-def published(module, publish, settings):
+def published(module, publish, settings):  # noqa: ARG001
     """Publish 1.2.3 and 1.10.0 of the example module and leave 2.0.0 pending."""
     for version in ("1.2.3", "1.10.0"):
         assert publish(version) == {"WebbPulse/example/aws": "published"}
@@ -39,7 +39,8 @@ def reader(scoped_client):
         yield client
 
 
-def test_versions_lists_published_versions_newest_first(published, reader):
+@pytest.mark.usefixtures("published")
+def test_versions_lists_published_versions_newest_first(reader):
     """Pending versions are not offered to Terraform."""
     response = reader.get(VERSIONS)
 
@@ -48,7 +49,8 @@ def test_versions_lists_published_versions_newest_first(published, reader):
     assert versions == ["1.10.0", "1.2.3"]
 
 
-def test_versions_match_the_address_case_insensitively(published, reader):
+@pytest.mark.usefixtures("published")
+def test_versions_match_the_address_case_insensitively(reader):
     """Terraform may spell the namespace in any case."""
     response = reader.get("/v1/modules/webbpulse/EXAMPLE/aws/versions")
 
@@ -62,7 +64,8 @@ def test_unknown_module_is_not_found(reader):
     assert response.status_code == 404
 
 
-def test_download_answers_with_a_presigned_archive_url(published, reader):
+@pytest.mark.usefixtures("published")
+def test_download_answers_with_a_presigned_archive_url(reader):
     """Terraform follows `X-Terraform-Get`, an unauthenticated presigned GET."""
     response = reader.get("/v1/modules/WebbPulse/example/aws/1.2.3/download")
 
@@ -73,26 +76,30 @@ def test_download_answers_with_a_presigned_archive_url(published, reader):
     assert response.headers["Cache-Control"] == "no-store"
 
 
-def test_download_of_a_pending_version_is_not_found(published, reader):
+@pytest.mark.usefixtures("published")
+def test_download_of_a_pending_version_is_not_found(reader):
     """Only published versions download."""
     response = reader.get("/v1/modules/WebbPulse/example/aws/2.0.0/download")
 
     assert response.status_code == 404
 
 
-def test_protocol_requires_credentials(published, client):
+@pytest.mark.usefixtures("published")
+def test_protocol_requires_credentials(client):
     """Only the discovery document is anonymous."""
     assert client.get(VERSIONS).status_code == 401
     assert client.get("/v1/modules/WebbPulse/example/aws/1.2.3/download").status_code == 401
 
 
-def test_protocol_requires_the_registry_scope(published, scoped_client):
+@pytest.mark.usefixtures("published")
+def test_protocol_requires_the_registry_scope(scoped_client):
     """A key without `registry:read` cannot read modules."""
     with scoped_client(WORKSPACES_READ) as client:
         assert client.get(VERSIONS).status_code == 403
 
 
-def test_listing_groups_versions_by_module(published, settings, reader):
+@pytest.mark.usefixtures("published")
+def test_listing_groups_versions_by_module(settings, reader):
     """The listing shows every module with its source address, its repository and each version's status."""
     repositories.registry(settings).put(
         {

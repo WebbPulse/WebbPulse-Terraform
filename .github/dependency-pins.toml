@@ -1,0 +1,20 @@
+[[allow]]
+rule = "terraform-module"
+path = "terraform/*.tf"
+contains = "is a range"
+ticket = "TF-261"
+expires = 2027-01-31
+
+[[allow]]
+rule = "python-install"
+path = "runner/Dockerfile"
+contains = "uv lock --upgrade"
+ticket = "TF-295"
+expires = 2027-01-31
+
+[[allow]]
+rule = "image-digest"
+path = "terraform/lambda_domains.tf"
+contains = "appends a tag to an interpolation"
+ticket = "TF-296"
+expires = 2027-01-31

@@ -11,11 +11,14 @@ secret; only their keys stay readable.
 from __future__ import annotations
 
 import json
-from typing import Any, Final, Mapping
+from collections.abc import Mapping
+from typing import TYPE_CHECKING, Any, Final
 
-from ...common.composition.settings import Settings
-from ...common.core import variable_cipher
-from ...common.workspaces import hcl
+from app.common.core import variable_cipher
+from app.common.workspaces import hcl
+
+if TYPE_CHECKING:
+    from app.common.composition.settings import Settings
 
 MAX_ADDRESSES: Final = 100
 """How many `-target` or `-replace` addresses one run may name."""
@@ -33,41 +36,47 @@ KEYS_ATTRIBUTE: Final = "run_variable_keys"
 """The row attribute naming the run variables, which is safe to show."""
 
 
-class InvalidRunOptions(ValueError):
+class InvalidRunOptionsError(ValueError):
     """A run option the engine could not take, or one that could smuggle another flag."""
 
 
-def _addresses(value: Any, name: str) -> list[str]:
+def _addresses(value: object, name: str) -> list[str]:
     """A list of resource addresses, each a single line the engine reads as one flag value."""
     if value is None:
         return []
     if not isinstance(value, list) or len(value) > MAX_ADDRESSES:
-        raise InvalidRunOptions(f"{name} must be a list of at most {MAX_ADDRESSES} addresses")
+        msg = f"{name} must be a list of at most {MAX_ADDRESSES} addresses"
+        raise InvalidRunOptionsError(msg)
     addresses: list[str] = []
     for item in value:
         if not isinstance(item, str) or not item.strip():
-            raise InvalidRunOptions(f"{name} must hold non-empty strings")
-        if len(item) > MAX_ADDRESS_LENGTH or any(ord(character) < 32 for character in item):
-            raise InvalidRunOptions(f"{name} holds an address that is not a single short line")
+            msg = f"{name} must hold non-empty strings"
+            raise InvalidRunOptionsError(msg)
+        if len(item) > MAX_ADDRESS_LENGTH or any(character < " " for character in item):
+            msg = f"{name} holds an address that is not a single short line"
+            raise InvalidRunOptionsError(msg)
         addresses.append(item.strip())
     return addresses
 
 
-def _variables(value: Any) -> dict[str, str]:
+def _variables(value: object) -> dict[str, str]:
     """Run variables keyed by name, each value a checked HCL expression."""
     if value is None:
         return {}
     if not isinstance(value, Mapping) or len(value) > MAX_RUN_VARIABLES:
-        raise InvalidRunOptions(f"run variables must be at most {MAX_RUN_VARIABLES} key and value pairs")
+        msg = f"run variables must be at most {MAX_RUN_VARIABLES} key and value pairs"
+        raise InvalidRunOptionsError(msg)
     variables: dict[str, str] = {}
     for key, expression in value.items():
         if not isinstance(key, str) or not isinstance(expression, str):
-            raise InvalidRunOptions("run variables must be strings")
+            msg = "run variables must be strings"
+            raise InvalidRunOptionsError(msg)
         try:
             hcl.validate_name(key)
             hcl.validate(expression)
-        except hcl.InvalidHcl as error:
-            raise InvalidRunOptions(f"run variable {key}: {error}") from error
+        except hcl.InvalidHclError as error:
+            msg = f"run variable {key}: {error}"
+            raise InvalidRunOptionsError(msg) from error
         variables[key] = expression
     return variables
 
@@ -76,12 +85,13 @@ def parse(payload: Mapping[str, Any]) -> dict[str, Any]:
     """The run options in a create payload, checked, with only those that differ from a default.
 
     Raises:
-        InvalidRunOptions: An option is malformed.
+        InvalidRunOptionsError: An option is malformed.
     """
     refresh = payload.get("refresh", True)
     refresh_only = payload.get("refresh_only", False)
     if not isinstance(refresh, bool) or not isinstance(refresh_only, bool):
-        raise InvalidRunOptions("refresh and refresh_only must be booleans")
+        msg = "refresh and refresh_only must be booleans"
+        raise InvalidRunOptionsError(msg)
     options: dict[str, Any] = {}
     if targets := _addresses(payload.get("target_addrs"), "target_addrs"):
         options["target_addrs"] = targets
@@ -100,7 +110,7 @@ def stored(options: Mapping[str, Any], *, workspace_id: str, run_id: str, settin
     """The row attributes for parsed options, the run variables sealed to this run.
 
     Raises:
-        MasterKeyUnavailable: The run carries variables and no master key is configured.
+        MasterKeyUnavailableError: The run carries variables and no master key is configured.
     """
     item = {key: value for key, value in options.items() if key != "run_variables"}
     variables = options.get("run_variables")
@@ -141,7 +151,7 @@ __all__ = [
     "MAX_ADDRESSES",
     "MAX_RUN_VARIABLES",
     "SEALED_ATTRIBUTE",
-    "InvalidRunOptions",
+    "InvalidRunOptionsError",
     "bundle_fields",
     "parse",
     "stored",

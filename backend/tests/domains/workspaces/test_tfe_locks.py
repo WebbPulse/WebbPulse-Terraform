@@ -11,6 +11,7 @@ import json
 
 import boto3
 from botocore.exceptions import ClientError
+from fastapi.testclient import TestClient
 
 from app.common.core.auth import STATE_WRITE, WORKSPACES_READ
 from app.common.db import repositories
@@ -72,7 +73,6 @@ def _seed_run(workspace_id: str, status: str, *, plan_only: bool = False) -> str
 
 def _other_client(app):
     """A client for a second person holding every scope."""
-    from fastapi.testclient import TestClient
 
     token = mint_key(user_id="user-other")
     return TestClient(app, headers={"Authorization": f"Bearer {token}"})

@@ -7,12 +7,13 @@
  * signing key before anything is served.
  */
 
+import { Button, buttonVariants } from '@webbpulse/ui';
 import { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useMutationWithRefetch } from '@webbpulse/api-client/react';
 
 import { api, type ProviderCreate } from '../../api';
-import { Button, ErrorNotice, PageHeader, buttonClass } from '../../components';
+import { ErrorNotice, PageHeader } from '../../components';
 import { RepositoryPicker } from '../workspace/vcs/RepositoryPicker';
 import {
   PROVIDERS_KEY,
@@ -110,13 +111,16 @@ export function ConnectProvider(): React.ReactElement {
           </label>
           <ErrorNotice error={create.error} />
           <div className="flex justify-end gap-2">
-            <Link to="/registry?tab=providers" className={buttonClass('ghost')}>
+            <Link
+              to="/registry?tab=providers"
+              className={buttonVariants({ variant: 'ghost' })}
+            >
               Cancel
             </Link>
             <Button
               variant="primary"
               disabled={type === null}
-              busy={create.isMutating}
+              loading={create.isMutating}
               busyLabel="Connecting provider"
               onClick={() => {
                 void submit();

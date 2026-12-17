@@ -34,12 +34,12 @@ class JsonApiResponse(Response):
 
     media_type = CONTENT_TYPE
 
-    def render(self, content: Any) -> bytes:
+    def render(self, content: object) -> bytes:
         """Serialize compactly, as the API does everywhere else."""
         return json.dumps(content, separators=(",", ":"), default=str).encode()
 
 
-def timestamp(value: Any) -> str | None:
+def timestamp(value: object) -> str | None:
     """A stored ISO time in the RFC 3339 form go-tfe's `iso8601` fields parse, or None."""
     if not value:
         return None
@@ -145,7 +145,7 @@ def error_document(
     return JsonApiResponse({"errors": [error]}, status_code=status_code)
 
 
-def _detail_code(detail: Any) -> str | None:
+def _detail_code(detail: object) -> str | None:
     """The stable `error_code` out of an `HTTPException` detail in this API's envelope.
 
     Args:
@@ -159,7 +159,7 @@ def _detail_code(detail: Any) -> str | None:
     return None
 
 
-def _detail_text(detail: Any) -> str:
+def _detail_text(detail: object) -> str:
     """The human message out of an `HTTPException` detail in this API's envelope."""
     if isinstance(detail, Mapping):
         return str(detail.get("message") or detail.get("detail") or "")
@@ -230,14 +230,17 @@ async def request_attributes(request: Request) -> tuple[dict[str, Any], dict[str
     try:
         body = json.loads(await request.body() or b"{}")
     except ValueError as error:
-        raise unprocessable("The request body is not valid JSON.") from error
+        msg = "The request body is not valid JSON."
+        raise unprocessable(msg) from error
     data = body.get("data") if isinstance(body, Mapping) else None
     if not isinstance(data, Mapping):
-        raise unprocessable("The request body has no `data` object.")
+        msg = "The request body has no `data` object."
+        raise unprocessable(msg)
     attributes = data.get("attributes") or {}
     relationships = data.get("relationships") or {}
     if not isinstance(attributes, Mapping) or not isinstance(relationships, Mapping):
-        raise unprocessable("The request body's `attributes` and `relationships` must be objects.")
+        msg = "The request body's `attributes` and `relationships` must be objects."
+        raise unprocessable(msg)
     return dict(attributes), dict(relationships)
 
 

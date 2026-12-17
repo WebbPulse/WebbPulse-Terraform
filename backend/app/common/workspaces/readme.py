@@ -16,9 +16,12 @@ from __future__ import annotations
 
 import posixpath
 import tarfile
-from typing import IO, Any, Final, Optional
+from typing import IO, TYPE_CHECKING, Any, Final
 
-from ..composition.settings import Settings
+import boto3
+
+if TYPE_CHECKING:
+    from app.common.composition.settings import Settings
 
 README_NAMES: Final = ("readme.md", "readme.markdown", "readme")
 """Accepted file names, lower cased, most preferred first."""
@@ -35,7 +38,7 @@ def _directory(working_directory: str) -> str:
     return working_directory.strip().removeprefix("./").strip("/")
 
 
-def _rank(filename: str) -> Optional[int]:
+def _rank(filename: str) -> int | None:
     """Where a file name sits in `README_NAMES`, or `None` when it is not a README."""
     lowered = filename.lower()
     return README_NAMES.index(lowered) if lowered in README_NAMES else None
@@ -52,7 +55,7 @@ def _decode(raw: bytes) -> tuple[str, bool]:
     return cut.decode("utf-8", errors="ignore"), True
 
 
-def find_readme(fileobj: IO[bytes], working_directory: str = "") -> Optional[dict[str, Any]]:
+def find_readme(fileobj: IO[bytes], working_directory: str = "") -> dict[str, Any] | None:
     """The README a gzipped config tarball holds for this working directory.
 
     Returns `{"path", "content", "truncated"}` or `None`. The working directory's
@@ -61,7 +64,7 @@ def find_readme(fileobj: IO[bytes], working_directory: str = "") -> Optional[dic
     """
     directory = _directory(working_directory)
     wanted = [directory, ""] if directory else [""]
-    best: Optional[tuple[int, int, str, bytes]] = None
+    best: tuple[int, int, str, bytes] | None = None
     try:
         with tarfile.open(fileobj=fileobj, mode="r|gz") as archive:
             for member in archive:
@@ -91,7 +94,7 @@ def find_readme(fileobj: IO[bytes], working_directory: str = "") -> Optional[dic
     return {"path": best[2], "content": content, "truncated": truncated}
 
 
-def readme_fields(readme: Optional[dict[str, Any]]) -> dict[str, Any]:
+def readme_fields(readme: dict[str, Any] | None) -> dict[str, Any]:
     """The config version row attributes one scan result is stored as.
 
     `readme_scanned` is written either way, so a tarball with no README is not
@@ -113,14 +116,12 @@ def read_config_readme(
     working_directory: str,
     *,
     settings: Settings,
-) -> Optional[dict[str, Any]]:
+) -> dict[str, Any] | None:
     """The README inside the tarball at `key`, streamed from the bucket.
 
     Raises botocore's `ClientError` when the object cannot be read, so a caller can
     tell an expired tarball from one with no README.
     """
-    import boto3
-
     client: Any = boto3.client(
         "s3",
         region_name=settings.AWS_REGION_NAME or None,

@@ -10,7 +10,14 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from webbpulse.identity import AuthenticationRefused, LoginRejected
+from webbpulse.dynamodb import Repository
+from webbpulse.identity import (
+    TOTP_FACTORS_TABLE,
+    AuthenticationRefused,
+    DynamoTotpFactorStore,
+    LoginRejected,
+    TotpFactorRecord,
+)
 from webbpulse.identity.claims import coerce_claims
 from webbpulse.identity.ephemeral_sweep import ephemeral_candidates
 from webbpulse.identity.scopes import SCOPES_KEY
@@ -127,7 +134,7 @@ def test_a_user_is_found_by_address_case_insensitively(hooks: ControlPlaneIdenti
 
 def test_marking_an_unknown_user_verified_is_an_error(hooks: ControlPlaneIdentityHooks) -> None:
     """A spent verification link naming no row has to fail visibly."""
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="found no user"):
         hooks.mark_email_verified("user-missing")
 
 
@@ -212,23 +219,17 @@ def test_delete_user_succeeds_with_a_totp_factor_stored(hooks: ControlPlaneIdent
     enrolment left inactive by a failed seal cannot reach the delete. The two
     failures had separate causes and this pins the half of it that is ours.
     """
-    from webbpulse.dynamodb import Repository
-    from webbpulse.identity import (
-        TOTP_FACTORS_TABLE,
-        DynamoTotpFactorStore,
-        TotpFactorRecord,
-    )
 
     _store(hooks)
     factors = DynamoTotpFactorStore(Repository(TOTP_FACTORS_TABLE, prefix=identity_tables))
     factors.put(
         TotpFactorRecord(
             user_id="user-1",
-            secret_ciphertext="ciphertext",
-            secret_nonce="nonce",
+            secret_ciphertext="ciphertext",  # noqa: S106
+            secret_nonce="nonce",  # noqa: S106
             wrapped_data_key="",
             created_at="2026-09-20T02:55:43Z",
-            secret_scheme="hkdf-aes256gcm",
+            secret_scheme="hkdf-aes256gcm",  # noqa: S106
         )
     )
 

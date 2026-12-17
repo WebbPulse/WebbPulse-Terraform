@@ -5,20 +5,26 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import time
 from pathlib import Path
 from typing import Any
 
 import boto3
 import httpx
+import jwt
 import pytest
+from cryptography.hazmat.primitives.asymmetric import rsa
+from fastapi.testclient import TestClient
+from webbpulse.identity.verifier import JwksVerifier
 
+from app.common.composition.settings import get_settings
 from app.common.core.auth import REGISTRY_READ, WORKSPACES_READ
 from app.common.db import repositories
-from app.common.github.webhooks import RELEASE_KIND, MalformedDelivery, parse_release_message, release_message
-from app.domains.registry import providers, service
+from app.common.github.webhooks import RELEASE_KIND, MalformedDeliveryError, parse_release_message, release_message
+from app.domains.registry import protocol_router, providers, service
 from app.domains.registry.consumers import dispatch, tags
 from app.domains.registry.consumers import providers as consumer
-from app.domains.registry.openpgp import SignatureInvalid, verify_detached
+from app.domains.registry.openpgp import SignatureInvalidError, verify_detached
 from tests.domains.registry.conftest import INSTALLATION_ID, drain
 from tests.domains.registry.pgp import SigningKey
 
@@ -133,7 +139,7 @@ def signing_parameters(monkeypatch: pytest.MonkeyPatch, signing: SigningKey, set
 
 
 @pytest.fixture
-def provider(auth_client: Any, releases: Releases) -> dict[str, Any]:
+def provider(auth_client: Any, releases: Releases) -> dict[str, Any]:  # noqa: ARG001
     """The webbpulse provider, connected to its repository."""
     response = auth_client.post(BASE, json={"vcs_repo": REPO, "import_releases": False})
     assert response.status_code == 201, response.text
@@ -176,7 +182,7 @@ def test_the_real_release_signature_verifies_against_the_staging_key() -> None:
     signature = (FIXTURES / f"{STEM}SHA256SUMS.sig").read_bytes()
 
     assert verify_detached(sums, signature, key) == "D4838D1C2609ADAB"
-    with pytest.raises(SignatureInvalid):
+    with pytest.raises(SignatureInvalidError):
         verify_detached(sums + b"x", signature, key)
 
 
@@ -184,7 +190,7 @@ def test_a_signature_by_another_key_is_refused(signing: SigningKey) -> None:
     """A signature naming a key the block does not hold never verifies."""
     other = SigningKey.generate()
 
-    with pytest.raises(SignatureInvalid, match="does not hold"):
+    with pytest.raises(SignatureInvalidError, match="does not hold"):
         verify_detached(b"data", other.sign(b"data"), signing.armored())
 
 
@@ -207,11 +213,12 @@ def test_only_a_published_semver_release_is_queued() -> None:
     assert release_message("release", delivery, {**payload, "action": "created"}) is None
     assert release_message("release", delivery, {**payload, "release": {"tag_name": "latest"}}) is None
     assert release_message("release", delivery, {**payload, "release": {"tag_name": TAG, "draft": True}}) is None
-    with pytest.raises(MalformedDelivery):
+    with pytest.raises(MalformedDeliveryError):
         parse_release_message({"body": json.dumps({"kind": RELEASE_KIND})})
 
 
-def test_connecting_needs_a_provider_repository(auth_client: Any, releases: Releases) -> None:
+@pytest.mark.usefixtures("releases")
+def test_connecting_needs_a_provider_repository(auth_client: Any) -> None:
     """A repository not named terraform-provider-<type> is refused."""
     response = auth_client.post(BASE, json={"vcs_repo": "WebbPulse/terraform-aws-example"})
 
@@ -219,7 +226,8 @@ def test_connecting_needs_a_provider_repository(auth_client: Any, releases: Rele
     assert response.json()["error_code"] == "REGISTRY_INVALID_PROVIDER_NAME"
 
 
-def test_connecting_twice_is_a_conflict(auth_client: Any, provider: dict[str, Any]) -> None:
+@pytest.mark.usefixtures("provider")
+def test_connecting_twice_is_a_conflict(auth_client: Any) -> None:
     """One provider per address."""
     response = auth_client.post(BASE, json={"vcs_repo": REPO})
 
@@ -227,8 +235,9 @@ def test_connecting_twice_is_a_conflict(auth_client: Any, provider: dict[str, An
     assert response.json()["error_code"] == "REGISTRY_PROVIDER_EXISTS"
 
 
+@pytest.mark.usefixtures("provider")
 def test_a_signed_release_publishes_and_terraform_can_install_it(
-    settings: Any, provider: dict[str, Any], releases: Releases, signing_parameters: SigningKey, reader: Any
+    settings: Any, releases: Releases, signing_parameters: SigningKey, reader: Any
 ) -> None:
     """Every platform zip is stored, and the protocol serves what Terraform verifies."""
     files = build_release(signing_parameters)
@@ -272,8 +281,9 @@ def test_a_signed_release_publishes_and_terraform_can_install_it(
     assert stored["Body"].read() == b"linux build"
 
 
+@pytest.mark.usefixtures("provider")
 def test_a_published_version_is_not_fetched_again(
-    settings: Any, provider: dict[str, Any], releases: Releases, signing_parameters: SigningKey
+    settings: Any, releases: Releases, signing_parameters: SigningKey
 ) -> None:
     """A redelivery changes nothing."""
     releases.add(TAG, build_release(signing_parameters))
@@ -286,9 +296,8 @@ def test_a_published_version_is_not_fetched_again(
     assert releases.asset_fetches == fetches
 
 
-def test_a_release_signed_by_another_key_fails(
-    settings: Any, provider: dict[str, Any], releases: Releases, signing_parameters: SigningKey, reader: Any
-) -> None:
+@pytest.mark.usefixtures("provider", "signing_parameters")
+def test_a_release_signed_by_another_key_fails(settings: Any, releases: Releases, reader: Any) -> None:
     """A staging signed prerelease in production fails just like this, and is never served."""
     releases.add(TAG, build_release(SigningKey.generate()))
 
@@ -297,8 +306,9 @@ def test_a_release_signed_by_another_key_fails(
     assert reader.get("/v1/providers/WebbPulse/webbpulse/versions").status_code == 404
 
 
+@pytest.mark.usefixtures("provider")
 def test_a_zip_that_does_not_match_its_checksum_fails(
-    settings: Any, provider: dict[str, Any], releases: Releases, signing_parameters: SigningKey
+    settings: Any, releases: Releases, signing_parameters: SigningKey
 ) -> None:
     """Every stored zip is the one the signed list names."""
     releases.add(TAG, build_release(signing_parameters, tamper=f"{STEM}linux_amd64.zip"))
@@ -307,8 +317,9 @@ def test_a_zip_that_does_not_match_its_checksum_fails(
     assert "does not match" in _row(settings)["error"]
 
 
+@pytest.mark.usefixtures("provider")
 def test_a_manifest_missing_from_the_checksums_fails(
-    settings: Any, provider: dict[str, Any], releases: Releases, signing_parameters: SigningKey
+    settings: Any, releases: Releases, signing_parameters: SigningKey
 ) -> None:
     """An unsigned manifest could change the protocols Terraform is told to speak."""
     files = build_release(signing_parameters)
@@ -324,9 +335,8 @@ def test_a_manifest_missing_from_the_checksums_fails(
     assert "not listed" in _row(settings)["error"]
 
 
-def test_a_release_without_checksums_fails(
-    settings: Any, provider: dict[str, Any], releases: Releases, signing_parameters: SigningKey
-) -> None:
+@pytest.mark.usefixtures("provider", "signing_parameters")
+def test_a_release_without_checksums_fails(settings: Any, releases: Releases) -> None:
     """A release that is not GoReleaser's registry layout publishes nothing."""
     releases.add(TAG, {"notes.txt": b"hi"})
 
@@ -334,7 +344,8 @@ def test_a_release_without_checksums_fails(
     assert "SHA256SUMS" in _row(settings)["error"]
 
 
-def test_no_signing_key_fails_the_version(settings: Any, provider: dict[str, Any], releases: Releases) -> None:
+@pytest.mark.usefixtures("provider")
+def test_no_signing_key_fails_the_version(settings: Any, releases: Releases) -> None:
     """An environment with no signing key publishes nothing it cannot vouch for."""
     releases.add(TAG, build_release(SigningKey.generate()))
 
@@ -342,7 +353,8 @@ def test_no_signing_key_fails_the_version(settings: Any, provider: dict[str, Any
     assert "signing key" in _row(settings)["error"]
 
 
-def test_an_unconnected_repository_publishes_nothing(settings: Any, releases: Releases) -> None:
+@pytest.mark.usefixtures("releases")
+def test_an_unconnected_repository_publishes_nothing(settings: Any) -> None:
     """A release in a repository no provider is connected to is acknowledged."""
     assert consumer.handle_release(release_record(), settings=settings) == {}
 
@@ -375,8 +387,9 @@ def test_a_sync_queues_each_unpublished_release_for_that_provider(
     assert drain(ingest_queue) == []
 
 
+@pytest.mark.usefixtures("provider")
 def test_listing_and_reading_a_provider(
-    settings: Any, provider: dict[str, Any], releases: Releases, signing_parameters: SigningKey, reader: Any
+    settings: Any, releases: Releases, signing_parameters: SigningKey, reader: Any
 ) -> None:
     """The SPA sees every version with its status."""
     releases.add(TAG, build_release(signing_parameters))
@@ -391,8 +404,9 @@ def test_listing_and_reading_a_provider(
     assert one.json()["versions"][0]["key_id"] == signing_parameters.key_id
 
 
+@pytest.mark.usefixtures("provider")
 def test_deleting_a_provider_removes_its_files(
-    settings: Any, auth_client: Any, provider: dict[str, Any], releases: Releases, signing_parameters: SigningKey
+    settings: Any, auth_client: Any, releases: Releases, signing_parameters: SigningKey
 ) -> None:
     """The provider row, the version rows and every stored file go."""
     releases.add(TAG, build_release(signing_parameters))
@@ -410,7 +424,6 @@ def test_deleting_a_provider_removes_its_files(
 
 def test_the_protocol_needs_registry_read(app: Any, scoped_client: Any) -> None:
     """No credential is a 401 and a key without `registry:read` a 403."""
-    from fastapi.testclient import TestClient
 
     with TestClient(app) as anonymous:
         assert anonymous.get("/v1/providers/WebbPulse/webbpulse/versions").status_code == 401
@@ -473,7 +486,8 @@ def test_an_upload_of_a_published_version_is_skipped(settings: Any, signing_para
     assert _uploads_left(settings) == 0
 
 
-def test_an_upload_signed_by_another_key_fails(settings: Any, signing_parameters: SigningKey, reader: Any) -> None:
+@pytest.mark.usefixtures("signing_parameters")
+def test_an_upload_signed_by_another_key_fails(settings: Any, reader: Any) -> None:
     """The environment's own key is still the only one that publishes."""
     record = upload(settings, build_release(SigningKey.generate()))
 
@@ -520,12 +534,13 @@ def test_an_upload_outside_the_uploads_prefix_is_ignored(settings: Any) -> None:
 
     assert consumer.handle_upload(record, settings=settings) == consumer.SKIPPED
     assert consumer.handle_upload(other, settings=settings) == consumer.SKIPPED
-    with pytest.raises(MalformedDelivery):
+    with pytest.raises(MalformedDeliveryError):
         consumer.parse_upload_message({"body": json.dumps({"kind": consumer.UPLOAD})})
 
 
+@pytest.mark.usefixtures("releases")
 def test_connecting_adopts_a_provider_uploads_created(
-    settings: Any, auth_client: Any, releases: Releases, signing_parameters: SigningKey
+    settings: Any, auth_client: Any, signing_parameters: SigningKey
 ) -> None:
     """Connecting through the App later binds the upload-only provider and keeps its versions."""
     consumer.handle_upload(upload(settings, build_release(signing_parameters)), settings=settings)
@@ -559,7 +574,6 @@ class _Jwks:
 @pytest.fixture(scope="module")
 def token_key() -> Any:
     """The issuer's RSA signing key for the module."""
-    from cryptography.hazmat.primitives.asymmetric import rsa
 
     return rsa.generate_private_key(public_exponent=65537, key_size=2048)
 
@@ -567,9 +581,6 @@ def token_key() -> Any:
 @pytest.fixture
 def issuer(monkeypatch: pytest.MonkeyPatch, token_key: Any) -> dict[str, bool]:
     """Verify access tokens against the test key, with device grants live unless flipped."""
-    from webbpulse.identity.verifier import JwksVerifier
-
-    from app.domains.registry import protocol_router
 
     verifier = JwksVerifier(issuer=ISSUER, audience=[AUDIENCE, DEVICE_AUDIENCE], client=_Jwks(token_key.public_key()))
     grants = {"live": True}
@@ -580,9 +591,6 @@ def issuer(monkeypatch: pytest.MonkeyPatch, token_key: Any) -> dict[str, bool]:
 
 def access_token(key: Any, *, scope: str = REGISTRY_READ, device: bool = True, **overrides: Any) -> str:
     """A signed access token, a `wp-tf login` device token unless `device` is false."""
-    import time
-
-    import jwt
 
     now = int(time.time())
     claims: dict[str, Any] = {
@@ -610,12 +618,12 @@ def published_upload(settings: Any, signing_parameters: SigningKey) -> None:
 DOWNLOAD = f"/v1/providers/WebbPulse/webbpulse/{VERSION}/download/linux/amd64"
 
 
+@pytest.mark.usefixtures("issuer", "published_upload")
 @pytest.mark.parametrize("device", [True, False], ids=["device token", "session token"])
 def test_a_persons_access_token_with_registry_read_downloads_a_provider(
-    app: Any, issuer: dict[str, bool], token_key: Any, published_upload: None, device: bool
+    app: Any, token_key: Any, *, device: bool
 ) -> None:
     """A `wp-tf login` or browser token holding `registry:read` gets the download and its checksum list."""
-    from fastapi.testclient import TestClient
 
     headers = {"Authorization": f"Bearer {access_token(token_key, device=device)}"}
     with TestClient(app, headers=headers) as client:
@@ -630,22 +638,18 @@ def test_a_persons_access_token_with_registry_read_downloads_a_provider(
     assert "X-Amz-Signature" in body["shasums_url"]
 
 
-def test_an_access_token_without_registry_read_is_forbidden(
-    app: Any, issuer: dict[str, bool], token_key: Any, published_upload: None
-) -> None:
+@pytest.mark.usefixtures("issuer", "published_upload")
+def test_an_access_token_without_registry_read_is_forbidden(app: Any, token_key: Any) -> None:
     """The token verifies, so the refusal is the scope 403."""
-    from fastapi.testclient import TestClient
 
     headers = {"Authorization": f"Bearer {access_token(token_key, scope=WORKSPACES_READ)}"}
     with TestClient(app, headers=headers) as client:
         assert client.get(DOWNLOAD).status_code == 403
 
 
-def test_a_revoked_device_grant_is_refused(
-    app: Any, issuer: dict[str, bool], token_key: Any, published_upload: None
-) -> None:
+@pytest.mark.usefixtures("published_upload")
+def test_a_revoked_device_grant_is_refused(app: Any, issuer: dict[str, bool], token_key: Any) -> None:
     """`wp-tf logout` or a revoked session ends registry access too."""
-    from fastapi.testclient import TestClient
 
     issuer["live"] = False
     headers = {"Authorization": f"Bearer {access_token(token_key)}"}
@@ -653,39 +657,32 @@ def test_a_revoked_device_grant_is_refused(
         assert client.get(DOWNLOAD).status_code == 401
 
 
+@pytest.mark.usefixtures("published_upload", "issuer")
 @pytest.mark.parametrize(
     "overrides",
     [{"exp": 1}, {"iss": "https://elsewhere.test"}, {"aud": "another-api"}, {"typ": "mfa"}],
     ids=["expired", "another issuer", "another audience", "not an access token"],
 )
-def test_an_invalid_access_token_is_unauthorized(
-    app: Any, issuer: dict[str, bool], token_key: Any, published_upload: None, overrides: dict[str, Any]
-) -> None:
+def test_an_invalid_access_token_is_unauthorized(app: Any, token_key: Any, overrides: dict[str, Any]) -> None:
     """Every verification failure is the same 401."""
-    from fastapi.testclient import TestClient
 
     headers = {"Authorization": f"Bearer {access_token(token_key, **overrides)}"}
     with TestClient(app, headers=headers) as client:
         assert client.get(DOWNLOAD).status_code == 401
 
 
-def test_a_token_signed_by_another_key_is_unauthorized(
-    app: Any, issuer: dict[str, bool], published_upload: None
-) -> None:
+@pytest.mark.usefixtures("issuer", "published_upload")
+def test_a_token_signed_by_another_key_is_unauthorized(app: Any) -> None:
     """A forged signature is refused."""
-    from cryptography.hazmat.primitives.asymmetric import rsa
-    from fastapi.testclient import TestClient
 
     forged = access_token(rsa.generate_private_key(public_exponent=65537, key_size=2048))
     with TestClient(app, headers={"Authorization": f"Bearer {forged}"}) as client:
         assert client.get(DOWNLOAD).status_code == 401
 
 
-def test_an_access_token_is_refused_where_no_issuer_is_configured(
-    app: Any, token_key: Any, published_upload: None
-) -> None:
+@pytest.mark.usefixtures("published_upload")
+def test_an_access_token_is_refused_where_no_issuer_is_configured(app: Any, token_key: Any) -> None:
     """Without `IDENTITY_ISSUER` there is nothing to verify against, so it fails closed."""
-    from fastapi.testclient import TestClient
 
     headers = {"Authorization": f"Bearer {access_token(token_key)}"}
     with TestClient(app, headers=headers) as client:
@@ -694,8 +691,6 @@ def test_an_access_token_is_refused_where_no_issuer_is_configured(
 
 def test_the_verifier_follows_the_function_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     """The issuer, session audience and device audience come from the identity environment alone."""
-    from app.common.composition.settings import get_settings
-    from app.domains.registry import protocol_router
 
     monkeypatch.setenv("IDENTITY_ISSUER", ISSUER)
     monkeypatch.setenv("IDENTITY_AUDIENCE", AUDIENCE)
@@ -705,7 +700,7 @@ def test_the_verifier_follows_the_function_environment(monkeypatch: pytest.Monke
         verifier = protocol_router.access_token_verifier()
         assert verifier is not None
         assert verifier.jwks_uri == f"{ISSUER}/.well-known/jwks.json"
-        assert verifier._audience == [AUDIENCE, DEVICE_AUDIENCE]  # pyright: ignore[reportPrivateUsage]
+        assert verifier._audience == [AUDIENCE, DEVICE_AUDIENCE]
         monkeypatch.delenv("IDENTITY_AUDIENCE")
         assert protocol_router.access_token_verifier() is None
     finally:

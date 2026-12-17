@@ -4,8 +4,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import replace
-from pathlib import Path
-from typing import Callable
+from typing import TYPE_CHECKING
 
 import httpx
 import pytest
@@ -26,7 +25,11 @@ from tests.conftest import (
     make_transport,
 )
 
-EXCHANGED_TOKEN = "wpk_exchanged-token-do-not-log-uvwxyz"
+if TYPE_CHECKING:
+    from collections.abc import Callable
+    from pathlib import Path
+
+EXCHANGED_TOKEN = "wpk_exchanged-token-do-not-log-uvwxyz"  # noqa: S105
 
 
 def _env_without_token() -> RunnerEnv:
@@ -89,8 +92,8 @@ def test_no_credentials_refuses_to_sign() -> None:
         identity.signed_identity_headers(None, "us-west-2", RUN_ID)
 
 
+@pytest.mark.usefixtures("aws")
 def test_the_exchanged_token_is_used_for_every_runner_call(
-    aws: None,
     run_role_arn: str,
     config_tarball: bytes,
     fake_engine: Callable[..., Path],
@@ -107,12 +110,13 @@ def test_the_exchanged_token_is_used_for_every_runner_call(
 
     assert run(_env_without_token(), clients, tmp_path) == 0
     assert seen["exchange"] == [RUN_ID]
-    assert seen["bearer"] and set(seen["bearer"]) == {f"Bearer {EXCHANGED_TOKEN}"}
+    assert seen["bearer"]
+    assert set(seen["bearer"]) == {f"Bearer {EXCHANGED_TOKEN}"}
     assert EXCHANGED_TOKEN not in recorder.uploads["/runs/plan.log"].decode()
 
 
+@pytest.mark.usefixtures("aws")
 def test_a_refused_exchange_fails_the_task_even_with_a_run_token_override(
-    aws: None,
     run_role_arn: str,
     config_tarball: bytes,
     fake_engine: Callable[..., Path],
@@ -142,8 +146,8 @@ def test_a_refused_exchange_fails_the_task_even_with_a_run_token_override(
     assert "bearer" not in seen
 
 
+@pytest.mark.usefixtures("aws")
 def test_a_task_with_no_identity_fails_before_the_bundle(
-    aws: None,
     run_role_arn: str,
     config_tarball: bytes,
     fake_engine: Callable[..., Path],

@@ -3,6 +3,7 @@
  * them, and for a project other than the default, its name and its removal.
  */
 
+import { Button, buttonVariants, Field, Spinner } from '@webbpulse/ui';
 import { useEffect, useState } from 'react';
 import {
   Link,
@@ -17,22 +18,8 @@ import {
 } from '@webbpulse/api-client/react';
 import { useQueryAuth } from '@webbpulse/auth/react';
 
-import {
-  api,
-  type Project,
-  type RunList as RunPage,
-  type WorkspaceList,
-} from '../api';
-import {
-  Button,
-  buttonClass,
-  ErrorNotice,
-  Field,
-  INPUT_CLASS,
-  PageHeader,
-  RunList,
-  Spinner,
-} from '../components';
+import { api, type Project } from '../api';
+import { ErrorNotice, INPUT_CLASS, PageHeader, RunList } from '../components';
 import { NameSearch, SortSelect, WorkspaceRows } from './workspaceListing';
 import {
   DEFAULT_WORKSPACE_SORT,
@@ -41,6 +28,7 @@ import {
   withParam,
 } from './workspaceListingRules';
 import { PROJECTS_KEY, WORKSPACES_KEY } from './Workspaces';
+import { contract } from '../api/contract';
 
 /** How many runs the recent runs list shows. */
 const RECENT_RUNS = 20;
@@ -53,23 +41,34 @@ export function ProjectDetail(): React.ReactElement {
   const sort = readSort(params.get('sort'));
   const search = params.get('q') ?? '';
   const projectKey = `project:${projectId}`;
-  const project = usePolledQuery<Project>(
+  const project = usePolledQuery(
     ({ signal }) => api.getProject(projectId, { signal }),
-    { intervalMs: 60_000, queryKey: projectKey, auth }
+    {
+      parse: contract('Project'),
+      intervalMs: 60_000,
+      queryKey: projectKey,
+      auth,
+    }
   );
-  const workspaces = usePolledQuery<WorkspaceList>(
+  const workspaces = usePolledQuery(
     ({ signal }) =>
       api.listWorkspaces({ signal }, { project_id: projectId, sort }),
     {
+      parse: contract('WorkspaceList'),
       intervalMs: 30_000,
       queryKey: [WORKSPACES_KEY, sort, projectId],
       auth,
     }
   );
-  const runs = usePolledQuery<RunPage>(
+  const runs = usePolledQuery(
     ({ signal }) =>
       api.listRuns({ project_id: projectId, limit: RECENT_RUNS }, { signal }),
-    { intervalMs: 10_000, queryKey: `project-runs:${projectId}`, auth }
+    {
+      parse: contract('RunList'),
+      intervalMs: 10_000,
+      queryKey: `project-runs:${projectId}`,
+      auth,
+    }
   );
   const update = (key: string, value: string, fallback = ''): void => {
     setParams((current) => withParam(current, key, value, fallback), {
@@ -96,7 +95,7 @@ export function ProjectDetail(): React.ReactElement {
         actions={
           <Link
             to={`/workspaces/new?project=${encodeURIComponent(projectId)}`}
-            className={buttonClass('primary')}
+            className={buttonVariants({ variant: 'primary' })}
           >
             New workspace
           </Link>
@@ -108,7 +107,7 @@ export function ProjectDetail(): React.ReactElement {
         <ErrorNotice error={workspaces.error} />
         {workspaces.isLoading ? (
           <div className="flex items-center gap-2 text-sm text-text-faint">
-            <Spinner label="Loading workspaces" className="size-4" />
+            <Spinner label="Loading workspaces" size="sm" />
             Loading workspaces
           </div>
         ) : items.length === 0 ? (
@@ -155,7 +154,7 @@ export function ProjectDetail(): React.ReactElement {
         <ErrorNotice error={runs.error} />
         {runs.isLoading ? (
           <div className="flex items-center gap-2 text-sm text-text-faint">
-            <Spinner label="Loading runs" className="size-4" />
+            <Spinner label="Loading runs" size="sm" />
             Loading runs
           </div>
         ) : (
@@ -265,7 +264,7 @@ function ProjectSettings({
         <Button
           type="submit"
           variant="primary"
-          busy={save.isMutating}
+          loading={save.isMutating}
           busyLabel="Saving the project"
           disabled={unchanged || name.trim() === ''}
         >
@@ -282,8 +281,8 @@ function ProjectSettings({
         {confirming ? (
           <div className="flex items-center gap-2">
             <Button
-              variant="danger"
-              busy={remove.isMutating}
+              variant="destructive-outline"
+              loading={remove.isMutating}
               busyLabel="Deleting the project"
               onClick={() => {
                 void destroy();
@@ -302,7 +301,7 @@ function ProjectSettings({
           </div>
         ) : (
           <Button
-            variant="danger"
+            variant="destructive-outline"
             disabled={holdsWorkspaces}
             onClick={() => {
               setConfirming(true);

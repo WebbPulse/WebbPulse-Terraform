@@ -5,11 +5,13 @@ own workspace, creates workspaces or passes step-up; the WebbPulse-Platform work
 holds it for the factory configuration that manages every other workspace.
 """
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import pytest
 from fastapi.testclient import TestClient
+from webbpulse.audit import AuditQuery
 
+from app.common import audit
 from app.common.composition.settings import get_settings
 from app.common.core.auth import (
     RUN_API_TOKEN_SCOPES_VERSION,
@@ -30,7 +32,7 @@ PLAN_SCOPES = ["workspaces:read", "variables:read", "registry:read"]
 ORG = "/api/v2/organizations/WebbPulse"
 NEW_ROLE = "arn:aws:iam::870550636948:role/webbpulse-terraform-test-other"
 READER = "arn:aws:iam::488386929690:role/WebbPulse-Terraform-Route53-Reader"
-PLAN_SECRET = "arn:aws:secretsmanager:us-west-2:870550636948:secret:example-prod/app-*"
+PLAN_SECRET = "arn:aws:secretsmanager:us-west-2:870550636948:secret:example-prod/app-*"  # noqa: S105
 
 
 @pytest.fixture
@@ -93,9 +95,8 @@ def _bound(response):
     assert response.json()["error_code"] == RUN_TOKEN_WORKSPACE_BOUND_CODE
 
 
-def test_a_run_token_cannot_write_another_workspace(
-    app, api_origin, auth_client, created_run, runner_client, other_workspace
-):
+@pytest.mark.usefixtures("api_origin")
+def test_a_run_token_cannot_write_another_workspace(app, auth_client, created_run, runner_client, other_workspace):
     """Writes, variable writes and reads of a workspace the run is not in are refused."""
     token = _token(auth_client, runner_client, created_run, WRITE_GRANT)
     other = other_workspace["workspace_id"]
@@ -111,7 +112,8 @@ def test_a_run_token_cannot_write_another_workspace(
     assert auth_client.get(_path(other)).json()["description"] == WORKSPACE_PAYLOAD["description"]
 
 
-def test_a_run_token_still_writes_its_own_workspace(app, api_origin, auth_client, created_run, runner_client):
+@pytest.mark.usefixtures("api_origin")
+def test_a_run_token_still_writes_its_own_workspace(app, auth_client, created_run, runner_client):
     """The binding leaves the run's own workspace within its grant."""
     token = _token(auth_client, runner_client, created_run, WRITE_GRANT)
     own = created_run["workspace_id"]
@@ -121,9 +123,8 @@ def test_a_run_token_still_writes_its_own_workspace(app, api_origin, auth_client
         assert client.put(f"{_path(own)}/variables/x", json={"value": "y"}).status_code in (200, 201)
 
 
-def test_a_run_token_lists_only_its_own_workspace(
-    app, api_origin, auth_client, created_run, runner_client, other_workspace
-):
+@pytest.mark.usefixtures("api_origin")
+def test_a_run_token_lists_only_its_own_workspace(app, auth_client, created_run, runner_client, other_workspace):
     """Listing workspaces, over either API, shows a run token its own workspace and nothing else."""
     token = _token(auth_client, runner_client, created_run, WRITE_GRANT)
     own = created_run["workspace_id"]
@@ -140,7 +141,8 @@ def test_a_run_token_lists_only_its_own_workspace(
     assert by_name.status_code == 404, by_name.text
 
 
-def test_a_run_token_cannot_make_list_wide_writes(app, api_origin, auth_client, created_run, runner_client):
+@pytest.mark.usefixtures("api_origin")
+def test_a_run_token_cannot_make_list_wide_writes(app, auth_client, created_run, runner_client):
     """Creating a workspace or a project names no workspace, so it is refused."""
     token = _token(auth_client, runner_client, created_run, [*WRITE_GRANT, "registry:write"])
 
@@ -150,7 +152,8 @@ def test_a_run_token_cannot_make_list_wide_writes(app, api_origin, auth_client, 
         _bound(client.post("/api/v1/registry/modules", json={}))
 
 
-def test_a_run_token_never_passes_step_up(app, api_origin, auth_client, created_run, runner_client):
+@pytest.mark.usefixtures("api_origin")
+def test_a_run_token_never_passes_step_up(app, auth_client, created_run, runner_client):
     """A sensitive variable or a run role change in its own workspace needs a person's recent login."""
     token = _token(auth_client, runner_client, created_run, WRITE_GRANT)
     own = created_run["workspace_id"]
@@ -164,9 +167,8 @@ def test_a_run_token_never_passes_step_up(app, api_origin, auth_client, created_
         assert response.json()["error_code"] == RUN_TOKEN_STEP_UP_CODE
 
 
-def test_the_factory_grant_reaches_every_workspace(
-    app, api_origin, auth_client, created_run, runner_client, other_workspace
-):
+@pytest.mark.usefixtures("api_origin")
+def test_the_factory_grant_reaches_every_workspace(app, auth_client, created_run, runner_client, other_workspace):
     """The factory's token writes other workspaces, sets sensitive variables and creates workspaces."""
     token = _token(auth_client, runner_client, created_run, FACTORY_GRANT)
     other = other_workspace["workspace_id"]
@@ -182,8 +184,9 @@ def test_the_factory_grant_reaches_every_workspace(
     assert len(listed) == 3
 
 
+@pytest.mark.usefixtures("api_origin")
 def test_the_factory_sets_what_another_workspaces_plans_reach(
-    app, api_origin, auth_client, created_run, runner_client, other_workspace
+    app, auth_client, created_run, runner_client, other_workspace
 ):
     """The factory's token names another workspace's plan readers and plan secrets."""
     token = _token(auth_client, runner_client, created_run, FACTORY_GRANT)
@@ -196,9 +199,8 @@ def test_the_factory_sets_what_another_workspaces_plans_reach(
     assert {field: response.json()[field] for field in access} == access
 
 
-def test_a_run_token_without_the_factory_grant_cannot_set_plan_access(
-    app, api_origin, auth_client, created_run, runner_client
-):
+@pytest.mark.usefixtures("api_origin")
+def test_a_run_token_without_the_factory_grant_cannot_set_plan_access(app, auth_client, created_run, runner_client):
     """Plan readers and plan secrets take admin or the factory grant, even on the run's own workspace."""
     token = _token(auth_client, runner_client, created_run, WRITE_GRANT)
 
@@ -208,11 +210,9 @@ def test_a_run_token_without_the_factory_grant_cannot_set_plan_access(
             assert response.status_code == 403, response.text
 
 
-def test_the_factory_creates_a_workspace_with_auto_apply_on(app, api_origin, auth_client, created_run, runner_client):
+@pytest.mark.usefixtures("api_origin")
+def test_the_factory_creates_a_workspace_with_auto_apply_on(app, auth_client, created_run, runner_client):
     """The factory's token creates a staging workspace that auto-applies, recorded like an admin's create."""
-    from webbpulse.audit import AuditQuery
-
-    from app.common import audit
 
     token = _token(auth_client, runner_client, created_run, FACTORY_GRANT)
 
@@ -227,11 +227,9 @@ def test_the_factory_creates_a_workspace_with_auto_apply_on(app, api_origin, aut
     assert any(event.target.id == response.json()["workspace_id"] for event in page.events)
 
 
-def test_the_factory_turns_auto_apply_on(app, api_origin, auth_client, created_run, runner_client, other_workspace):
+@pytest.mark.usefixtures("api_origin")
+def test_the_factory_turns_auto_apply_on(app, auth_client, created_run, runner_client, other_workspace):
     """The factory's token turns another workspace's auto-apply on, recorded as the auto-apply change."""
-    from webbpulse.audit import AuditQuery
-
-    from app.common import audit
 
     token = _token(auth_client, runner_client, created_run, FACTORY_GRANT)
 
@@ -246,9 +244,8 @@ def test_the_factory_turns_auto_apply_on(app, api_origin, auth_client, created_r
     assert page.events[0].after == {"auto_apply": True}
 
 
-def test_a_run_token_without_the_factory_grant_cannot_turn_auto_apply_on(
-    app, api_origin, auth_client, created_run, runner_client
-):
+@pytest.mark.usefixtures("api_origin")
+def test_a_run_token_without_the_factory_grant_cannot_turn_auto_apply_on(app, auth_client, created_run, runner_client):
     """Auto-apply takes admin or the factory grant, on create and on edit alike."""
     token = _token(auth_client, runner_client, created_run, WRITE_GRANT)
 
@@ -262,9 +259,8 @@ def test_a_run_token_without_the_factory_grant_cannot_turn_auto_apply_on(
     assert created.status_code == 403, created.text
 
 
-def test_a_revoked_factory_grant_binds_a_live_token(
-    app, api_origin, auth_client, created_run, runner_client, other_workspace
-):
+@pytest.mark.usefixtures("api_origin")
+def test_a_revoked_factory_grant_binds_a_live_token(app, auth_client, created_run, runner_client, other_workspace):
     """Dropping `workspaces:factory` from the grant binds the token at once."""
     token = _token(auth_client, runner_client, created_run, FACTORY_GRANT)
     _grant(auth_client, created_run["workspace_id"], WRITE_GRANT)
@@ -281,8 +277,9 @@ def test_only_an_admin_may_grant_the_factory_scope(scoped_client, workspace):
     assert response.status_code == 403, response.text
 
 
+@pytest.mark.usefixtures("api_origin")
 def test_a_factory_plan_reads_every_workspace_but_writes_none(
-    app, api_origin, auth_client, created_run, runner_client, other_workspace
+    app, auth_client, created_run, runner_client, other_workspace
 ):
     """The plan phase keeps the factory's reach for refresh, without any write scope."""
     token = _token(auth_client, runner_client, created_run, FACTORY_GRANT, phase="planning")
@@ -295,7 +292,8 @@ def test_a_factory_plan_reads_every_workspace_but_writes_none(
         assert client.put(f"{_path(other)}/variables/x", json={"value": "y"}).status_code == 403
 
 
-def test_the_plan_phase_token_is_read_only(app, api_origin, auth_client, created_run, runner_client):
+@pytest.mark.usefixtures("api_origin")
+def test_the_plan_phase_token_is_read_only(app, auth_client, created_run, runner_client):
     """While planning, the token carries the grant's reads and no write."""
     _grant(auth_client, created_run["workspace_id"], FACTORY_GRANT)
     api = _bundle(runner_client, created_run["run_id"])["api"]
@@ -305,12 +303,11 @@ def test_the_plan_phase_token_is_read_only(app, api_origin, auth_client, created
         assert client.patch(_path(created_run["workspace_id"]), json={"description": "x"}).status_code == 403
 
 
+@pytest.mark.usefixtures("api_origin")
 @pytest.mark.parametrize(
     "changes", [{"add": 1, "change": 0, "destroy": 0}, {"add": 0, "change": 0, "destroy": 0}], ids=["changes", "none"]
 )
-def test_the_plan_phase_token_is_revoked_when_planning_ends(
-    app, api_origin, auth_client, created_run, runner_client, changes
-):
+def test_the_plan_phase_token_is_revoked_when_planning_ends(app, auth_client, created_run, runner_client, changes):
     """Whether the run then waits for confirmation or finishes, the plan's token is dead."""
     token = _token(auth_client, runner_client, created_run, WRITE_GRANT, phase="planning")
     with _as(app, token) as client:
@@ -324,7 +321,8 @@ def test_the_plan_phase_token_is_revoked_when_planning_ends(
         assert client.get("/api/v1/workspaces").status_code == 401
 
 
-def test_a_failed_plan_revokes_its_token(app, api_origin, auth_client, created_run, runner_client):
+@pytest.mark.usefixtures("api_origin")
+def test_a_failed_plan_revokes_its_token(app, auth_client, created_run, runner_client):
     """An errored plan's token is dead too."""
     token = _token(auth_client, runner_client, created_run, WRITE_GRANT, phase="planning")
 
@@ -336,7 +334,8 @@ def test_a_failed_plan_revokes_its_token(app, api_origin, auth_client, created_r
         assert client.get("/api/v1/workspaces").status_code == 401
 
 
-def test_a_plan_only_run_gets_a_read_only_token(app, api_origin, auth_client, plan_only_run, other_workspace):
+@pytest.mark.usefixtures("api_origin")
+def test_a_plan_only_run_gets_a_read_only_token(app, auth_client, plan_only_run, other_workspace):
     """A speculative run's token carries the grant's reads and the factory's reach, and writes nothing."""
     _grant(auth_client, plan_only_run["workspace_id"], FACTORY_GRANT)
     run_id = plan_only_run["run_id"]
@@ -356,8 +355,9 @@ def test_a_plan_only_run_gets_a_read_only_token(app, api_origin, auth_client, pl
         assert client.post("/api/v1/workspaces", json={**WORKSPACE_PAYLOAD, "name": "spawned"}).status_code == 403
 
 
+@pytest.mark.usefixtures("api_origin")
 @pytest.mark.parametrize("status", ["planning", "applying"])
-def test_a_pull_request_plan_gets_the_plan_token(api_origin, created_run, status):
+def test_a_pull_request_plan_gets_the_plan_token(created_run, status):
     """A run from a pull request is speculative, so either phase gets the read-only plan token and lifetime."""
     run = {**created_run, "status": status, "source": "vcs_pr", "plan_only": False}
     workspace = {"workspace_id": created_run["workspace_id"], "run_api_token_scopes": FACTORY_GRANT}
@@ -366,11 +366,12 @@ def test_a_pull_request_plan_gets_the_plan_token(api_origin, created_run, status
 
     assert issued is not None
     assert issued["scopes"] == [*PLAN_SCOPES, "workspaces:factory"]
-    lifetime = datetime.fromisoformat(issued["expires_at"]) - datetime.now(timezone.utc)
+    lifetime = datetime.fromisoformat(issued["expires_at"]) - datetime.now(UTC)
     assert lifetime <= api_credentials.PHASE_TTLS["planning"]
 
 
-def test_a_speculative_plan_with_a_write_only_grant_gets_no_token(api_origin, created_run):
+@pytest.mark.usefixtures("api_origin")
+def test_a_speculative_plan_with_a_write_only_grant_gets_no_token(created_run):
     """A grant with nothing to read hands a speculative plan nothing."""
     run = {**created_run, "status": "planning", "plan_only": True}
     workspace = {"workspace_id": created_run["workspace_id"], "run_api_token_scopes": ["workspaces:write"]}
@@ -392,8 +393,9 @@ def _stored(workspace_id):
     return repositories.workspaces().get({"workspace_id": workspace_id}, consistent=True) or {}
 
 
+@pytest.mark.usefixtures("api_origin")
 def test_a_pre_factory_grant_with_every_write_scope_gains_the_factory_grant_once(
-    app, api_origin, auth_client, created_run, runner_client, other_workspace
+    app, auth_client, created_run, runner_client, other_workspace
 ):
     """The factory workspace keeps its reach through the release, with no admin call, and only once."""
     own = created_run["workspace_id"]
@@ -412,9 +414,8 @@ def test_a_pre_factory_grant_with_every_write_scope_gains_the_factory_grant_once
     assert RUN_API_TOKEN_SCOPES_VERSION_ATTRIBUTE not in auth_client.get(_path(own)).json()
 
 
-def test_a_pre_factory_grant_without_every_write_scope_is_left_alone(
-    api_origin, auth_client, created_run, runner_client
-):
+@pytest.mark.usefixtures("api_origin", "auth_client")
+def test_a_pre_factory_grant_without_every_write_scope_is_left_alone(created_run, runner_client):
     """Only a grant that could already write everything was the factory's."""
     own = created_run["workspace_id"]
     _store_grant(own, WRITE_GRANT)
@@ -426,7 +427,8 @@ def test_a_pre_factory_grant_without_every_write_scope_is_left_alone(
     assert RUN_API_TOKEN_SCOPES_VERSION_ATTRIBUTE not in _stored(own)
 
 
-def test_a_grant_an_admin_sets_is_never_migrated(api_origin, auth_client, created_run, runner_client):
+@pytest.mark.usefixtures("api_origin")
+def test_a_grant_an_admin_sets_is_never_migrated(auth_client, created_run, runner_client):
     """An edit stamps the grant's version, so every write scope without the factory grant stays bound."""
     own = created_run["workspace_id"]
     _grant(auth_client, own, PRE_FACTORY_GRANT)
@@ -438,14 +440,16 @@ def test_a_grant_an_admin_sets_is_never_migrated(api_origin, auth_client, create
     assert int(_stored(own)[RUN_API_TOKEN_SCOPES_VERSION_ATTRIBUTE]) == RUN_API_TOKEN_SCOPES_VERSION
 
 
-def test_a_person_is_not_bound(auth_client, created_run, other_workspace):
+@pytest.mark.usefixtures("created_run")
+def test_a_person_is_not_bound(auth_client, other_workspace):
     """The binding concerns run tokens only; an agent key still reaches every workspace."""
     assert auth_client.get(_path(other_workspace["workspace_id"])).status_code == 200
     assert len(auth_client.get("/api/v1/workspaces").json()["items"]) == 2
 
 
+@pytest.mark.usefixtures("api_origin")
 def test_a_run_token_cannot_reach_another_workspaces_runs_over_v2(
-    app, api_origin, auth_client, created_run, runner_client, other_workspace
+    app, auth_client, created_run, runner_client, other_workspace
 ):
     """The v2 runs routes bind a run token before its scopes are checked, so another workspace is refused outright.
 

@@ -24,9 +24,11 @@ def _answer(monkeypatch: pytest.MonkeyPatch, headers: dict[str, str]) -> sender.
     Returns:
         The sender's result.
     """
-    monkeypatch.setattr(sender, "resolve", lambda host, port: [ADDRESS])
+    monkeypatch.setattr(sender, "resolve", lambda *_args, **_kwargs: [ADDRESS])
     monkeypatch.setattr(
-        sender, "_transport", lambda: httpx.MockTransport(lambda request: httpx.Response(429, headers=headers))
+        sender,
+        "_transport",
+        lambda: httpx.MockTransport(lambda *_args, **_kwargs: httpx.Response(429, headers=headers)),
     )
     return sender.post(URL, b"{}", {})
 

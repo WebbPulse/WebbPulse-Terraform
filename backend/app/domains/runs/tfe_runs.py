@@ -19,14 +19,20 @@ import hashlib
 import hmac
 import time
 from collections.abc import Iterable, Mapping
-from typing import Any, Final, Literal
+from typing import TYPE_CHECKING, Any, Final, Literal
 
-from ...common.composition.settings import Settings
-from ...common.core import variable_cipher
-from ...common.core.auth import RUNS_APPLY, RUNS_WRITE
-from ...common.tfe.jsonapi import linkage, resource, timestamp
+from botocore.exceptions import ClientError
+
+from app.common.core import variable_cipher
+from app.common.core.auth import RUNS_APPLY, RUNS_WRITE
+from app.common.tfe.jsonapi import linkage, resource, timestamp
+
 from . import service
-from .schemas.run import Phase
+
+if TYPE_CHECKING:
+    from app.common.composition.settings import Settings
+
+    from .schemas.run import Phase
 
 STX: Final = b"\x02"
 """The byte go-tfe's log reader expects first, so it knows the stream supports an end marker."""
@@ -172,18 +178,18 @@ def phase_done(run: Mapping[str, Any], phase: Phase) -> bool:
     return current not in ("pending", "running")
 
 
-def _counts(changes: Any) -> dict[str, int]:
+def _counts(changes: object) -> dict[str, int]:
     """The add, change and destroy counts of a stored `changes` block."""
     block = changes if isinstance(changes, Mapping) else {}
     return {field: int(block.get(field, 0) or 0) for field in ("add", "change", "destroy")}
 
 
 def has_changes(run: Mapping[str, Any]) -> bool:
-    """Whether the run's plan found anything to do."""
-    return any(_counts(run.get("changes")).values())
+    """Whether the run's plan found anything to do, a change to an output included."""
+    return bool(run.get("has_changes")) or any(_counts(run.get("changes")).values())
 
 
-def _phase_attributes(changes: Any, status: str, log_url: str) -> dict[str, Any]:
+def _phase_attributes(changes: object, status: str, log_url: str) -> dict[str, Any]:
     """The attributes a plan and an apply share."""
     counts = _counts(changes)
     return {
@@ -229,6 +235,7 @@ def run_resource(run: Mapping[str, Any], held: Iterable[str]) -> dict[str, Any]:
         "auto-apply": bool(run.get("auto_apply", False)),
         "commit-sha": commit_sha(run),
         "created-at": timestamp(run.get("created_at")),
+        "error-message": str(run.get("error") or "") or None,
         "has-changes": has_changes(run),
         "is-destroy": bool(run.get("is_destroy", False)),
         "message": str(run.get("message") or ""),
@@ -289,7 +296,7 @@ def verify_log_token(phase_identifier: str, token: str, settings: Settings, *, n
         return False
     try:
         expected = _mac(phase_identifier, expires, settings)
-    except variable_cipher.MasterKeyUnavailable:
+    except variable_cipher.MasterKeyUnavailableError:
         return False
     return hmac.compare_digest(expected, signature)
 
@@ -312,10 +319,9 @@ def _transcript(run_id: str, phase: Phase, settings: Settings) -> str | None:
     """The transcript the runner uploaded when the phase ended, or None."""
     if not settings.ARTIFACTS_BUCKET:
         return None
-    from botocore.exceptions import ClientError
 
     try:
-        response = service._s3(settings).get_object(  # pyright: ignore[reportPrivateUsage]
+        response = service._s3(settings).get_object(  # noqa: SLF001
             Bucket=settings.ARTIFACTS_BUCKET, Key=service.log_key(run_id, phase)
         )
     except ClientError as error:
@@ -325,16 +331,45 @@ def _transcript(run_id: str, phase: Phase, settings: Settings) -> str | None:
     return response["Body"].read().decode("utf-8", errors="replace")
 
 
+def failure_summary(run: Mapping[str, Any], phase: Phase) -> str | None:
+    """The run's error as a log line, when `phase` is the one that errored and the run says why.
+
+    Args:
+        run: The stored run.
+        phase: The phase whose log is being read.
+
+    Returns:
+        `Error: <the run's error>` on one line, or None when the phase did not error
+        or the run carries no error.
+    """
+    current = plan_status(run) if phase == "plan" else apply_status(run)
+    error = " ".join(str(run.get("error") or "").split())
+    if current != "errored" or not error:
+        return None
+    return f"Error: {error}"
+
+
+def _with_failure(text: str, summary: str | None) -> str:
+    """The log text ending in the failure summary, unless it is absent or already there."""
+    if not summary or summary in text:
+        return text
+    separator = "" if not text or text.endswith("\n") else "\n"
+    return f"{text}{separator}{summary}\n"
+
+
 def log_window(run: Mapping[str, Any], phase: Phase, offset: int, limit: int, settings: Settings) -> bytes:
     """`limit` bytes of the phase's log stream from `offset`, framed by STX and, once done, ETX.
 
     A running phase is read from CloudWatch, which the runner writes line by line. A
     finished one is read from its uploaded transcript, which is the same lines, so the
-    offsets the CLI already holds stay valid across the switch.
+    offsets the CLI already holds stay valid across the switch. An errored phase ends
+    with the run's error, so a phase that failed before the engine wrote anything, or
+    whose task was killed, still says why.
     """
     run_id = str(run["run_id"])
     done = phase_done(run, phase)
     text = (_transcript(run_id, phase, settings) if done else None) or _cloudwatch_text(run_id, phase, settings)
+    text = _with_failure(text, failure_summary(run, phase))
     if phase == "apply" and (text or done):
         text = APPLY_LOG_PREAMBLE + text
     stream = STX + text.encode("utf-8") + (ETX if done else b"")

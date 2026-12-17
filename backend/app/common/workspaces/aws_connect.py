@@ -17,6 +17,7 @@ module lives in `common`, since neither domain may import the other.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import hmac
 import re
@@ -28,14 +29,15 @@ from typing import Any, Final, Literal
 from boto3.dynamodb.conditions import Attr
 from webbpulse.dynamodb import ConditionFailed, new_ulid, now_iso
 
-from ..composition.settings import Settings, get_settings
-from ..db import repositories
-from .reads import WORKSPACE_ID_PREFIX, WorkspaceNotFound, get_workspace
+from app.common.composition.settings import Settings, get_settings
+from app.common.db import repositories
 
-TOKEN_PREFIX: Final = "wct_"
+from .reads import WORKSPACE_ID_PREFIX, WorkspaceNotFoundError, get_workspace
+
+TOKEN_PREFIX: Final = "wct_"  # noqa: S105
 """Marks a connect token, so one pasted anywhere reads as what it is."""
 
-TOKEN_PATTERN: Final = r"^wct_[A-Za-z0-9_-]{43}$"
+TOKEN_PATTERN: Final = r"^wct_[A-Za-z0-9_-]{43}$"  # noqa: S105
 """A token as `issue_token` mints it: the prefix and 32 random bytes, base64url."""
 
 TOKEN_TTL_SECONDS: Final = 3600
@@ -44,8 +46,8 @@ TOKEN_TTL_SECONDS: Final = 3600
 PHYSICAL_ID_PREFIX: Final = "wpc-"
 """The custom resource physical id of a stack that connected a workspace."""
 
-TOKEN_HASH_ATTRIBUTE: Final = "aws_connect_token_hash"
-TOKEN_EXPIRES_ATTRIBUTE: Final = "aws_connect_token_expires_at"
+TOKEN_HASH_ATTRIBUTE: Final = "aws_connect_token_hash"  # noqa: S105
+TOKEN_EXPIRES_ATTRIBUTE: Final = "aws_connect_token_expires_at"  # noqa: S105
 CONNECTION_ATTRIBUTE: Final = "aws_connection"
 
 TRUST_VERSION: Final = "3"
@@ -138,7 +140,7 @@ def issue_token(workspace_id: str, *, settings: Settings | None = None) -> tuple
     its expiry.
 
     Raises:
-        WorkspaceNotFound: No such workspace.
+        WorkspaceNotFoundError: No such workspace.
     """
     resolved = settings or get_settings()
     token = f"{TOKEN_PREFIX}{secrets.token_urlsafe(32)}"
@@ -161,7 +163,7 @@ def issue_token(workspace_id: str, *, settings: Settings | None = None) -> tuple
             condition=Attr("workspace_id").exists(),
         )
     except ConditionFailed as error:
-        raise WorkspaceNotFound(workspace_id) from error
+        raise WorkspaceNotFoundError(workspace_id) from error
     return token, expires_at
 
 
@@ -194,7 +196,7 @@ def _expired(expires_at: str) -> bool:
 
 def _mark_expired(workspace_id: str, token_hash: str, *, settings: Settings) -> None:
     """Drop an expired token and show the connection expired, unless a newer token replaced it."""
-    try:
+    with contextlib.suppress(ConditionFailed):
         repositories.workspaces(settings).update(
             {"workspace_id": workspace_id},
             update_expression="SET #connection.#status = :expired REMOVE #hash, #expires",
@@ -207,11 +209,9 @@ def _mark_expired(workspace_id: str, token_hash: str, *, settings: Settings) -> 
             expression_values={":expired": "expired"},
             condition=Attr(TOKEN_HASH_ATTRIBUTE).eq(token_hash),
         )
-    except ConditionFailed:
-        pass
 
 
-def connect(
+def connect(  # noqa: PLR0913, PLR0911
     workspace_id: str,
     *,
     token: str,
@@ -236,7 +236,7 @@ def connect(
     resolved = settings or get_settings()
     try:
         workspace = get_workspace(workspace_id, settings=resolved)
-    except WorkspaceNotFound:
+    except WorkspaceNotFoundError:
         return ConnectResult("invalid")
     connection = dict(workspace.get(CONNECTION_ATTRIBUTE) or {})
     if _is_repeat(connection, stack_id, request_id):
@@ -305,7 +305,7 @@ def connect(
 def record_run(workspace_id: str, request_id: str, run_id: str, *, settings: Settings | None = None) -> None:
     """Note the verification run on the connection a request recorded, so the UI can link it."""
     resolved = settings or get_settings()
-    try:
+    with contextlib.suppress(ConditionFailed):
         repositories.workspaces(resolved).update(
             {"workspace_id": workspace_id},
             update_expression="SET #connection.run_id = :run",
@@ -313,14 +313,12 @@ def record_run(workspace_id: str, request_id: str, run_id: str, *, settings: Set
             expression_values={":run": run_id},
             condition=Attr(f"{CONNECTION_ATTRIBUTE}.request_id").eq(request_id),
         )
-    except ConditionFailed:
-        pass
 
 
 def fail_verification(workspace_id: str, request_id: str, error: str, *, settings: Settings | None = None) -> None:
     """Show the connection a request recorded as failed, when its verification run never started."""
     resolved = settings or get_settings()
-    try:
+    with contextlib.suppress(ConditionFailed):
         repositories.workspaces(resolved).update(
             {"workspace_id": workspace_id},
             update_expression=(
@@ -331,8 +329,6 @@ def fail_verification(workspace_id: str, request_id: str, error: str, *, setting
             expression_values={":failed": "failed", ":error": error, ":now": now_iso()},
             condition=Attr(f"{CONNECTION_ATTRIBUTE}.request_id").eq(request_id),
         )
-    except ConditionFailed:
-        pass
 
 
 VERIFIED_RUN_STATUSES: Final = frozenset({"planned_and_finished", "applied", "discarded"})
@@ -435,7 +431,7 @@ def record_plan_role(
     resolved = settings or get_settings()
     try:
         workspace = get_workspace(workspace_id, settings=resolved)
-    except WorkspaceNotFound:
+    except WorkspaceNotFoundError:
         return False
     connection = dict(workspace.get(CONNECTION_ATTRIBUTE) or {})
     if connection.get("physical_id") != physical_id:
@@ -487,7 +483,7 @@ def current_connection(workspace_id: str, *, settings: Settings | None = None) -
     resolved = settings or get_settings()
     try:
         workspace = get_workspace(workspace_id, settings=resolved)
-    except WorkspaceNotFound:
+    except WorkspaceNotFoundError:
         return {}
     return dict(workspace.get(CONNECTION_ATTRIBUTE) or {})
 
@@ -503,7 +499,7 @@ def disconnect(workspace_id: str, *, stack_id: str, physical_id: str, settings: 
     resolved = settings or get_settings()
     try:
         workspace = get_workspace(workspace_id, settings=resolved)
-    except WorkspaceNotFound:
+    except WorkspaceNotFoundError:
         return False
     connection = dict(workspace.get(CONNECTION_ATTRIBUTE) or {})
     if connection.get("stack_id") != stack_id or connection.get("physical_id") != physical_id:
@@ -538,12 +534,12 @@ __all__ = [
     "FAILED_RUN_STATUSES",
     "PHYSICAL_ID_PREFIX",
     "PLAN_ROLE_ATTRIBUTE",
-    "TRUST_VERSION",
-    "TRUST_VERSION_FIELD",
     "TOKEN_EXPIRES_ATTRIBUTE",
     "TOKEN_HASH_ATTRIBUTE",
     "TOKEN_PATTERN",
     "TOKEN_TTL_SECONDS",
+    "TRUST_VERSION",
+    "TRUST_VERSION_FIELD",
     "VERIFIED_RUN_STATUSES",
     "ConnectOutcome",
     "ConnectResult",

@@ -11,9 +11,8 @@ callbacks that finish a flow are bound to a state only such a start issued.
 
 from __future__ import annotations
 
-from collections.abc import Iterator
 from contextlib import contextmanager
-from typing import Any, Optional
+from typing import TYPE_CHECKING, Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Request, Response, status
 from webbpulse.audit import AuditTarget
@@ -27,8 +26,9 @@ from webbpulse.integrations.github import (
 )
 from webbpulse.ops.config import ConfigToolError
 
-from ...common import audit
-from ...common.core.auth import ADMIN, claims, recent_auth, scopes
+from app.common import audit
+from app.common.core.auth import ADMIN, claims, recent_auth, scopes
+
 from . import service
 from .schemas.github import (
     GitHubAppStatus,
@@ -43,6 +43,9 @@ from .schemas.github import (
     WebhookConfig,
 )
 
+if TYPE_CHECKING:
+    from collections.abc import Iterator
+
 router = APIRouter(prefix="/github", dependencies=[Depends(scopes(ADMIN))])
 
 InstallationId = Path(gt=0, le=2**53)
@@ -55,9 +58,9 @@ FRONTEND_URL_MISSING = "GITHUB_FRONTEND_URL_MISSING"
 SLUG_MISSING = "GITHUB_APP_SLUG_MISSING"
 GITHUB_UNAVAILABLE = "GITHUB_UNAVAILABLE"
 CODE_REJECTED = "GITHUB_MANIFEST_CODE_REJECTED"
-SECRET_WRITE_FAILED = "GITHUB_SECRET_WRITE_FAILED"
+SECRET_WRITE_FAILED = "GITHUB_SECRET_WRITE_FAILED"  # noqa: S105
 WEBHOOK_URL_MISSING = "GITHUB_WEBHOOK_URL_MISSING"
-WEBHOOK_SECRET_MISSING = "GITHUB_WEBHOOK_SECRET_MISSING"
+WEBHOOK_SECRET_MISSING = "GITHUB_WEBHOOK_SECRET_MISSING"  # noqa: S105
 
 
 def _error(status_code: int, message: str, error_code: str) -> HTTPException:
@@ -65,13 +68,13 @@ def _error(status_code: int, message: str, error_code: str) -> HTTPException:
     return HTTPException(status_code=status_code, detail={"message": message, "error_code": error_code})
 
 
-def _actor(current: Optional[AuthorizerClaims]) -> Optional[str]:
+def _actor(current: AuthorizerClaims | None) -> str | None:
     """The caller's subject, recorded on what they create."""
     subject = str((current or {}).get("sub", "") or "").strip()
     return subject or None
 
 
-def _app_target(app: Optional[dict[str, Any]] = None) -> AuditTarget:
+def _app_target(app: dict[str, Any] | None = None) -> AuditTarget:
     """This environment's App as an audit target, labelled by its slug where known."""
     current = app or {}
     return AuditTarget(
@@ -82,7 +85,7 @@ def _app_target(app: Optional[dict[str, Any]] = None) -> AuditTarget:
 
 
 @contextmanager
-def _github_errors() -> Iterator[None]:
+def _github_errors() -> Iterator[None]:  # noqa: C901
     """Translate the client's and the service's failures into this API's errors.
 
     GitHub's own message is never forwarded, since a credential exchange is among the
@@ -90,19 +93,19 @@ def _github_errors() -> Iterator[None]:
     """
     try:
         yield
-    except service.InvalidState as error:
+    except service.InvalidStateError as error:
         raise _error(400, "That link has expired or was already used. Start again.", INVALID_STATE) from error
-    except service.AppAlreadyConfigured as error:
+    except service.AppAlreadyConfiguredError as error:
         raise _error(409, "This environment already has its GitHub App.", ALREADY_CONFIGURED) from error
-    except service.FrontendUrlMissing as error:
+    except service.FrontendUrlMissingError as error:
         raise _error(409, "No frontend URL is configured for the callbacks.", FRONTEND_URL_MISSING) from error
-    except service.SlugMissing as error:
+    except service.SlugMissingError as error:
         raise _error(409, "The GitHub App's slug is unknown, so it cannot be installed.", SLUG_MISSING) from error
-    except service.WebhookUrlMissing as error:
+    except service.WebhookUrlMissingError as error:
         raise _error(409, "No API URL is configured for the webhook.", WEBHOOK_URL_MISSING) from error
-    except service.WebhookSecretMissing as error:
+    except service.WebhookSecretMissingError as error:
         raise _error(409, "The app secret holds no webhook secret.", WEBHOOK_SECRET_MISSING) from error
-    except service.InstallationNotFound as error:
+    except service.InstallationNotFoundError as error:
         raise _error(404, "No such installation.", "NOT_FOUND") from error
     except GitHubNotConfigured as error:
         raise _error(409, "No GitHub App is configured for this environment.", NOT_CONFIGURED) from error
@@ -124,7 +127,7 @@ def get_app() -> dict[str, Any]:
 @router.post("/app/manifest", response_model=ManifestStart)
 def start_manifest(
     payload: ManifestStartRequest,
-    current: AuthorizerClaims = Depends(recent_auth),
+    current: Annotated[AuthorizerClaims, Depends(recent_auth)],
 ) -> dict[str, Any]:
     """Issue a manifest state; the SPA then posts the manifest to `action_url`."""
     with _github_errors():
@@ -139,7 +142,7 @@ def start_manifest(
 def convert_manifest(
     payload: ManifestConversionRequest,
     request: Request,
-    current: AuthorizerClaims = Depends(claims),
+    current: Annotated[AuthorizerClaims, Depends(claims)],
 ) -> dict[str, Any]:
     """Finish creating the App from the code GitHub redirected back with."""
     with _github_errors():
@@ -158,7 +161,7 @@ def convert_manifest(
 
 
 @router.post("/app/webhook", response_model=WebhookConfig)
-def configure_webhook(request: Request, current: AuthorizerClaims = Depends(recent_auth)) -> dict[str, Any]:
+def configure_webhook(request: Request, current: Annotated[AuthorizerClaims, Depends(recent_auth)]) -> dict[str, Any]:
     """Point the App's webhook at this API and set its secret from the `app` secret."""
     with _github_errors():
         config = service.sync_webhook()
@@ -167,7 +170,7 @@ def configure_webhook(request: Request, current: AuthorizerClaims = Depends(rece
 
 
 @router.post("/install-state", response_model=InstallStart)
-def start_install(current: AuthorizerClaims = Depends(recent_auth)) -> dict[str, Any]:
+def start_install(current: Annotated[AuthorizerClaims, Depends(recent_auth)]) -> dict[str, Any]:
     """Issue an install state and the GitHub URL that carries it."""
     with _github_errors():
         return service.start_install(actor=_actor(current))
@@ -177,7 +180,7 @@ def start_install(current: AuthorizerClaims = Depends(recent_auth)) -> dict[str,
 def record_installation(
     payload: InstallationCallback,
     request: Request,
-    current: AuthorizerClaims = Depends(claims),
+    current: Annotated[AuthorizerClaims, Depends(claims)],
 ) -> dict[str, Any]:
     """Store the installation the setup callback named, once GitHub confirms it."""
     with _github_errors():
@@ -215,8 +218,9 @@ def refresh_installation(installation_id: int = InstallationId) -> dict[str, Any
 @router.delete("/installations/{installation_id}", status_code=status.HTTP_204_NO_CONTENT)
 def remove_installation(
     request: Request,
+    *,
     installation_id: int = InstallationId,
-    current: AuthorizerClaims = Depends(recent_auth),
+    current: Annotated[AuthorizerClaims, Depends(recent_auth)],
 ) -> Response:
     """Forget one installation here. It stays installed on GitHub until removed there."""
     with _github_errors():

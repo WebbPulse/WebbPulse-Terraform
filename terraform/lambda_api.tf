@@ -10,6 +10,8 @@ locals {
 
   lambda_api_consumers_enabled = local.lambda_api_enabled && var.lambda_api_consumers_enabled
 
+  lambda_api_routes_enabled = local.lambda_api_enabled && var.lambda_api_routes_enabled
+
   lambda_domain_consumers_enabled = !local.lambda_api_consumers_enabled
 
   lambda_worker_timeout = local.registry_timeout
@@ -122,7 +124,7 @@ module "lambda_api" {
   count = local.lambda_api_enabled ? 1 : 0
 
   source  = "terraform.webbpulse.com/WebbPulse/platform-modules/aws//modules/lambda-api"
-  version = "~> 2.49"
+  version = "~> 2.89"
 
   name = local.prefix
 
@@ -171,14 +173,14 @@ module "lambda_api" {
   application_log_level = "INFO"
   system_log_level      = "INFO"
 
-  warm_ping = false
+  warm_ping = local.lambda_api_routes_enabled
 }
 
 module "lambda_worker_event_source" {
   for_each = local.lambda_api_enabled ? local.lambda_worker_event_sources : {}
 
   source  = "terraform.webbpulse.com/WebbPulse/platform-modules/aws//modules/lambda-event-source"
-  version = "~> 2.49"
+  version = "~> 2.89"
 
   function_name            = module.lambda_api[0].workers["worker"].extra_alias_arns[each.key]
   role_name                = module.lambda_api[0].worker_role_name

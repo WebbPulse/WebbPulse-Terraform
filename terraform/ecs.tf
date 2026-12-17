@@ -15,7 +15,7 @@ locals {
     {
       sid       = "ReadWriteProviderMirror"
       actions   = ["s3:GetObject", "s3:PutObject"]
-      resources = ["${module.provider_mirror.bucket_arn}/providers/*"]
+      resources = ["${module.provider_mirror.bucket_arn}/providers/*", "${module.provider_mirror.bucket_arn}/engines/*"]
     },
     {
       sid       = "ListProviderMirror"
@@ -27,7 +27,7 @@ locals {
 
 module "runner" {
   source  = "terraform.webbpulse.com/WebbPulse/platform-modules/aws//modules/ecs-fargate"
-  version = "~> 2.49"
+  version = "~> 2.89"
 
   cluster_name = "${local.prefix}-runner"
 

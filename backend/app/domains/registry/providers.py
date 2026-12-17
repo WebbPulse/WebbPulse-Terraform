@@ -27,15 +27,22 @@ import logging
 import re
 import time
 import uuid
-from typing import Any, Final, Iterable, Mapping, Optional
+from typing import TYPE_CHECKING, Any, Final
 
+import boto3
 from boto3.dynamodb.conditions import Attr, Key
+from botocore.exceptions import BotoCoreError, ClientError
 from webbpulse.dynamodb import ConditionFailed, now_iso
+from webbpulse.storage import presigned_get
 
-from ...common.composition.settings import Settings, get_settings
-from ...common.db import repositories
-from ...common.github import repositories as github_repositories
+from app.common.composition.settings import Settings, get_settings
+from app.common.db import repositories
+from app.common.github import repositories as github_repositories
+
 from . import service
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable, Mapping
 
 _log = logging.getLogger(__name__)
 
@@ -53,15 +60,15 @@ _REPOSITORY_NAME = re.compile(r"^terraform-provider-(?P<type>[0-9a-z][0-9a-z-]{0
 _NAMESPACE = re.compile(r"^[0-9A-Za-z](?:[0-9A-Za-z_-]{0,62}[0-9A-Za-z])?$")
 
 
-class InvalidProviderName(Exception):
+class InvalidProviderNameError(Exception):
     """The repository's name does not name a provider."""
 
 
-class ProviderExists(Exception):
+class ProviderExistsError(Exception):
     """A provider already sits at the address."""
 
 
-class ProviderNotFound(Exception):
+class ProviderNotFoundError(Exception):
     """Nothing answers the address."""
 
 
@@ -89,26 +96,26 @@ def provider_for(repository: str) -> tuple[str, str]:
     """The namespace and type a provider connected to `repository` gets.
 
     Raises:
-        InvalidProviderName: The repository is not named `terraform-provider-<type>`.
+        InvalidProviderNameError: The repository is not named `terraform-provider-<type>`.
     """
     owner, _, repo_name = repository.partition("/")
     match = _REPOSITORY_NAME.match(repo_name.lower())
     if match is None or not _NAMESPACE.match(owner):
-        raise InvalidProviderName(f"{repository} is not named terraform-provider-<type>")
+        msg = f"{repository} is not named terraform-provider-<type>"
+        raise InvalidProviderNameError(msg)
     return owner, match.group("type")
 
 
-def request_sync(row: Mapping[str, Any], actor: Optional[str], *, settings: Settings) -> str:
+def request_sync(row: Mapping[str, Any], actor: str | None, *, settings: Settings) -> str:
     """Queue an import of the connected repository's releases for one provider, returning its delivery id.
 
     Raises:
-        SyncUnavailable: There is no ingest queue here, or SQS refused the message.
+        SyncUnavailableError: There is no ingest queue here, or SQS refused the message.
     """
-    from botocore.exceptions import BotoCoreError, ClientError
-
     address = f"{row['namespace']}/{row['type']}"
     if not settings.REGISTRY_INGEST_QUEUE_URL:
-        raise service.SyncUnavailable(f"no registry ingest queue to sync {address} through")
+        msg = f"no registry ingest queue to sync {address} through"
+        raise service.SyncUnavailableError(msg)
     delivery = f"sync-{uuid.uuid4().hex}"
     body = {
         "kind": SYNC_KIND,
@@ -122,7 +129,8 @@ def request_sync(row: Mapping[str, Any], actor: Optional[str], *, settings: Sett
             QueueUrl=settings.REGISTRY_INGEST_QUEUE_URL, MessageBody=json.dumps(body, separators=(",", ":"))
         )
     except (BotoCoreError, ClientError) as error:
-        raise service.SyncUnavailable(f"the release sync for {address} could not be queued") from error
+        msg = f"the release sync for {address} could not be queued"
+        raise service.SyncUnavailableError(msg) from error
     _log.info(
         "Queued a release sync.",
         extra={"event": "registry.provider_sync_queued", "provider_address": address, "delivery": delivery},
@@ -131,7 +139,7 @@ def request_sync(row: Mapping[str, Any], actor: Optional[str], *, settings: Sett
 
 
 def create_provider(
-    vcs_repo: str, actor: Optional[str], *, import_releases: bool = True, settings: Settings | None = None
+    vcs_repo: str, actor: str | None, *, import_releases: bool = True, settings: Settings | None = None
 ) -> dict[str, Any]:
     """Connect a new provider to a repository the App is installed on, then queue its release import.
 
@@ -139,16 +147,17 @@ def create_provider(
     adopted rather than refused, keeping its published versions.
 
     Raises:
-        InvalidProviderName: The repository is not named `terraform-provider-<type>`.
-        RegistryUnavailable: The environment has no GitHub App.
-        RepositoryNotInstalled: The App is not installed on the repository.
-        ProviderExists: A provider already sits at the address.
+        InvalidProviderNameError: The repository is not named `terraform-provider-<type>`.
+        RegistryUnavailableError: The environment has no GitHub App.
+        RepositoryNotInstalledError: The App is not installed on the repository.
+        ProviderExistsError: A provider already sits at the address.
     """
     resolved = settings or get_settings()
     provider_for(vcs_repo)
     found = github_repositories.resolve_repository(vcs_repo, settings=resolved, client=service.http_client())
     if found is None:
-        raise service.RegistryUnavailable("no GitHub App is configured")
+        msg = "no GitHub App is configured"
+        raise service.RegistryUnavailableError(msg)
     namespace, type_ = provider_for(found.full_name)
     row = {
         **provider_row_key(namespace, type_),
@@ -165,7 +174,8 @@ def create_provider(
             row, condition=Attr("pk").not_exists() | Attr("vcs_installation_id").not_exists()
         )
     except ConditionFailed as error:
-        raise ProviderExists(f"{namespace}/{type_}") from error
+        msg = f"{namespace}/{type_}"
+        raise ProviderExistsError(msg) from error
     _log.info(
         "Connected a provider to a repository.",
         extra={
@@ -177,7 +187,7 @@ def create_provider(
     if import_releases:
         try:
             request_sync(row, actor, settings=resolved)
-        except service.SyncUnavailable as error:
+        except service.SyncUnavailableError as error:
             _log.warning(
                 "Connected a provider without queueing its release import.",
                 extra={"event": "registry.provider_sync_unqueued", "provider_address": f"{namespace}/{type_}"},
@@ -186,7 +196,7 @@ def create_provider(
     return provider_view(row, [])
 
 
-def connected_provider(namespace: str, type_: str, *, settings: Settings) -> Optional[dict[str, Any]]:
+def connected_provider(namespace: str, type_: str, *, settings: Settings) -> dict[str, Any] | None:
     """The provider row at the address, or `None`."""
     row = repositories.registry(settings).get(provider_row_key(namespace, type_))
     return dict(row) if row else None
@@ -202,18 +212,19 @@ def connected_providers(repository_id: str, *, settings: Settings) -> list[dict[
 
 
 def resync_provider(
-    namespace: str, type_: str, actor: Optional[str], *, settings: Settings | None = None
+    namespace: str, type_: str, actor: str | None, *, settings: Settings | None = None
 ) -> dict[str, str]:
     """Queue an import of every release the provider's repository holds.
 
     Raises:
-        ProviderNotFound: No provider sits at the address.
-        SyncUnavailable: The sync could not be queued.
+        ProviderNotFoundError: No provider sits at the address.
+        SyncUnavailableError: The sync could not be queued.
     """
     resolved = settings or get_settings()
     row = connected_provider(namespace, type_, settings=resolved)
     if row is None:
-        raise ProviderNotFound(f"{namespace}/{type_}")
+        msg = f"{namespace}/{type_}"
+        raise ProviderNotFoundError(msg)
     delivery = request_sync(row, actor, settings=resolved)
     return {"source": f"{row['namespace']}/{row['type']}", "delivery": delivery}
 
@@ -229,12 +240,13 @@ def published_versions(namespace: str, type_: str, *, settings: Settings | None 
     """The provider's published versions in the protocol's shape, newest first.
 
     Raises:
-        ProviderNotFound: The provider has no published version.
+        ProviderNotFoundError: The provider has no published version.
     """
     resolved = settings or get_settings()
     rows = [row for row in version_rows(namespace, type_, settings=resolved) if row.get("status") == service.PUBLISHED]
     if not rows:
-        raise ProviderNotFound(f"{namespace}/{type_}")
+        msg = f"{namespace}/{type_}"
+        raise ProviderNotFoundError(msg)
     rows.sort(key=lambda row: service.version_order(str(row["version"])), reverse=True)
     return [
         {
@@ -248,8 +260,6 @@ def published_versions(namespace: str, type_: str, *, settings: Settings | None 
 
 def _presign(key: str, settings: Settings) -> str:
     """A short lived presigned GET for one stored file."""
-    from webbpulse.storage import presigned_get
-
     return presigned_get(
         settings.ARTIFACTS_BUCKET,
         key,
@@ -259,23 +269,25 @@ def _presign(key: str, settings: Settings) -> str:
     ).url
 
 
-def download(
+def download(  # noqa: PLR0913
     namespace: str, type_: str, version: str, os_: str, arch: str, *, settings: Settings | None = None
 ) -> dict[str, Any]:
     """The protocol's download answer for one platform of a published version.
 
     Raises:
-        ProviderNotFound: The version is not published or has no build for the platform.
+        ProviderNotFoundError: The version is not published or has no build for the platform.
     """
     resolved = settings or get_settings()
     row = repositories.registry(resolved).get({"pk": provider_pk(namespace, type_), "sk": service.version_sk(version)})
     if not row or row.get("status") != service.PUBLISHED:
-        raise ProviderNotFound(f"{namespace}/{type_} {version}")
+        msg = f"{namespace}/{type_} {version}"
+        raise ProviderNotFoundError(msg)
     platform = next(
         (item for item in row.get("platforms") or [] if item.get("os") == os_ and item.get("arch") == arch), None
     )
     if platform is None:
-        raise ProviderNotFound(f"{namespace}/{type_} {version} for {os_}_{arch}")
+        msg = f"{namespace}/{type_} {version} for {os_}_{arch}"
+        raise ProviderNotFoundError(msg)
     return {
         "protocols": [str(protocol) for protocol in row.get("protocols") or DEFAULT_PROTOCOLS],
         "os": os_,
@@ -358,13 +370,14 @@ def get_provider(namespace: str, type_: str, *, settings: Settings | None = None
     """One provider and every version of it.
 
     Raises:
-        ProviderNotFound: No provider sits at the address.
+        ProviderNotFoundError: No provider sits at the address.
     """
     resolved = settings or get_settings()
     rows = list(repositories.registry(resolved).iter_query(Key("pk").eq(provider_pk(namespace, type_))))
     head = next((row for row in rows if row.get("sk") == PROVIDER_SK), None)
     if head is None:
-        raise ProviderNotFound(f"{namespace}/{type_}")
+        msg = f"{namespace}/{type_}"
+        raise ProviderNotFoundError(msg)
     return provider_view(head, [row for row in rows if row.get("sk") != PROVIDER_SK])
 
 
@@ -372,15 +385,14 @@ def delete_provider(namespace: str, type_: str, *, settings: Settings | None = N
     """Remove a provider, every version of it and every stored file.
 
     Raises:
-        ProviderNotFound: No provider sits at the address.
+        ProviderNotFoundError: No provider sits at the address.
     """
-    import boto3
-
     resolved = settings or get_settings()
     table = repositories.registry(resolved)
     rows = list(table.iter_query(Key("pk").eq(provider_pk(namespace, type_))))
     if not rows:
-        raise ProviderNotFound(f"{namespace}/{type_}")
+        msg = f"{namespace}/{type_}"
+        raise ProviderNotFoundError(msg)
     s3 = boto3.client("s3", region_name=resolved.AWS_REGION_NAME or None, endpoint_url=resolved.s3_endpoint_url)
     paginator = s3.get_paginator("list_objects_v2")
     for page in paginator.paginate(Bucket=resolved.ARTIFACTS_BUCKET, Prefix=provider_prefix(namespace, type_)):
@@ -401,9 +413,9 @@ __all__ = [
     "PROVIDER_PK_PREFIX",
     "PROVIDER_SK",
     "SYNC_KIND",
-    "InvalidProviderName",
-    "ProviderExists",
-    "ProviderNotFound",
+    "InvalidProviderNameError",
+    "ProviderExistsError",
+    "ProviderNotFoundError",
     "artifact_key",
     "connected_provider",
     "connected_providers",

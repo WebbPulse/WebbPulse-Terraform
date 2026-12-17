@@ -11,9 +11,8 @@ import io
 import json
 import re
 import tarfile
-from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import boto3
 import httpx
@@ -26,6 +25,9 @@ from app.common.github import loader
 from app.common.github.webhooks import TAG_KIND
 from app.domains.registry import service
 from app.domains.registry.consumers import tags
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Iterator
 
 REPO = "WebbPulse/terraform-aws-example"
 REPOSITORY_ID = 515151
@@ -82,7 +84,7 @@ class FakeGitHub:
     tags: list[tuple[str, str]] = field(default_factory=list)
     tags_status: int = 200
 
-    def handle(self, request: httpx.Request) -> httpx.Response:
+    def handle(self, request: httpx.Request) -> httpx.Response:  # noqa: PLR0911
         """Answer one request as GitHub would."""
         self.requests.append(request)
         if self.failure is not None:
@@ -169,8 +171,8 @@ def drain(url: str) -> list[dict[str, Any]]:
         if not messages:
             return records
         for message in messages:
-            records.append({"body": message["Body"]})
-            client.delete_message(QueueUrl=url, ReceiptHandle=message["ReceiptHandle"])
+            records.append({"body": message.get("Body", "")})
+            client.delete_message(QueueUrl=url, ReceiptHandle=message.get("ReceiptHandle", ""))
 
 
 def tag_record(version: str = "1.2.3", *, sha: str = SHA, delivery: str = "d-1", prefix: str = "v") -> dict[str, Any]:
@@ -193,7 +195,7 @@ def tag_record(version: str = "1.2.3", *, sha: str = SHA, delivery: str = "d-1",
 
 
 @pytest.fixture
-def module(auth_client, github) -> dict[str, Any]:
+def module(auth_client, github) -> dict[str, Any]:  # noqa: ARG001
     """The example module, connected to `REPO` by convention."""
     response = auth_client.post("/api/v1/registry/modules", json={"vcs_repo": REPO})
     assert response.status_code == 201, response.text

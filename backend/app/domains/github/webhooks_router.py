@@ -21,12 +21,13 @@ from __future__ import annotations
 import json
 import logging
 import time
-from typing import Any, Final
+from typing import TYPE_CHECKING, Any, Final
 
+import boto3
 from fastapi import APIRouter, HTTPException, Request, Response, status
 
-from ...common.composition.settings import Settings, get_settings
-from ...common.github.webhooks import (
+from app.common.composition.settings import Settings, get_settings
+from app.common.github.webhooks import (
     DELIVERY_HEADER,
     EVENT_HEADER,
     PING,
@@ -36,6 +37,9 @@ from ...common.github.webhooks import (
     release_message,
     tag_message,
 )
+
+if TYPE_CHECKING:
+    from mypy_boto3_sqs.client import SQSClient
 
 _log = logging.getLogger(__name__)
 
@@ -48,10 +52,8 @@ PULL_REQUEST_DELAY_SECONDS: Final = 5
 router = APIRouter(tags=["github"])
 
 
-def _sqs(settings: Settings) -> Any:
+def _sqs(settings: Settings) -> SQSClient:
     """An SQS client. Imported late so nothing connects at import."""
-    import boto3
-
     return boto3.client("sqs", region_name=settings.AWS_REGION_NAME or None)
 
 

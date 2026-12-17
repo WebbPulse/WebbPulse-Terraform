@@ -10,7 +10,8 @@ from __future__ import annotations
 
 from webbpulse.dynamodb import Repository
 
-from ..composition.settings import Settings, get_settings
+from app.common.composition.settings import Settings, get_settings
+
 from .tables import (
     AUDIT,
     CONFIG_VERSIONS,

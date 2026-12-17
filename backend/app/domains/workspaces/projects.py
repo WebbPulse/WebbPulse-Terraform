@@ -14,30 +14,25 @@ from typing import Any
 from boto3.dynamodb.conditions import Attr, Key
 from webbpulse.dynamodb import ConditionFailed, new_ulid, now_iso
 
-from ...common.composition.settings import Settings, get_settings
-from ...common.db import repositories
-from ...common.db.tables import PROJECTS_BY_NAME_INDEX
-from ...common.workspaces.projects import (
-    DEFAULT_PROJECT_ID,
-    DEFAULT_PROJECT_NAME,
-    PROJECT_ID_PREFIX,
-    project_of,
-)
+from app.common.composition.settings import Settings, get_settings
+from app.common.db import repositories
+from app.common.db.tables import PROJECTS_BY_NAME_INDEX
+from app.common.workspaces.projects import DEFAULT_PROJECT_ID, DEFAULT_PROJECT_NAME, PROJECT_ID_PREFIX, project_of
 
 
-class ProjectNotFound(Exception):
+class ProjectNotFoundError(Exception):
     """No project with this id."""
 
 
-class ProjectNameTaken(Exception):
+class ProjectNameTakenError(Exception):
     """Another project already holds this name, ignoring case."""
 
 
-class ProjectNotEmpty(Exception):
+class ProjectNotEmptyError(Exception):
     """The project still holds workspaces, so deleting it would orphan them."""
 
 
-class DefaultProjectReadOnly(Exception):
+class DefaultProjectReadOnlyError(Exception):
     """The default project is not stored, so it can be neither edited nor deleted."""
 
 
@@ -90,13 +85,13 @@ def _name_taken(name: str, *, except_id: str | None, settings: Settings) -> bool
 
 
 def get_project_row(project_id: str, *, settings: Settings | None = None) -> dict[str, Any]:
-    """One project row by id, the default included, or `ProjectNotFound`."""
+    """One project row by id, the default included, or `ProjectNotFoundError`."""
     if project_id == DEFAULT_PROJECT_ID:
         return _default_project()
     resolved = settings or get_settings()
     item = repositories.projects(resolved).get({"project_id": project_id})
     if item is None:
-        raise ProjectNotFound(project_id)
+        raise ProjectNotFoundError(project_id)
     return item
 
 
@@ -106,7 +101,7 @@ def require_project(project_id: str, *, settings: Settings | None = None) -> Non
 
 
 def get_project(project_id: str, *, settings: Settings | None = None) -> dict[str, Any]:
-    """One project rendered with its workspace count, or `ProjectNotFound`."""
+    """One project rendered with its workspace count, or `ProjectNotFoundError`."""
     resolved = settings or get_settings()
     item = get_project_row(project_id, settings=resolved)
     return render_project(item, workspace_count=_workspace_counts(resolved)[project_id])
@@ -134,7 +129,7 @@ def create_project(payload: dict[str, Any], *, settings: Settings | None = None)
     resolved = settings or get_settings()
     name = str(payload["name"])
     if _name_taken(name, except_id=None, settings=resolved):
-        raise ProjectNameTaken(name)
+        raise ProjectNameTakenError(name)
     now = now_iso()
     item: dict[str, Any] = {
         "project_id": f"{PROJECT_ID_PREFIX}{new_ulid()}",
@@ -147,7 +142,7 @@ def create_project(payload: dict[str, Any], *, settings: Settings | None = None)
     try:
         repositories.projects(resolved).put(item, condition=Attr("project_id").not_exists())
     except ConditionFailed as error:
-        raise ProjectNameTaken(name) from error
+        raise ProjectNameTakenError(name) from error
     return render_project(item)
 
 
@@ -160,13 +155,13 @@ def update_project(
     """Rename a project or change its description. A null description clears it."""
     resolved = settings or get_settings()
     if project_id == DEFAULT_PROJECT_ID:
-        raise DefaultProjectReadOnly(project_id)
+        raise DefaultProjectReadOnlyError(project_id)
     get_project_row(project_id, settings=resolved)
     assignments: dict[str, Any] = {"updated_at": now_iso()}
     if changes.get("name") is not None:
         name = str(changes["name"])
         if _name_taken(name, except_id=project_id, settings=resolved):
-            raise ProjectNameTaken(name)
+            raise ProjectNameTakenError(name)
         assignments |= {"name": name, "name_key": name_key(name)}
     if "description" in changes:
         assignments["description"] = str(changes["description"] or "")
@@ -182,9 +177,9 @@ def update_project(
             return_values="ALL_NEW",
         )
     except ConditionFailed as error:
-        raise ProjectNotFound(project_id) from error
+        raise ProjectNotFoundError(project_id) from error
     if updated is None:
-        raise ProjectNotFound(project_id)
+        raise ProjectNotFoundError(project_id)
     return render_project(updated, workspace_count=_workspace_counts(resolved)[project_id])
 
 
@@ -192,8 +187,8 @@ def delete_project(project_id: str, *, settings: Settings | None = None) -> None
     """Delete an empty project. One that still holds workspaces is refused, never emptied."""
     resolved = settings or get_settings()
     if project_id == DEFAULT_PROJECT_ID:
-        raise DefaultProjectReadOnly(project_id)
+        raise DefaultProjectReadOnlyError(project_id)
     get_project_row(project_id, settings=resolved)
     if _workspace_counts(resolved)[project_id]:
-        raise ProjectNotEmpty(project_id)
+        raise ProjectNotEmptyError(project_id)
     repositories.projects(resolved).delete({"project_id": project_id})

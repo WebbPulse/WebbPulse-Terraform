@@ -1,5 +1,6 @@
 /** The dialog that starts a run: its type, its configuration and a reason. */
 
+import { Button, Dialog, Field } from '@webbpulse/ui';
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { invalidateQueries } from '@webbpulse/api-client/react';
@@ -12,10 +13,7 @@ import {
   type Workspace,
 } from '../../api';
 import {
-  Button,
-  Dialog,
   ErrorNotice,
-  Field,
   INPUT_CLASS,
   formatRelative,
   runPath,
@@ -51,7 +49,12 @@ export function NewRunDialog({
   return (
     <Dialog
       open
-      onClose={onClose}
+      hideClose
+      onOpenChange={(next) => {
+        if (!next) {
+          onClose();
+        }
+      }}
       title="Start a new run"
       description="Choose how the run should proceed and which configuration it plans."
     >
@@ -197,7 +200,7 @@ function NewRunForm({
         <Button
           type="submit"
           variant="primary"
-          busy={busy}
+          loading={busy}
           busyLabel="Starting the run"
           disabled={configVersionId === ''}
         >

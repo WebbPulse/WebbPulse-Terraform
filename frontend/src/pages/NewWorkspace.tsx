@@ -5,18 +5,16 @@
  * the settings, and the CLI and API workflows go straight to the settings.
  */
 
+import { Button, buttonVariants, Field } from '@webbpulse/ui';
 import { useId, useState, type ReactNode } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useMutationWithRefetch } from '@webbpulse/api-client/react';
 
 import { api, DEFAULT_PROJECT_ID, type WorkspaceCreate } from '../api';
 import {
-  Button,
   ErrorNotice,
-  Field,
   INPUT_CLASS,
   PageHeader,
-  buttonClass,
   useIsAdmin,
 } from '../components';
 import { ProjectPicker } from './ProjectPicker';
@@ -139,7 +137,10 @@ export function NewWorkspace(): React.ReactElement {
         crumbs={[{ label: 'Workspaces', to: '/workspaces' }]}
         title="Create a new workspace"
         actions={
-          <Link to="/workspaces" className={buttonClass('ghost')}>
+          <Link
+            to="/workspaces"
+            className={buttonVariants({ variant: 'ghost' })}
+          >
             Cancel
           </Link>
         }
@@ -158,7 +159,7 @@ export function NewWorkspace(): React.ReactElement {
           title="Connect to a repository"
           description="Choose the repository this workspace plans and applies from. Pushes to its branch start runs, and pull requests get plan-only runs."
           footer={
-            <Button variant="secondary" onClick={back}>
+            <Button variant="outline" onClick={back}>
               Back
             </Button>
           }
@@ -496,13 +497,13 @@ function SettingsStep({
         title="Configure settings"
         footer={
           <>
-            <Button variant="secondary" onClick={onBack}>
+            <Button variant="outline" onClick={onBack}>
               Back
             </Button>
             <Button
               type="submit"
               variant="primary"
-              busy={busy}
+              loading={busy}
               busyLabel="Creating the workspace"
               disabled={missing !== null}
               aria-describedby={missing === null ? undefined : hintId}

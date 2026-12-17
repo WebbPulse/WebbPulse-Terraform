@@ -18,10 +18,12 @@ import os
 import re
 import secrets
 import time
-from collections.abc import Iterator
-from typing import Any, Callable
+from typing import TYPE_CHECKING, Any
 
 import pytest
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Iterator
 
 REPOSITORY = "WebbPulse/webbpulse-terraform-staging-e2e"
 NAMESPACE, PROVIDER = "WebbPulse", "null"

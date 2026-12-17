@@ -105,6 +105,13 @@
         },
         {
           "And": [
+            { "Variable": "$.plan.has_changes", "IsPresent": true },
+            { "Variable": "$.plan.has_changes", "BooleanEquals": true }
+          ],
+          "Next": "AwaitConfirmation"
+        },
+        {
+          "And": [
             { "Variable": "$.plan.changes.add", "NumericEquals": 0 },
             { "Variable": "$.plan.changes.change", "NumericEquals": 0 },
             { "Variable": "$.plan.changes.destroy", "NumericEquals": 0 }

@@ -13,12 +13,16 @@ from __future__ import annotations
 
 import base64
 import os
-from typing import Iterator
+from typing import TYPE_CHECKING
 
 import pytest
 from fastapi.testclient import TestClient
 
 from app.common.composition import settings as settings_module
+from app.common.composition.app import build_app
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
 ISSUER = "https://api.example.test/api/auth"
 
@@ -69,7 +73,6 @@ def identity_environment(identity_tables: str) -> Iterator[None]:
 def identity_app(identity_environment: None):
     """The whole surface built with identity configured, so `/api/auth` is mounted."""
     del identity_environment
-    from app.common.composition.app import build_app
 
     return build_app(settings_module.get_settings())
 

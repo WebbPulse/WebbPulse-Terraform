@@ -5,19 +5,13 @@
  * choose whether the repository's existing version tags are imported now.
  */
 
+import { Button, buttonVariants, Field } from '@webbpulse/ui';
 import { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useMutationWithRefetch } from '@webbpulse/api-client/react';
 
 import { api, type ModuleCreate } from '../../api';
-import {
-  Button,
-  ErrorNotice,
-  Field,
-  INPUT_CLASS,
-  PageHeader,
-  buttonClass,
-} from '../../components';
+import { ErrorNotice, INPUT_CLASS, PageHeader } from '../../components';
 import { RepositoryPicker } from '../workspace/vcs/RepositoryPicker';
 import {
   MODULES_KEY,
@@ -184,13 +178,16 @@ export function ConnectModule(): React.ReactElement {
           </label>
           <ErrorNotice error={create.error} />
           <div className="flex justify-end gap-2">
-            <Link to="/registry" className={buttonClass('ghost')}>
+            <Link
+              to="/registry"
+              className={buttonVariants({ variant: 'ghost' })}
+            >
               Cancel
             </Link>
             <Button
               variant="primary"
               disabled={!ready}
-              busy={create.isMutating}
+              loading={create.isMutating}
               busyLabel="Connecting module"
               onClick={() => {
                 void submit();

@@ -1,5 +1,6 @@
 /** The workspace overview: the setup checklist until it is done, the latest run and the README. */
 
+import { Button } from '@webbpulse/ui';
 import { Link } from 'react-router-dom';
 
 import {
@@ -12,7 +13,6 @@ import {
   type Workspace,
 } from '../../api';
 import {
-  Button,
   EmptyState,
   RelativeTime,
   StateBadge,

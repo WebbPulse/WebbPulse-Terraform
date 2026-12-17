@@ -9,10 +9,15 @@ only a running task started for that run gets the token.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Protocol
 
 from botocore.auth import SigV4Auth
 from botocore.awsrequest import AWSRequest
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+    from botocore.credentials import Credentials, ReadOnlyCredentials
 
 RUN_ID_HEADER = "x-webbpulse-run-id"
 """Mirrors the runs domain's header; signed so the proof names exactly one run."""
@@ -24,18 +29,35 @@ CONTENT_TYPE = "application/x-www-form-urlencoded; charset=utf-8"
 """The content type STS expects for a query protocol POST."""
 
 
+class FrozenCredentialSource(Protocol):
+    """Credentials that can be read as one consistent key, secret and token."""
+
+    def get_frozen_credentials(self) -> Credentials | ReadOnlyCredentials:
+        """The credentials as they stand now."""
+        ...
+
+
+class CredentialSession(Protocol):
+    """A session that resolves its credentials when asked, such as a boto3 session."""
+
+    def get_credentials(self) -> FrozenCredentialSource | None:
+        """The session's current credentials, or None when it has none."""
+        ...
+
+
 class IdentityError(RuntimeError):
     """The task has no credentials to sign with."""
 
 
-def signed_identity_headers(credentials: Any, region: str, run_id: str) -> dict[str, str]:
+def signed_identity_headers(credentials: FrozenCredentialSource | None, region: str, run_id: str) -> dict[str, str]:
     """The headers of a SigV4 signed regional STS `GetCallerIdentity` naming `run_id`.
 
     Nothing is sent to STS from here: the runs domain replays these headers
     with the same body, which is what makes them a proof it can check.
     """
     if credentials is None:
-        raise IdentityError("the task has no AWS credentials")
+        msg = "the task has no AWS credentials"
+        raise IdentityError(msg)
     request = AWSRequest(
         method="POST",
         url=f"https://sts.{region}.amazonaws.com/",
@@ -46,7 +68,7 @@ def signed_identity_headers(credentials: Any, region: str, run_id: str) -> dict[
     return {name: str(value) for name, value in request.headers.items()}
 
 
-def session_signer(session: Any, region: str) -> Any:
+def session_signer(session: CredentialSession, region: str) -> Callable[[str], dict[str, str]]:
     """A signer bound to a boto3 session's credentials, resolved at call time."""
 
     def sign(run_id: str) -> dict[str, str]:

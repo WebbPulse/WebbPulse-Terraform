@@ -20,24 +20,29 @@ stack left without an answer waits an hour before it fails.
 
 from __future__ import annotations
 
+import contextlib
 import io
 import json
 import logging
 import tarfile
-from typing import Any, Final, Mapping
+from collections.abc import Mapping
+from http import HTTPStatus
+from typing import Any, Final
 from urllib.parse import urlsplit
 
+import boto3
+import httpx
 from boto3.dynamodb.conditions import Key
 from webbpulse.audit import AuditActor
 from webbpulse.dynamodb import ConditionFailed, new_ulid, now_iso
 
-from ....common import audit
-from ....common.composition.settings import Settings, get_settings
-from ....common.db import repositories
-from ....common.db.tables import CONFIG_VERSIONS_BY_WORKSPACE_INDEX
-from ....common.workspaces import aws_connect
-from ....common.workspaces import reads as workspace_reads
-from .. import service
+from app.common import audit
+from app.common.composition.settings import Settings, get_settings
+from app.common.db import repositories
+from app.common.db.tables import CONFIG_VERSIONS_BY_WORKSPACE_INDEX
+from app.common.workspaces import aws_connect
+from app.common.workspaces import reads as workspace_reads
+from app.domains.runs import service
 
 _log = logging.getLogger(__name__)
 
@@ -62,7 +67,7 @@ STARTER_CONFIG: Final = "terraform {}\n"
 _REQUIRED: Final = ("RequestType", "ResponseURL", "StackId", "RequestId", "LogicalResourceId")
 
 
-class ResponseFailed(Exception):
+class ResponseFailedError(Exception):
     """CloudFormation's response bucket refused the answer, so the delivery is retried."""
 
 
@@ -93,14 +98,12 @@ def _response_url_allowed(url: str) -> bool:
         and parts.port is None
         and not parts.username
         and host.startswith(RESPONSE_HOST_PREFIX)
-        and (host.endswith(".amazonaws.com") or host.endswith(".amazonaws.com.cn"))
+        and (host.endswith((".amazonaws.com", ".amazonaws.com.cn")))
     )
 
 
-def http_client() -> Any:
+def http_client() -> httpx.Client:
     """The HTTP client answers go out on. A seam the suite replaces with a mock transport."""
-    import httpx
-
     return httpx.Client(timeout=RESPONSE_TIMEOUT_SECONDS, follow_redirects=False)
 
 
@@ -115,10 +118,8 @@ def _answer(
     """PUT the response CloudFormation waits on.
 
     Raises:
-        ResponseFailed: The bucket did not accept it.
+        ResponseFailedError: The bucket did not accept it.
     """
-    import httpx
-
     body = {
         "Status": status,
         "Reason": reason or status,
@@ -136,9 +137,9 @@ def _answer(
                 headers={"Content-Type": ""},
             )
     except httpx.HTTPError as error:
-        raise ResponseFailed(type(error).__name__) from error
-    if response.status_code >= 300:
-        raise ResponseFailed(str(response.status_code))
+        raise ResponseFailedError(type(error).__name__) from error
+    if response.status_code >= HTTPStatus.MULTIPLE_CHOICES:
+        raise ResponseFailedError(str(response.status_code))
 
 
 def _properties(request: Mapping[str, Any], key: str = "ResourceProperties") -> dict[str, str]:
@@ -182,8 +183,6 @@ def _starter_tarball(working_directory: str) -> bytes:
 
 def _starter_config(workspace: Mapping[str, Any], *, settings: Settings) -> str:
     """Write a starter config version for a workspace with none, and return its id."""
-    import boto3
-
     workspace_id = str(workspace["workspace_id"])
     config_version_id = f"{workspace_reads.CONFIG_VERSION_ID_PREFIX}{new_ulid()}"
     key = workspace_reads.config_key(workspace_id, config_version_id)
@@ -191,7 +190,7 @@ def _starter_config(workspace: Mapping[str, Any], *, settings: Settings) -> str:
     boto3.client("s3", region_name=settings.AWS_REGION_NAME or None, endpoint_url=settings.s3_endpoint_url).put_object(
         Bucket=settings.ARTIFACTS_BUCKET, Key=key, Body=body, ContentType="application/gzip"
     )
-    try:
+    with contextlib.suppress(ConditionFailed):
         repositories.config_versions(settings).put(
             {
                 "config_version_id": config_version_id,
@@ -203,8 +202,6 @@ def _starter_config(workspace: Mapping[str, Any], *, settings: Settings) -> str:
                 "created_at": now_iso(),
             }
         )
-    except ConditionFailed:
-        pass
     return config_version_id
 
 
@@ -212,7 +209,7 @@ VERIFY_START_FAILED_MESSAGE = "The verification run could not be started. Start 
 """What a connection whose verification run never started shows."""
 
 
-def _verify(workspace_id: str, account_id: str, pending: bool, request_id: str, *, settings: Settings) -> None:
+def _verify(workspace_id: str, account_id: str, request_id: str, *, pending: bool, settings: Settings) -> None:
     """Start the plan only run that proves the runner can assume the new role.
 
     A staged role gets a `run_role_check` run, which switches the workspace over when
@@ -309,7 +306,7 @@ def _create(request: Mapping[str, Any], *, settings: Settings, physical_id: str 
             target=audit.workspace_target(workspace_id),
             payload={"account_id": account_id, "role_arn": role_arn, "pending": result.pending},
         )
-        _verify(workspace_id, account_id, result.pending, str(request["RequestId"]), settings=settings)
+        _verify(workspace_id, account_id, str(request["RequestId"]), pending=result.pending, settings=settings)
     _answer(
         request,
         "SUCCESS",
@@ -394,7 +391,7 @@ def handle_record(record: Mapping[str, Any], *, settings: Settings | None = None
     FAILED rather than leaving the stack waiting.
 
     Raises:
-        ResponseFailed: The answer could not be delivered, so SQS retries.
+        ResponseFailedError: The answer could not be delivered, so SQS retries.
     """
     resolved = settings or get_settings()
     request = _body(record)
@@ -416,7 +413,7 @@ def handle_record(record: Mapping[str, Any], *, settings: Settings | None = None
             _create(request, settings=resolved)
         else:
             _answer(request, "FAILED", _failed_id(request), reason="Unknown request type.")
-    except ResponseFailed:
+    except ResponseFailedError:
         raise
     except Exception as error:  # noqa: BLE001
         _log.exception(
@@ -427,4 +424,4 @@ def handle_record(record: Mapping[str, Any], *, settings: Settings | None = None
         _answer(request, status, _failed_id(request), reason="WebbPulse Terraform could not process the request.")
 
 
-__all__ = ["ResponseFailed", "handle_record", "is_connect_request"]
+__all__ = ["ResponseFailedError", "handle_record", "is_connect_request"]

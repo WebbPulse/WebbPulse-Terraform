@@ -1,5 +1,6 @@
 /** Decides which other workspaces' runs may read this workspace's non-sensitive outputs. */
 
+import { Button } from '@webbpulse/ui';
 import { useEffect, useMemo, useState } from 'react';
 import {
   usePolledQuery,
@@ -7,9 +8,10 @@ import {
 } from '@webbpulse/api-client/react';
 import { useQueryAuth } from '@webbpulse/auth/react';
 
-import { api, type Workspace, type WorkspaceList } from '../../../api';
-import { Button, ErrorNotice, INPUT_CLASS } from '../../../components';
+import { api, type Workspace } from '../../../api';
+import { ErrorNotice, INPUT_CLASS } from '../../../components';
 import { WORKSPACES_KEY } from '../../Workspaces';
+import { contract } from '../../../api/contract';
 
 /** The consumers a workspace names, sorted so two lists compare by value. */
 function consumersOf(workspace: Workspace): string[] {
@@ -45,9 +47,14 @@ export function RemoteStateSettings({
     setConsumers(storedConsumers);
   }, [storedGlobal, storedConsumers]);
 
-  const listing = usePolledQuery<WorkspaceList>(
+  const listing = usePolledQuery(
     ({ signal }) => api.listWorkspaces({ signal }, { sort: 'name' }),
-    { intervalMs: 60_000, queryKey: [WORKSPACES_KEY, 'name'], auth }
+    {
+      parse: contract('WorkspaceList'),
+      intervalMs: 60_000,
+      queryKey: [WORKSPACES_KEY, 'name'],
+      auth,
+    }
   );
   const others = (listing.data?.items ?? []).filter(
     (item) => item.workspace_id !== workspace.workspace_id
@@ -217,7 +224,7 @@ export function RemoteStateSettings({
         <Button
           type="submit"
           variant="primary"
-          busy={isMutating}
+          loading={isMutating}
           busyLabel="Saving remote state sharing"
           disabled={!changed}
         >

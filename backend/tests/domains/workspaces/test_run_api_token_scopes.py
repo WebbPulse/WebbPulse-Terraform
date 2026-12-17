@@ -4,7 +4,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.common.core.auth import ADMIN, ALL_SCOPES, STEP_UP_MAX_AGE_SECONDS
-from tests.conftest import person_headers, seed_user
+from tests.conftest import WORKSPACE_PAYLOAD, person_headers, seed_user
 
 PERSON = "user-grant"
 
@@ -139,7 +139,6 @@ def test_null_or_empty_clears_the_grant(auth_client, workspace, cleared):
 
 def test_the_grant_cannot_be_set_at_create(auth_client):
     """Opting in is an edit, so it always passes the admin gate."""
-    from tests.conftest import WORKSPACE_PAYLOAD
 
     response = auth_client.post(
         "/api/v1/workspaces",

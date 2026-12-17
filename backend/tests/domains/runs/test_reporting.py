@@ -13,10 +13,11 @@ import json
 import logging
 import re
 import time
-from collections.abc import Iterator
 from dataclasses import dataclass, field
-from typing import Any
+from decimal import Decimal
+from typing import TYPE_CHECKING, Any
 
+import boto3
 import httpx
 import pytest
 from boto3.dynamodb.types import TypeSerializer
@@ -27,8 +28,13 @@ from vcs_helpers import BASE_SHA, HEAD_SHA, MERGE_SHA, REPO, REPOSITORY_ID
 from app.common.composition import settings as settings_module
 from app.common.db import repositories
 from app.common.github import loader
-from app.domains.runs import reporting
+from app.domains.runs import check_text, reporting
+from app.domains.runs import service as runs_service
 from app.domains.runs.consumers import dispatch, reports
+from tests.conftest import ARTIFACTS_BUCKET, REGION, RUNNER_LOG_GROUP
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
 APP_ID = 5150
 INSTALLATION_ID = 777
@@ -63,7 +69,7 @@ class FakeGitHub:
             if request.method != "GET" and request.url.path.startswith("/repos/")
         ]
 
-    def handle(self, request: httpx.Request) -> httpx.Response:
+    def handle(self, request: httpx.Request) -> httpx.Response:  # noqa: PLR0912, PLR0911, C901
         """Answer one request as GitHub would."""
         self.requests.append(request)
         if self.failure is not None:
@@ -257,6 +263,7 @@ def test_each_status_maps_to_a_check_state(status, expected):
 def test_counts_are_worded_like_hcp_terraform():
     """Planned counts, no changes, and an apply's own counts once applied."""
     assert reporting.counts_line({"status": "planning"}) == "Plan not finished yet."
+    assert reporting.counts_line({"status": "errored"}) == "Plan did not finish."
     planned = {"status": "planned_and_finished", "changes": {"add": 2, "change": 1, "destroy": 0}}
     assert reporting.counts_line(planned) == "Terraform plan: 2 to add, 1 to change, 0 to destroy."
     assert reporting.counts_line({"status": "planned", "changes": {"add": 0}}) == "Terraform plan: no changes."
@@ -468,7 +475,8 @@ def test_the_stream_reports_a_status_change(push_ready, settings):
     assert push_ready.named("webbpulse-terraform/network")
 
 
-def test_the_stream_reports_an_insert(push_ready, settings):
+@pytest.mark.usefixtures("push_ready")
+def test_the_stream_reports_an_insert(settings):
     """A new run is reported as soon as it is written."""
     run = store_run(settings, "run-1", "ws-1", "pending")
     assert reports.handle_record(stream_record(run, event="INSERT"), settings=settings) is True
@@ -646,8 +654,9 @@ def test_two_quick_pushes_keep_one_current_comment(pr_ready, settings):
     assert "<summary>Earlier commits (1)</summary>" in earlier
     assert f"#### {HEAD_SHA[:7]}" in earlier
     assert earlier.count("Planned and finished") == 2
-    assert "Run queued" not in earlier and "Planning" not in earlier
-    assert [method for method, path in pr_ready.writes() if "/issues/" in path][0] == "POST"
+    assert "Run queued" not in earlier
+    assert "Planning" not in earlier
+    assert next(method for method, path in pr_ready.writes() if "/issues/" in path) == "POST"
     assert [method for method, path in pr_ready.writes() if "/issues/" in path].count("POST") == 1
 
 
@@ -689,7 +698,7 @@ def test_a_report_that_loses_the_claim_edits_the_winners_comment(pr_ready, setti
     """Only the claim holder posts; the other waits for its comment and brings it up to date."""
     claim(settings, int(time.time()))
 
-    def winner_posts(seconds: float) -> None:
+    def winner_posts(_seconds: float) -> None:
         """The claim holder's comment appears while this report waits."""
         if not pr_ready.comments.get(7):
             body = f"{reporting.COMMENT_MARKER}\nold"
@@ -748,7 +757,8 @@ def test_a_superseded_plan_is_marked_in_its_check_and_the_comment(pr_ready, sett
     assert earlier.count(f"(superseded by {OTHER_SHA[:7]})") == 2
 
 
-def test_the_stream_reports_a_run_newly_marked_superseded(pr_ready, settings):
+@pytest.mark.usefixtures("pr_ready")
+def test_the_stream_reports_a_run_newly_marked_superseded(settings):
     """The mark leaves the status alone, but the comment has to show it."""
     run = store_run(settings, "run-1", "ws-1", "planned_and_finished", source="vcs_pr")
     marked = {**run, "superseded_by": {"run_id": "run-3", "sha": OTHER_SHA}}
@@ -836,7 +846,8 @@ def test_an_older_plan_of_the_same_head_never_concludes_its_aggregate(pr_ready, 
 
     overall = aggregate_on(pr_ready, HEAD_SHA)
     assert (overall["status"], overall["conclusion"]) == ("in_progress", None)
-    assert "[Planning]" in overall["output"]["summary"] and "/runs/run-3)" in overall["output"]["summary"]
+    assert "[Planning]" in overall["output"]["summary"]
+    assert "/runs/run-3)" in overall["output"]["summary"]
 
 
 def test_a_run_superseded_on_its_own_head_leaves_the_aggregate_to_its_successor(pr_ready, settings):
@@ -865,6 +876,48 @@ def test_a_run_superseded_on_its_own_head_leaves_the_aggregate_to_its_successor(
     assert all(not path.endswith(f"/check-runs/{aggregate['id']}") for _, path in pr_ready.writes()[before:])
 
 
+def retire_base(settings: Any, run_id: str) -> None:
+    """Mark a pull request run retired by a move to a base its workspace no longer plans."""
+    assert runs_service.mark_base_retired(run_id, "staging", HEAD_SHA, settings=settings) is True
+
+
+def test_a_plan_a_base_change_retired_posts_neither_check_when_it_finishes(pr_ready, settings):
+    """An old-base plan finishing in the race window leaves the head's checks to the new base."""
+    bind(settings, "ws-2", "compute")
+    pr_ready.parents[REPLAN_MERGE_SHA] = [BASE_SHA, HEAD_SHA]
+    stale = store_run(settings, "run-1", "ws-1", "planning", source="vcs_pr")
+    retire_base(settings, "run-1")
+    current = store_replan(settings, "run-3", "ws-2", "planning")
+    reports.handle_record(stream_record(current, event="INSERT"), settings=settings)
+    before = len(pr_ready.writes())
+
+    changes = {"add": 1, "change": 0, "destroy": 0}
+    set_status(settings, "run-1", "planned_and_finished", changes=changes)
+    finished = runs_service.get_run("run-1", settings=settings)
+    assert reports.handle_record(stream_record(finished, stale), settings=settings) is True
+
+    assert pr_ready.named(f"{CHECK}/network") == []
+    assert all("/check-runs" not in path for _, path in pr_ready.writes()[before:])
+    overall = aggregate_on(pr_ready, HEAD_SHA)
+    assert "/runs/run-1)" not in overall["output"]["summary"]
+
+
+def test_the_aggregate_after_a_base_change_counts_only_the_current_base(pr_ready, settings):
+    """A finished old-base plan on a workspace the new base skips never decides the aggregate."""
+    bind(settings, "ws-2", "compute")
+    pr_ready.parents[REPLAN_MERGE_SHA] = [BASE_SHA, HEAD_SHA]
+    store_run(settings, "run-1", "ws-1", "errored", source="vcs_pr", error="The run failed.")
+    retire_base(settings, "run-1")
+    store_replan(settings, "run-3", "ws-2", "planned_and_finished", changes={"add": 0, "change": 0, "destroy": 0})
+
+    assert reporting.report_run("run-3", settings=settings) is True
+
+    overall = aggregate_on(pr_ready, HEAD_SHA)
+    assert (overall["status"], overall["conclusion"]) == ("completed", "success")
+    assert "/runs/run-3)" in overall["output"]["summary"]
+    assert "/runs/run-1)" not in overall["output"]["summary"]
+
+
 def test_the_head_commit_message_is_recorded_once(pr_ready, settings):
     """A pull request run keeps its head commit's message, read through the App once."""
     pr_ready.messages[HEAD_SHA] = "Add the bucket\n\nWith versioning."
@@ -888,7 +941,8 @@ def test_a_push_commit_message_is_recorded(push_ready, settings):
     assert stored["vcs"]["commit_message"] == "Tighten the policy"
 
 
-def test_an_unreadable_commit_still_reports(push_ready, settings):
+@pytest.mark.usefixtures("push_ready")
+def test_an_unreadable_commit_still_reports(settings):
     """A commit GitHub will not answer for leaves no message but the check still lands."""
     store_run(settings, "run-1", "ws-1", "planning")
     assert reporting.report_run("run-1", settings=settings) is True
@@ -1007,6 +1061,40 @@ def test_an_upload_with_no_runs_needed_passes_the_aggregate(pr_ready, settings):
     assert 7 not in pr_ready.comments
 
 
+def test_a_stacked_upload_concludes_the_aggregate_neutral(pr_ready, settings):
+    """A stacked pull request names its chain on a neutral aggregate, never a green "No runs needed"."""
+    stack = {
+        "below": [{"number": Decimal(6), "branch": "tw/b"}, {"number": Decimal(5), "branch": "tw/a"}],
+        "ends_at": "main",
+        "outcome": "tracked",
+    }
+    assert reporting.report_upload(pr_upload(stack=stack), [], settings=settings) is True
+    [overall] = pr_ready.named(CHECK)
+    assert (overall["status"], overall["conclusion"]) == ("completed", "neutral")
+    assert overall["output"]["title"] == reporting.STACKED_TITLE
+    assert "Stacked on #6 (`tw/b`) → #5 (`tw/a`)." in overall["output"]["summary"]
+    assert "retargeted onto `main`" in overall["output"]["summary"]
+    assert len(pr_ready.check_runs) == 1
+
+
+def test_an_unreadable_chain_concludes_the_aggregate_neutral(pr_ready, settings):
+    """A chain GitHub would not answer for is still neutral, with the branch it stopped at."""
+    stack = {"below": [], "ends_at": "tw/b", "outcome": "unreadable"}
+    assert reporting.report_upload(pr_upload(stack=stack), [], settings=settings) is True
+    [overall] = pr_ready.named(CHECK)
+    assert overall["conclusion"] == "neutral"
+    assert overall["output"]["title"] == reporting.STACKED_UNKNOWN_TITLE
+    assert "`tw/b`" in overall["output"]["summary"]
+
+
+@pytest.mark.parametrize("stack", [{"outcome": "sideways", "below": []}, {"outcome": "tracked"}, "tw/b"])
+def test_a_malformed_stack_is_ignored(pr_ready, settings, stack):
+    """A stack the record cannot be read back from falls back to "No runs needed"."""
+    assert reporting.report_upload(pr_upload(stack=stack), [], settings=settings) is True
+    [overall] = pr_ready.named(CHECK)
+    assert overall["conclusion"] == "success"
+
+
 def test_a_push_with_no_runs_needed_passes_the_aggregate(push_ready, settings):
     """A push that runs nothing concludes the aggregate on the pushed commit."""
     assert reporting.report_upload(push_upload(), [], settings=settings) is True
@@ -1095,3 +1183,203 @@ def test_a_planned_pull_request_run_passes_the_aggregate(pr_ready, settings):
     reporting.report_run("run-1", settings=settings)
     [overall] = pr_ready.named(CHECK)
     assert (overall["status"], overall["conclusion"]) == ("completed", "success")
+
+
+def upload_plan(run_id: str, resource_changes: list[dict[str, Any]]) -> None:
+    """Put a plan JSON carrying `resource_changes` where the runner uploads it."""
+    boto3.client("s3", region_name=REGION).put_object(
+        Bucket=ARTIFACTS_BUCKET,
+        Key=runs_service.plan_json_key(run_id),
+        Body=json.dumps({"resource_changes": resource_changes}).encode(),
+        ContentType="application/json",
+    )
+
+
+def planned(address: str, actions: list[str], **change: Any) -> dict[str, Any]:
+    """One raw `resource_changes` entry of a `terraform show -json` document."""
+    return {"address": address, "mode": "managed", "change": {"actions": actions, **change}}
+
+
+def test_a_finished_plan_lists_each_changed_address_in_its_check(pr_ready, settings):
+    """The check text names every change by action, replace first, and never a value, sensitive or not."""
+    store_run(
+        settings,
+        "run-1",
+        "ws-1",
+        "planned_and_finished",
+        source="vcs_pr",
+        message="Pull request #7 at aaaaaaa",
+        changes={"add": 2, "change": 1, "destroy": 1},
+    )
+    upload_plan(
+        "run-1",
+        [
+            planned("aws_s3_bucket.logs", ["create"], after={"bucket": "visible-name"}),
+            planned("aws_db_instance.main", ["delete", "create"], after={"password": "hunter2"}),
+            planned("aws_iam_role.ci", ["update"]),
+            planned("aws_s3_bucket.same", ["no-op"]),
+        ],
+    )
+    reporting.report_run("run-1", settings=settings)
+
+    [own] = pr_ready.named("webbpulse-terraform/network")
+    text = own["output"]["text"]
+    assert text.startswith("Pull request #7 at aaaaaaa\n\n### Replace (1)\n\n- `-/+ aws_db_instance.main`")
+    assert text.index("### Update (1)") < text.index("### Create (1)")
+    assert "- `+ aws_s3_bucket.logs`" in text
+    assert "aws_s3_bucket.same" not in text
+    assert "hunter2" not in text
+    assert "visible-name" not in text
+
+
+def test_a_run_whose_plan_has_not_finished_keeps_its_message_as_the_text(pr_ready, settings):
+    """Before the plan finishes, or without its plan JSON, the text is the run's message alone."""
+    store_run(settings, "run-1", "ws-1", "planning", source="vcs_pr", message="Pull request #7 at aaaaaaa")
+    reporting.report_run("run-1", settings=settings)
+    [own] = pr_ready.named("webbpulse-terraform/network")
+    assert own["output"]["text"] == "Pull request #7 at aaaaaaa"
+
+
+@pytest.mark.usefixtures("runner_log_group")
+def test_an_errored_run_names_its_cause_in_the_check(pr_ready, settings):
+    """The summary says the plan did not finish, keeps the run's error and quotes the log's first error."""
+    store_run(
+        settings,
+        "run-1",
+        "ws-1",
+        "errored",
+        source="vcs_pr",
+        error="The run failed with InitFailed: init exited 1 after 3 attempts: registry.terraform.io failed (502).",
+    )
+    write_log(
+        "run-1",
+        "plan",
+        [
+            "Initializing provider plugins...",
+            "╷",
+            "│ Error: Failed to query available provider packages",
+            "│ ",
+            "│ Could not retrieve the list of available versions: 502 Bad Gateway",
+            "╵",
+            "Error: a later error",
+        ],
+    )
+    reporting.report_run("run-1", settings=settings)
+
+    [own] = pr_ready.named("webbpulse-terraform/network")
+    summary = own["output"]["summary"]
+    assert summary.startswith("Plan did not finish.\n\nThe run failed with InitFailed: init exited 1")
+    assert summary.endswith("First error in the plan log: `Failed to query available provider packages`")
+    assert "502 Bad Gateway" not in summary
+
+
+@pytest.mark.usefixtures("runner_log_group")
+def test_an_errored_apply_is_explained_from_the_apply_log(push_ready, settings):
+    """A run that errored applying is explained from its apply log, not its clean plan log."""
+    store_run(settings, "run-1", "ws-1", "errored", changes={"add": 1, "change": 0, "destroy": 0})
+    write_log("run-1", "plan", ["Plan: 1 to add, 0 to change, 0 to destroy."])
+    write_log("run-1", "apply", ["Error: creating S3 Bucket (logs): BucketAlreadyExists"])
+    reporting.report_run("run-1", settings=settings)
+
+    [own] = push_ready.named("webbpulse-terraform/network")
+    assert own["output"]["summary"].endswith(
+        "First error in the apply log: `creating S3 Bucket (logs): BucketAlreadyExists`"
+    )
+
+
+def test_an_errored_run_without_a_log_still_reports_its_error(push_ready, settings):
+    """No log group or stream leaves the summary at the counts and the run's error."""
+    store_run(settings, "run-1", "ws-1", "errored", error="The run failed with InitFailed.")
+    reporting.report_run("run-1", settings=settings)
+    [own] = push_ready.named("webbpulse-terraform/network")
+    assert own["output"]["summary"] == "Plan did not finish.\n\nThe run failed with InitFailed."
+
+
+def diagnostic(index: int, phase: str = "plan", **fields: Any) -> dict[str, Any]:
+    """One stored diagnostic, numbered so a test can tell which were listed."""
+    return {"phase": phase, "summary": f"Error number {index}", "detail": "", "log_line": index + 1, **fields}
+
+
+@pytest.mark.usefixtures("runner_log_group")
+def test_an_errored_run_lists_its_diagnostic_in_the_check(pr_ready, settings):
+    """The summary keeps the run's error, then lists the diagnostic instead of the first log line."""
+    store_run(
+        settings,
+        "run-1",
+        "ws-1",
+        "errored",
+        source="vcs_pr",
+        error="The run failed with PlanFailed.",
+        diagnostics=[
+            diagnostic(
+                1,
+                summary="Resource precondition failed",
+                detail="At least two replicas are required.",
+                address="null_resource.gate",
+                filename="main.tf",
+                line=Decimal(12),
+            )
+        ],
+    )
+    write_log("run-1", "plan", ["Error: Resource precondition failed"])
+    reporting.report_run("run-1", settings=settings)
+
+    [own] = pr_ready.named("webbpulse-terraform/network")
+    assert own["output"]["summary"] == (
+        "Plan did not finish.\n\nThe run failed with PlanFailed.\n\n"
+        "**Resource precondition failed**\n"
+        "`null_resource.gate` in `main.tf:12`\n"
+        "```text\nAt least two replicas are required.\n```"
+    )
+
+
+def test_an_errored_run_lists_three_diagnostics_and_counts_the_rest(push_ready, settings):
+    """Five diagnostics show the first three, the apply's first, and point at the run page for two."""
+    stored = [diagnostic(1, "plan"), diagnostic(2, "plan"), *(diagnostic(index, "apply") for index in (3, 4, 5))]
+    store_run(settings, "run-1", "ws-1", "errored", diagnostics=stored)
+    reporting.report_run("run-1", settings=settings)
+
+    [own] = push_ready.named("webbpulse-terraform/network")
+    summary = own["output"]["summary"]
+    assert [index for index in range(1, 6) if f"Error number {index}" in summary] == [3, 4, 5]
+    assert summary.endswith("+2 more on the run page.")
+
+
+def test_a_diagnostic_cannot_inject_markdown_into_the_check(push_ready, settings):
+    """A summary renders as literal text and a detail cannot close its fence."""
+    store_run(
+        settings,
+        "run-1",
+        "ws-1",
+        "errored",
+        diagnostics=[diagnostic(1, summary="**bold** @octocat [x](https://e.invalid)", detail="```\n# heading")],
+    )
+    reporting.report_run("run-1", settings=settings)
+
+    [own] = push_ready.named("webbpulse-terraform/network")
+    summary = own["output"]["summary"]
+    assert "**\\*\\*bold\\*\\* \\@octocat \\[x\\]\\(https\\:\\/\\/e\\.invalid\\)**" in summary
+    assert "````text\n```\n# heading\n````" in summary
+
+
+def test_a_long_detail_is_cut_in_the_check(push_ready, settings):
+    """A detail longer than the check shows ends in an ellipsis."""
+    store_run(settings, "run-1", "ws-1", "errored", diagnostics=[diagnostic(1, detail="d" * 2000)])
+    reporting.report_run("run-1", settings=settings)
+
+    [own] = push_ready.named("webbpulse-terraform/network")
+    assert ("d" * (check_text.DIAGNOSTIC_DETAIL_SHOWN - 1) + "…\n```") in own["output"]["summary"]
+    assert "d" * check_text.DIAGNOSTIC_DETAIL_SHOWN not in own["output"]["summary"]
+
+
+def write_log(run_id: str, phase: str, messages: list[str]) -> None:
+    """Put `messages` on the runner's log stream for one phase, as the runner writes them."""
+    client = boto3.client("logs", region_name=REGION)
+    stream = f"{run_id}/{phase}"
+    client.create_log_stream(logGroupName=RUNNER_LOG_GROUP, logStreamName=stream)
+    first = int(time.time() * 1000)
+    client.put_log_events(
+        logGroupName=RUNNER_LOG_GROUP,
+        logStreamName=stream,
+        logEvents=[{"timestamp": first + index, "message": message} for index, message in enumerate(messages)],
+    )
