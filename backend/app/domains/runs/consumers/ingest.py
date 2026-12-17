@@ -250,15 +250,28 @@ def triggered(workspace: Mapping[str, Any], upload: Mapping[str, Any], paths: li
 
 
 def targets_base(workspace: Mapping[str, Any], upload: Mapping[str, Any]) -> bool:
-    """Whether a pull request upload's base branch is the branch the workspace tracks.
+    """Whether a pull request upload's plan base is the branch the workspace tracks.
 
-    A workspace with no tracked branch tracks the repository's default branch. An
-    upload that names no base branch, or a workspace whose branch cannot be told,
-    keeps planning, so an older record never loses its plans.
+    The plan base is the branch a stacked pull request's stack targets (`plan_base`),
+    otherwise its own base branch. A workspace with no tracked branch tracks the
+    repository's default branch. An upload that names no base branch, or a workspace
+    whose branch cannot be told, keeps planning, so an older record never loses its plans.
     """
-    base = str(upload.get("base_branch") or "")
+    base = plan_base(upload)
     target = str(workspace.get("tracked_branch") or upload.get("default_branch") or "")
     return not base or not target or base == target
+
+
+def plan_base(upload: Mapping[str, Any]) -> str:
+    """The branch a pull request upload plans against: its stack's base, else its own base branch.
+
+    Args:
+        upload: The ingest record.
+
+    Returns:
+        The branch, or an empty string when the upload names none.
+    """
+    return str(upload.get("plan_base") or upload.get("base_branch") or "")
 
 
 def skip_reason(workspace: Mapping[str, Any]) -> str | None:
@@ -413,7 +426,7 @@ def retire_base_plans(workspace_id: str, upload: Mapping[str, Any], *, settings:
     Returns:
         The ids of the runs this call retired.
     """
-    base = str(upload.get("base_branch") or "")
+    base = plan_base(upload)
     head = str(upload.get("head_sha") or upload["sha"])
     retired: list[str] = []
     runs = repositories.runs(settings)
@@ -663,6 +676,7 @@ __all__ = [
     "handle_record",
     "parse_body",
     "paths_match",
+    "plan_base",
     "plans_every_pull_request",
     "read_changed_paths",
     "retire_base_plans",

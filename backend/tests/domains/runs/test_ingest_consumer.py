@@ -244,6 +244,17 @@ def test_a_workspace_with_no_tracked_branch_targets_the_default_branch(tracked, 
     assert ingest.targets_base({"tracked_branch": tracked}, upload_record) is plans
 
 
+@pytest.mark.parametrize(
+    ("tracked", "plan_base", "plans"),
+    [("main", "main", True), ("tw/a", "main", False), ("staging", "main", False)],
+    ids=["stack-base", "own-base-ignored", "other-branch"],
+)
+def test_a_stacked_upload_targets_its_plan_base(tracked, plan_base, plans):
+    """A recorded `plan_base` decides the target, not the pull request's own `tw/` base."""
+    upload_record = {"event": "pull_request", "base_branch": "tw/a", "plan_base": plan_base, "default_branch": "main"}
+    assert ingest.targets_base({"tracked_branch": tracked}, upload_record) is plans
+
+
 @pytest.mark.usefixtures("state_machine")
 def test_the_default_pattern_is_the_working_directory(settings, bind):
     """Empty patterns mean everything under `working_directory`."""

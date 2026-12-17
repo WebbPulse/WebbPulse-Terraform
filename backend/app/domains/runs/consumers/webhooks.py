@@ -31,10 +31,16 @@ receive before the dead letter queue gets a failing check on its head for each s
 workspace, and a failing aggregate, rather than leaving the check "expected".
 
 A pull request whose base branch no bound workspace plans, but which is the branch
-of another open pull request, is a stacked pull request. Its base chain is walked
-through the open pull requests below it, up to `MAX_STACK_DEPTH`, and recorded on the
-upload, so reporting concludes its aggregate neutral, naming the chain, rather than
-a green "No runs needed" that reads like a passed plan.
+of another open pull request, is a stacked pull request. It plans on the branch its
+whole stack targets, recorded on the upload as `plan_base`: the native stack's base
+GitHub sends as `stack_base` when a bound workspace plans that branch, otherwise the
+end of its base chain, walked through the open pull requests below it up to
+`MAX_STACK_DEPTH`, when a bound workspace plans that end. What it plans is still its
+own merge commit, its head merged into its own base, which already carries the pull
+requests below it, with its own changed paths, reported on its own head. A chain
+that ends nowhere planned, runs too deep or loops, or cannot be read is recorded on
+the upload instead, so reporting concludes its aggregate neutral, naming the chain,
+rather than a green "No runs needed" that reads like a passed plan.
 
 A pull request moved to another base branch is planned again like a new push to it,
 and every bound workspace the new base no longer plans has its check on the head
@@ -251,7 +257,7 @@ def _matched(workspaces: Iterable[Mapping[str, Any]], upload: Mapping[str, Any],
 
 def _plans_into(workspaces: Iterable[Mapping[str, Any]], upload: Mapping[str, Any], branch: str) -> bool:
     """Whether any bound workspace plans a pull request into `branch`, by the ingest consumer's own rules."""
-    retargeted = {**upload, "base_branch": branch}
+    retargeted = {**upload, "plan_base": branch}
     return any(
         ingest._eligible(workspace, retargeted)  # noqa: SLF001
         for workspace in workspaces
@@ -320,6 +326,41 @@ def stack_below(
         if _plans_into(bound, upload, branch):
             return {"below": below, "ends_at": branch, "outcome": "tracked"}
     return {"below": below, "ends_at": branch, "outcome": "too_deep"}
+
+
+def plan_on_stack(
+    reader: reporting.GitHubReader,
+    workspaces: Iterable[Mapping[str, Any]],
+    upload: dict[str, Any],
+    stack_base: str | None,
+) -> None:
+    """Point a stacked pull request's upload at the branch its stack targets, or record why it cannot plan.
+
+    A native stack's base wins when a bound workspace plans it, and costs no read.
+    Otherwise the base chain is walked: one ending at a branch a bound workspace plans
+    sets `plan_base` to it, and any other ending is recorded as `stack` for the neutral
+    aggregate. A pull request whose own base some workspace plans is left alone.
+
+    Args:
+        reader: The App reader on the pull request's repository.
+        workspaces: The workspaces bound to the repository.
+        upload: The pull request's ingest record, updated in place.
+        stack_base: The branch GitHub says the pull request's native stack targets, if any.
+    """
+    bound = list(workspaces)
+    if upload.get("event") != PULL_REQUEST_EVENT:
+        return
+    base = str(upload.get("base_branch") or "")
+    if stack_base and stack_base != base and _plans_into(bound, upload, stack_base):
+        upload["plan_base"] = stack_base
+        return
+    stack = stack_below(reader, bound, upload)
+    if stack is None:
+        return
+    if stack["outcome"] == "tracked":
+        upload["plan_base"] = stack["ends_at"]
+        return
+    upload["stack"] = stack
 
 
 def retire_old_base_plans(
@@ -460,6 +501,8 @@ def _pull_request_upload(upload_id: str, message: Mapping[str, Any]) -> dict[str
     for field in ("base_branch", "default_branch"):
         if message.get(field):
             upload[field] = str(message[field])
+    if message.get("stack_base"):
+        upload["plan_base"] = str(message["stack_base"])
     return upload
 
 
@@ -681,6 +724,7 @@ def _handle(message: Mapping[str, Any], upload_id: str, resolved_settings: Setti
             return None
         item = _record(upload_id, message, resolved)
         bound = _bound_workspaces(message, resolved_settings)
+        plan_on_stack(reader, bound, item, str(message.get("stack_base") or "") or None)
         if message.get("base_changed"):
             cancelled = retire_old_base_plans(bound, item, resolved["paths"], settings=resolved_settings)
             retired = retire_unplanned(reader, bound, item, resolved["paths"])
@@ -701,9 +745,6 @@ def _handle(message: Mapping[str, Any], upload_id: str, resolved_settings: Setti
             return None
         if not _matched(bound, item, resolved["paths"]):
             item["report_only"] = True
-            stack = stack_below(reader, bound, item)
-            if stack is not None:
-                item["stack"] = stack
             if _put_record(item, resolved_settings):
                 reporting.report_upload(item, [], settings=resolved_settings)
             _log.info("No bound workspace runs on a delivery.", extra={"event": "runs.webhook.no_match", **extra})
@@ -737,6 +778,7 @@ __all__ = [
     "UnmergeableError",
     "final_receive",
     "handle_record",
+    "plan_on_stack",
     "repack",
     "report_dropped",
     "report_moved_on",

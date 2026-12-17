@@ -387,8 +387,12 @@ def open_pull(number: int, head: str, base: str, *, state: str = "open") -> dict
     return {"number": number, "state": state, "head": {"ref": head, "sha": "f" * 40}, "base": {"ref": base}}
 
 
-def stacked(settings, bind, github, base: str, **fake_fields: Any) -> tuple[FakeGitHub, dict[str, Any]]:
+def stacked(
+    settings, bind, github, base: str, *, stack_base: str | None = None, **fake_fields: Any
+) -> tuple[FakeGitHub, dict[str, Any]]:
     """Bind `prod` on main, then consume pull request 7 into `base` with the fake answering `fake_fields`.
+
+    `stack_base` is the native stack's base the delivery carries, when it carries one.
 
     Returns:
         The fake GitHub and the upload record written.
@@ -399,12 +403,14 @@ def stacked(settings, bind, github, base: str, **fake_fields: Any) -> tuple[Fake
     fake.files = [{"filename": "main.tf"}]
     for name, value in fake_fields.items():
         setattr(fake, name, value)
-    upload_id = consumed(pr_message() | {"base_branch": base, "default_branch": "main"}, settings)
+    message = pr_message() | {"base_branch": base, "default_branch": "main", "stack_base": stack_base}
+    upload_id = consumed(message, settings)
     return fake, repositories.vcs_uploads(settings).get({"upload_id": upload_id}) or {}
 
 
-def test_a_stack_whose_chain_reaches_a_tracked_branch_records_it(settings, bind, github, reported):
-    """Two open pull requests down, the chain reaches main, which prod plans; nothing is fetched."""
+@pytest.mark.usefixtures("state_machine")
+def test_a_stack_whose_chain_reaches_a_tracked_branch_plans_on_it(settings, bind, github, reported):
+    """Two open pull requests down, the chain reaches main, so prod plans the pull request's own merge commit."""
     fake, record = stacked(
         settings,
         bind,
@@ -416,14 +422,62 @@ def test_a_stack_whose_chain_reaches_a_tracked_branch_records_it(settings, bind,
             TIP_A: [open_pull(6, "tw/b", "tw/a"), open_pull(5, "tw/a", "main")],
         },
     )
+    assert record["plan_base"] == "main"
+    assert record["base_branch"] == "tw/b"
+    assert "report_only" not in record
+    assert "stack" not in record
+    assert reported == []
+    assert fake.tarball_fetches() == 1
+    [run_id] = ingested(settings, str(record["upload_id"]))
+    run = runs_service.get_run(run_id, settings=settings)
+    assert run["source"] == "vcs_pr"
+    assert run["vcs"]["sha"] == MERGE_SHA
+    assert run["vcs"]["head_sha"] == HEAD_SHA
+
+
+@pytest.mark.usefixtures("state_machine")
+def test_a_native_stack_plans_on_its_stack_base_without_walking(settings, bind, github, reported):
+    """GitHub's `stack_base` names main, so prod plans the pull request and no chain is read."""
+    fake, record = stacked(settings, bind, github, "tw/b", stack_base="main")
+    assert record["plan_base"] == "main"
+    assert "stack" not in record
+    assert reported == []
+    assert not any("/commits/" in request.url.path for request in fake.requests)
+    [run_id] = ingested(settings, str(record["upload_id"]))
+    assert runs_service.get_run(run_id, settings=settings)["vcs"]["head_sha"] == HEAD_SHA
+
+
+@pytest.mark.usefixtures("reported")
+def test_a_native_stack_base_nothing_plans_falls_back_to_the_walk(settings, bind, github):
+    """A stack base no workspace plans is not trusted to plan; the walked chain is recorded instead."""
+    _, record = stacked(
+        settings,
+        bind,
+        github,
+        "tw/b",
+        stack_base="feature",
+        branch_tips={"tw/b": TIP_B},
+        commit_pulls={TIP_B: [open_pull(6, "tw/b", "feature")]},
+    )
+    assert "plan_base" not in record
     assert record["report_only"] is True
-    assert record["stack"] == {
-        "below": [{"number": 6, "branch": "tw/b"}, {"number": 5, "branch": "tw/a"}],
-        "ends_at": "main",
-        "outcome": "tracked",
+    assert record["stack"]["outcome"] == "untracked"
+
+
+@pytest.mark.usefixtures("reported")
+def test_a_chain_deeper_than_the_walk_is_not_planned(settings, bind, github):
+    """A chain that never reaches a planned branch within `MAX_STACK_DEPTH` hops stays neutral and unplanned."""
+    depth = webhooks.MAX_STACK_DEPTH + 1
+    branches = [f"tw/{index:02d}" for index in range(depth + 1)]
+    tips = {branch: f"{index + 1:040x}" for index, branch in enumerate(branches)}
+    pulls = {
+        tips[branch]: [open_pull(100 + index, branch, branches[index + 1] if index < depth else "main")]
+        for index, branch in enumerate(branches)
     }
-    assert len(reported) == 1
-    assert fake.tarball_fetches() == 0
+    _, record = stacked(settings, bind, github, branches[0], branch_tips=tips, commit_pulls=pulls)
+    assert "plan_base" not in record
+    assert record["stack"]["outcome"] == "too_deep"
+    assert len(record["stack"]["below"]) == webhooks.MAX_STACK_DEPTH
 
 
 @pytest.mark.usefixtures("reported")
@@ -621,6 +675,46 @@ def test_a_new_head_leaves_other_workspaces_checks_alone(settings, bind, github)
     [check] = fake.checks_named("webbpulse-terraform/prod")
     assert check["conclusion"] == "success"
     assert check["output"]["title"] == "Planned"
+
+
+@pytest.mark.usefixtures("state_machine")
+def test_a_stacked_pull_request_retargeted_onto_its_plan_base_retires_nothing(settings, bind, github):
+    """Planned on main through its stack, then moved from `tw/a` onto main, prod's plan and check stand."""
+    prod = str(bind("prod", tracked_branch="main")["workspace_id"])
+    old_base_run(settings, "run-01M9A000000000000000000001", prod, "planning")
+    fake = github()
+    fake.pulls = [{"state": "open", "head": {"sha": HEAD_SHA}, "mergeable": True, "merge_commit_sha": MERGE_SHA}]
+    fake.files = [{"filename": "main.tf"}]
+    fake.check_runs = [planned_check("prod")]
+    message = pr_message() | {"base_branch": "main", "default_branch": "main", "base_changed": True}
+    upload_id = consumed(message, settings)
+    run = runs_service.get_run("run-01M9A000000000000000000001", settings=settings)
+    assert run["status"] == "planning"
+    assert "base_retired" not in run
+    assert [check["conclusion"] for check in fake.checks_named("webbpulse-terraform/prod")] == ["success"]
+    record = repositories.vcs_uploads(settings).get({"upload_id": upload_id}) or {}
+    assert "plan_base" not in record
+
+
+@pytest.mark.usefixtures("state_machine")
+def test_joining_a_native_stack_retires_nothing_its_stack_base_plans(settings, bind, github):
+    """A `stacked` delivery on `tw/a` whose stack targets main keeps prod's plan and check."""
+    prod = str(bind("prod", tracked_branch="main")["workspace_id"])
+    old_base_run(settings, "run-01M9A000000000000000000001", prod, "planning")
+    fake = github()
+    fake.pulls = [{"state": "open", "head": {"sha": HEAD_SHA}, "mergeable": True, "merge_commit_sha": MERGE_SHA}]
+    fake.files = [{"filename": "main.tf"}]
+    fake.check_runs = [planned_check("prod")]
+    message = pr_message() | {
+        "base_branch": "tw/a",
+        "default_branch": "main",
+        "base_changed": True,
+        "stack_base": "main",
+    }
+    consumed(message, settings)
+    run = runs_service.get_run("run-01M9A000000000000000000001", settings=settings)
+    assert "base_retired" not in run
+    assert [check["conclusion"] for check in fake.checks_named("webbpulse-terraform/prod")] == ["success"]
 
 
 def test_a_base_change_to_a_base_nothing_plans_is_reported_and_retires(settings, bind, github, reported):

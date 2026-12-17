@@ -89,6 +89,10 @@ EDITED: Final = "edited"
 """The pull request action GitHub sends for a title, body or base branch change. Only a
 base branch change is acted on, since it changes which workspaces plan the pull request."""
 
+STACKED: Final = "stacked"
+"""The pull request action GitHub sends when a pull request joins a native stack. It is
+acted on like a base branch change, since the stack's base then decides what plans it."""
+
 ZERO_SHA: Final = "0" * 40
 
 MAX_DELIVERY_AGE: Final = timedelta(days=3)
@@ -169,8 +173,10 @@ def delivery_message(event: str, delivery: str, payload: Mapping[str, Any]) -> d
 
     A branch push that deleted nothing, and a pull request opened, reopened, pushed
     to or moved to another base branch from a branch of the same repository, are acted
-    on. A base branch change is marked `base_changed`, so the consumer also retires the
-    checks of workspaces the new base no longer plans; a title or body edit is ignored.
+    on. A base branch change, or joining a native stack, is marked `base_changed`, so the
+    consumer also retires the checks of workspaces the new base no longer plans; a title
+    or body edit is ignored. A pull request in a native stack carries the branch the whole
+    stack targets as `stack_base`.
     A pull request from a fork is ignored, because its speculative plan would run fork
     code under the workspace's run role. A re-run of one of the App's checks is queued
     as its pull request's message, through `rerun_message`.
@@ -198,7 +204,7 @@ def delivery_message(event: str, delivery: str, payload: Mapping[str, Any]) -> d
 
 def _pull_request_message(delivery: str, base: Mapping[str, Any], payload: Mapping[str, Any]) -> dict[str, Any] | None:
     """The queued message for a pull request delivery, or `None` when the bridge ignores it."""
-    base_changed = _base_changed(payload)
+    base_changed = _base_changed(payload) or str(payload.get("action")) == STACKED
     if str(payload.get("action")) not in PULL_REQUEST_ACTIONS and not base_changed:
         return None
     pull = payload.get("pull_request") or {}
@@ -221,7 +227,19 @@ def _pull_request_message(delivery: str, base: Mapping[str, Any], payload: Mappi
         "base_branch": str(base_ref.get("ref") or "") or None,
         "default_branch": str((payload.get("repository") or {}).get("default_branch") or "") or None,
         "base_changed": base_changed,
+        "stack_base": _stack_base(pull),
     }
+
+
+def _stack_base(pull: Mapping[str, Any]) -> str | None:
+    """The branch a native stack targets as a whole, from `pull_request.stack.base.ref`, or `None` outside one."""
+    stack = pull.get("stack")
+    if not isinstance(stack, Mapping):
+        return None
+    base = stack.get("base")
+    if not isinstance(base, Mapping):
+        return None
+    return str(base.get("ref") or "") or None
 
 
 def _rerun_check(event: str, check: Mapping[str, Any]) -> tuple[str, str | None] | None:
@@ -521,6 +539,7 @@ __all__ = [
     "REREQUESTED",
     "RERUN_EVENTS",
     "SIGNATURE_HEADER",
+    "STACKED",
     "TAG_KIND",
     "WEBHOOK_KIND",
     "WEBHOOK_PATH",

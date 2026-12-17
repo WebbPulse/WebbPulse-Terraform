@@ -235,6 +235,38 @@ def test_an_edit_that_keeps_the_base_queues_nothing(client, queue, changes):
     assert queued(queue) == []
 
 
+def test_a_native_stack_carries_its_stack_base():
+    """A pull request in a native stack carries the branch the whole stack targets."""
+    payload = pull_request()
+    payload["pull_request"]["base"]["ref"] = "tw/stack-01"
+    payload["pull_request"]["stack"] = {"number": 3, "position": 2, "size": 3, "base": {"ref": "main", "sha": BEFORE}}
+    message = delivery_message("pull_request", "d-1", payload)
+    assert message is not None
+    assert message["base_branch"] == "tw/stack-01"
+    assert message["stack_base"] == "main"
+    assert message["base_changed"] is False
+
+
+@pytest.mark.parametrize("stack", [None, {}, {"base": None}, {"base": {"ref": ""}}, "main"])
+def test_a_pull_request_outside_a_stack_has_no_stack_base(stack):
+    """No stack, or one without a base branch, carries no `stack_base`."""
+    payload = pull_request()
+    payload["pull_request"]["stack"] = stack
+    message = delivery_message("pull_request", "d-1", payload)
+    assert message is not None
+    assert message["stack_base"] is None
+
+
+def test_joining_a_stack_is_queued_as_a_base_change(client, queue):
+    """The `stacked` action re-plans the pull request against its stack's base, like a retarget."""
+    payload = pull_request(action="stacked")
+    payload["pull_request"]["stack"] = {"base": {"ref": "staging"}}
+    assert send(client, "pull_request", payload).status_code == 202
+    [message] = queued(queue)
+    assert message["base_changed"] is True
+    assert message["stack_base"] == "staging"
+
+
 def test_an_ordinary_pull_request_is_not_a_base_change():
     """Opening a pull request is not marked as a base change."""
     message = delivery_message("pull_request", "d-1", pull_request())
