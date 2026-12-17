@@ -31,6 +31,9 @@ export const RUN_POLL_STALL_MS = RUN_POLL_MAX_BACKOFF_MS + RUN_READ_DEADLINE_MS;
  * then left in a background tab is current when the tab is looked at again.
  * Once the run is terminal the poll stops, because a terminal run never
  * changes again.
+ *
+ * @param runId - The run id.
+ * @returns One run every few seconds until it reaches a terminal state.
  */
 export function useRunQuery(runId: string): PolledQueryResult<Run> {
   const auth = useQueryAuth();

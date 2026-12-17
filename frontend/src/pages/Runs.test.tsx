@@ -195,6 +195,50 @@ describe('Runs', () => {
     );
   });
 
+  it('draws the first page after one request and reads the next only on Load more', async () => {
+    apiMock.listRuns
+      .mockResolvedValueOnce({
+        items: [aRun('applied', { run_id: 'run-2', message: 'Newest run' })],
+        next_cursor: 'run-2',
+      })
+      .mockResolvedValueOnce({
+        items: [aRun('errored', { run_id: 'run-1', message: 'Older run' })],
+        next_cursor: null,
+      });
+
+    renderWithAuth(<Runs />, signedInAuthClient());
+
+    expect(await screen.findByText('Newest run')).toBeInTheDocument();
+    expect(apiMock.listRuns).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText('Older run')).not.toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole('button', { name: 'Load more' }));
+
+    expect(await screen.findByText('Older run')).toBeInTheDocument();
+    expect(screen.getByText('Newest run')).toBeInTheDocument();
+    expect(apiMock.listRuns).toHaveBeenCalledTimes(2);
+    expect(apiMock.listRuns.mock.calls[1]?.[0]).toMatchObject({
+      cursor: 'run-2',
+    });
+    expect(
+      screen.queryByRole('button', { name: 'Load more' })
+    ).not.toBeInTheDocument();
+  });
+
+  it('offers no Load more when the first page is the last', async () => {
+    apiMock.listRuns.mockResolvedValue({
+      items: [aRun('applied')],
+      next_cursor: null,
+    });
+
+    renderWithAuth(<Runs />, signedInAuthClient());
+
+    await screen.findAllByRole('listitem');
+    expect(
+      screen.queryByRole('button', { name: 'Load more' })
+    ).not.toBeInTheDocument();
+  });
+
   it('offers no superseded toggle when nothing was superseded', async () => {
     apiMock.listRuns.mockResolvedValue({ items: [aRun('applied')] });
 

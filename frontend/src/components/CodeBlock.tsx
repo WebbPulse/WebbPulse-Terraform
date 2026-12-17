@@ -10,7 +10,11 @@ export interface CodeBlockProps {
   className?: string;
 }
 
-/** A scrollable code block with a copy action. */
+/**
+ * A scrollable code block with a copy action.
+ *
+ * @returns A scrollable code block with a copy action.
+ */
 export function CodeBlock({
   code,
   subject,

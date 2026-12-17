@@ -32,22 +32,43 @@ export const ENGINE_VERSIONS: Record<Engine, readonly string[]> = {
   tofu: ['1.12.6', '1.11.14', '1.10.10', '1.9.4', '1.8.11', '1.7.10'],
 };
 
-/** The version a new workspace on an engine starts on. */
+/**
+ * The version a new workspace on an engine starts on.
+ *
+ * @param engine - The engine.
+ * @returns The version a new workspace on an engine starts on.
+ */
 export function defaultEngineVersion(engine: Engine): string {
   return ENGINE_VERSIONS[engine][0] ?? '';
 }
 
-/** Whether a version is one of the listed ones for an engine. */
+/**
+ * Whether a version is one of the listed ones for an engine.
+ *
+ * @param engine - The engine.
+ * @param version - The version.
+ * @returns Whether a version is one of the listed ones for an engine.
+ */
 export function isListedVersion(engine: Engine, version: string): boolean {
   return ENGINE_VERSIONS[engine].includes(version.trim());
 }
 
-/** Whether a typed version is an exact release, the only form the runner installs. */
+/**
+ * Whether a typed version is an exact release, the only form the runner installs.
+ *
+ * @param version - The version.
+ * @returns Whether a typed version is an exact release, the only form the runner installs.
+ */
 export function isExactVersion(version: string): boolean {
   return /^v?\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?$/.test(version.trim());
 }
 
-/** Why a typed version would be refused, or null when it is fine. */
+/**
+ * Why a typed version would be refused, or null when it is fine.
+ *
+ * @param version - The version.
+ * @returns Why a typed version would be refused, or null when it is fine.
+ */
 export function engineVersionProblem(version: string): string | null {
   if (version.trim() === '') {
     return 'Choose an engine version.';

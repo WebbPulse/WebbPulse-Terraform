@@ -3,7 +3,11 @@
 import { useWorkspace } from '../../workspaceContext';
 import { ConnectAccountPanel } from '../ConnectAccountPanel';
 
-/** The AWS account page. */
+/**
+ * The AWS account page.
+ *
+ * @returns The AWS account page.
+ */
 export function RunRoleSettings(): React.ReactElement {
   const { workspace, runRoleCheck, keys } = useWorkspace();
   return (

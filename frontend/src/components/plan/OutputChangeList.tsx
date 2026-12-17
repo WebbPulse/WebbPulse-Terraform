@@ -23,7 +23,11 @@ const GLYPH_CLASSES: Record<string, string> = {
   none: 'text-text-faint',
 };
 
-/** The outputs the plan changes, or nothing when it changes none. */
+/**
+ * The outputs the plan changes, or nothing when it changes none.
+ *
+ * @returns The outputs the plan changes, or nothing when it changes none.
+ */
 export function OutputChangeList({
   outputs,
   applied,
@@ -78,6 +82,8 @@ export function OutputChangeList({
  *
  * A sensitive output never prints, applied or not. An applied value replaces the
  * planned one, since after the apply it is the value that is actually known.
+ *
+ * @returns The output's value, or the words standing in for one it will not print.
  */
 function OutputValue({
   output,

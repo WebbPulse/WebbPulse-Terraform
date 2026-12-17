@@ -17,6 +17,8 @@ export interface FinishSetupProps {
  * GitHub only takes an App logo through its settings page, and shows the badge
  * background field once a logo is uploaded, so this hands over the file and the
  * hex and links to the page rather than doing either.
+ *
+ * @returns Where to upload the logo and which badge colour to set.
  */
 export function FinishSetup({ app }: FinishSetupProps): React.ReactElement {
   return (
@@ -88,7 +90,11 @@ export function FinishSetup({ app }: FinishSetupProps): React.ReactElement {
   );
 }
 
-/** A step's number in a small circle. */
+/**
+ * A step's number in a small circle.
+ *
+ * @returns A step's number in a small circle.
+ */
 function StepNumber({ n }: { n: number }): React.ReactElement {
   return (
     <span

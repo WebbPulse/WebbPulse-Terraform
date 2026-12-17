@@ -65,6 +65,9 @@ const REACHED: Record<RunState, number> = {
  *
  * Terminal states beyond the run's own stage read as skipped, so a cancelled
  * run does not claim to have applied.
+ *
+ * @param run - The run.
+ * @returns The timeline for a run.
  */
 export function runStages(run: Run): readonly Stage[] {
   const reached = REACHED[run.status];

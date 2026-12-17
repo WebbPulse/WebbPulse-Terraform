@@ -4,7 +4,11 @@ import { Link } from 'react-router-dom';
 
 import { LegalFooter } from '../components/LegalFooter';
 
-/** The not found page. */
+/**
+ * The not found page.
+ *
+ * @returns The not found page.
+ */
 export function NotFound(): React.ReactElement {
   return (
     <div className="flex min-h-[60vh] flex-col items-center justify-center text-center">

@@ -9,7 +9,12 @@ export const NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 /** The longest name the API accepts. */
 export const NAME_MAX_LENGTH = 90;
 
-/** A workspace name derived from a repository name, or empty when none fits. */
+/**
+ * A workspace name derived from a repository name, or empty when none fits.
+ *
+ * @param name - The name.
+ * @returns A workspace name derived from a repository name, or empty when none fits.
+ */
 export function nameFromRepository(name: string): string {
   return name
     .replace(/[^A-Za-z0-9._-]/g, '-')
@@ -17,7 +22,11 @@ export function nameFromRepository(name: string): string {
     .slice(0, NAME_MAX_LENGTH);
 }
 
-/** What still stops the workspace being created, or null when nothing does. */
+/**
+ * What still stops the workspace being created, or null when nothing does.
+ *
+ * @returns What still stops the workspace being created, or null when nothing does.
+ */
 export function missingForCreate({
   name,
   engine,

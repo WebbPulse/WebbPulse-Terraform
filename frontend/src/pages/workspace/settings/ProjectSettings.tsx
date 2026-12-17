@@ -12,7 +12,11 @@ import { ErrorNotice } from '../../../components';
 import { ProjectPicker } from '../../ProjectPicker';
 import { PROJECTS_KEY } from '../../Workspaces';
 
-/** The project form on the general settings page. */
+/**
+ * The project form on the general settings page.
+ *
+ * @returns The project form on the general settings page.
+ */
 export function ProjectSettings({
   workspace,
   queryKey,

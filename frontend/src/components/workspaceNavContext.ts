@@ -15,7 +15,11 @@ export const WorkspaceNavContext = createContext<WorkspaceNavState>({
   setName: () => undefined,
 });
 
-/** The rail state, a no-op outside the shell. */
+/**
+ * The rail state, a no-op outside the shell.
+ *
+ * @returns The rail state, a no-op outside the shell.
+ */
 export function useWorkspaceNav(): WorkspaceNavState {
   return useContext(WorkspaceNavContext);
 }

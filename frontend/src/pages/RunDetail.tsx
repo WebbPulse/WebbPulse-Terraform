@@ -45,7 +45,11 @@ import { useOptionalWorkspace } from './workspaceContext';
 /** The tabs the run's body switches between. */
 type BodyTab = 'plan' | 'log';
 
-/** The run page, inside a workspace or on its own. */
+/**
+ * The run page, inside a workspace or on its own.
+ *
+ * @returns The run page, inside a workspace or on its own.
+ */
 export function RunDetail(): React.ReactElement {
   const { runId = '' } = useParams<{ runId: string }>();
   const inWorkspace = useOptionalWorkspace() !== null;
@@ -110,6 +114,8 @@ export function RunDetail(): React.ReactElement {
  *
  * A failed run whose engine reported errors names the first in its banner and
  * lists them all above the tabs; each one can open the raw log on its line.
+ *
+ * @returns The run's header, its timeline and its plan.
  */
 function RunBody({
   run,
@@ -191,7 +197,11 @@ function RunBody({
   );
 }
 
-/** The run's title, its state and who started it. */
+/**
+ * The run's title, its state and who started it.
+ *
+ * @returns The run's title, its state and who started it.
+ */
 function RunHeader({
   run,
   inWorkspace,
@@ -252,7 +262,11 @@ function RunHeader({
   );
 }
 
-/** The run's timings and identifiers, under the timeline. */
+/**
+ * The run's timings and identifiers, under the timeline.
+ *
+ * @returns The run's timings and identifiers, under the timeline.
+ */
 function RunFacts({ run }: { run: Run }): React.ReactElement {
   const now = useNow(isActive(run.status));
   const elapsed = elapsedBetween(run.started_at, run.finished_at, now);
@@ -309,6 +323,8 @@ function RunFacts({ run }: { run: Run }): React.ReactElement {
  * one place in the tree through all of those, so the plan arriving never
  * remounts it and a dialog it opened stays open. `hasErrors` points a run
  * with no plan at the errors listed above the tabs.
+ *
+ * @returns The plan, once the run has one to show.
  */
 function PlanPanel({
   run,
@@ -427,7 +443,13 @@ interface PanelWords {
   body: string;
 }
 
-/** The panel's tint, heading and explanation for the run's state. */
+/**
+ * The panel's tint, heading and explanation for the run's state.
+ *
+ * @param run - The run.
+ * @param allowConfirm - Whether confirming is allowed.
+ * @returns The panel's tint, heading and explanation for the run's state.
+ */
 function panelWords(run: Run, allowConfirm: boolean): PanelWords {
   const destroy = isDestroyRun(run);
   if (run.status === 'awaiting_confirmation') {
@@ -510,6 +532,8 @@ const PANEL_TONE_CLASSES: Record<PanelTone, ToneClasses> = {
  * with the buttons beside the explanation on a wide screen and full width
  * under it on a phone, so the swap does not move the page. Confirm and discard
  * open a dialog with an optional comment, as the hosted product does.
+ *
+ * @returns Every action on the run, in one panel at the top of the plan.
  */
 function ConfirmationPanel({
   run,
@@ -667,7 +691,13 @@ function ConfirmationPanel({
   );
 }
 
-/** The words each decision dialog uses. */
+/**
+ * The words each decision dialog uses.
+ *
+ * @param decision - The decision.
+ * @param destroy - Whether the run destroys.
+ * @returns The words each decision dialog uses.
+ */
 function decisionWords(
   decision: Decision,
   destroy: boolean
@@ -698,7 +728,11 @@ function decisionWords(
       };
 }
 
-/** The confirm or discard dialog, with an optional comment kept on the run. */
+/**
+ * The confirm or discard dialog, with an optional comment kept on the run.
+ *
+ * @returns The confirm or discard dialog, with an optional comment kept on the run.
+ */
 function DecisionDialog({
   run,
   decision,

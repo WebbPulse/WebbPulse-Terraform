@@ -33,7 +33,11 @@ export interface ConfigVersionsTabProps {
   keys: { workspace: string; versions: string; runs: string };
 }
 
-/** The configuration versions list and its upload form. */
+/**
+ * The configuration versions list and its upload form.
+ *
+ * @returns The configuration versions list and its upload form.
+ */
 export function ConfigVersionsTab({
   workspace,
   versions,
@@ -79,7 +83,11 @@ export function ConfigVersionsTab({
   );
 }
 
-/** The table of configuration versions, each uploaded one able to start a run. */
+/**
+ * The table of configuration versions, each uploaded one able to start a run.
+ *
+ * @returns The table of configuration versions, each uploaded one able to start a run.
+ */
 function ConfigVersionTable({
   workspaceId,
   versions,
@@ -149,7 +157,11 @@ function ConfigVersionTable({
   );
 }
 
-/** The version's status as a small pill. */
+/**
+ * The version's status as a small pill.
+ *
+ * @returns The version's status as a small pill.
+ */
 function VersionStatus({
   status,
 }: {
@@ -173,7 +185,11 @@ function VersionStatus({
   );
 }
 
-/** The plan-only and plan-and-apply buttons for one configuration version. */
+/**
+ * The plan-only and plan-and-apply buttons for one configuration version.
+ *
+ * @returns The plan-only and plan-and-apply buttons for one configuration version.
+ */
 function StartRunButtons({
   workspaceId,
   configVersionId,

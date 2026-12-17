@@ -32,7 +32,12 @@ interface Refusal {
   retryAfter?: number | undefined;
 }
 
-/** The sentence for a refusal, preferring the server's own. */
+/**
+ * The sentence for a refusal, preferring the server's own.
+ *
+ * @param refusal - The refusal.
+ * @returns The sentence for a refusal, preferring the server's own.
+ */
 export function refusalMessage(refusal: Omit<Refusal, 'ok'>): string {
   const base =
     refusal.message.trim() !== ''
@@ -43,27 +48,54 @@ export function refusalMessage(refusal: Omit<Refusal, 'ok'>): string {
     : base;
 }
 
-/** Runs one MFA call, giving a refusal or a thrown error a sentence to show. */
+/**
+ * Whether an MFA outcome is a refusal carrying a reason and a message.
+ *
+ * @param outcome - The outcome an MFA call resolved to.
+ * @returns Whether the outcome is a refusal.
+ */
+function isRefusal(outcome: { ok: boolean }): outcome is Refusal {
+  return (
+    !outcome.ok &&
+    'reason' in outcome &&
+    typeof outcome.reason === 'string' &&
+    'message' in outcome &&
+    typeof outcome.message === 'string'
+  );
+}
+
+/**
+ * Runs one MFA call, giving a refusal or a thrown error a sentence to show.
+ *
+ * @param call - The MFA call to run.
+ * @returns The call's outcome, with a sentence on any refusal or failure.
+ */
 async function described<T extends { ok: boolean }>(
   call: () => Promise<T>
 ): Promise<T> {
   try {
     const outcome = await call();
-    if (outcome.ok) {
+    if (!isRefusal(outcome)) {
       return outcome;
     }
-    const refusal = outcome as unknown as Refusal;
-    return { ...outcome, message: refusalMessage(refusal) };
+    return { ...outcome, message: refusalMessage(outcome) };
   } catch {
-    return {
+    const failed: Refusal = {
       ok: false,
       reason: 'failed',
       message: 'That request could not be completed. Try again.',
-    } as unknown as T;
+    };
+    // eslint-disable-next-line @typescript-eslint/consistent-type-assertions -- the auth outcome unions have no transport failure variant, and reusing 'unavailable' would tell the panel MFA is off
+    return failed as unknown as T;
   }
 }
 
-/** The client with every MFA refusal carrying a sentence. */
+/**
+ * The client with every MFA refusal carrying a sentence.
+ *
+ * @param client - The auth client.
+ * @returns The client with every MFA refusal carrying a sentence.
+ */
 function useDescribedClient(client: AuthClient<unknown>): AuthClient<unknown> {
   return useMemo(() => {
     const overrides: Partial<AuthClient<unknown>> = {
@@ -74,13 +106,18 @@ function useDescribedClient(client: AuthClient<unknown>): AuthClient<unknown> {
         described(() => client.regenerateRecoveryCodes(input)),
     };
     return Object.assign(
+      // eslint-disable-next-line @typescript-eslint/consistent-type-assertions -- Object.create returns any; the derived object keeps the client's prototype so every other method still works
       Object.create(client) as AuthClient<unknown>,
       overrides
     );
   }, [client]);
 }
 
-/** The provisioning URI as a QR code, with the setup key under it. */
+/**
+ * The provisioning URI as a QR code, with the setup key under it.
+ *
+ * @returns The provisioning URI as a QR code, with the setup key under it.
+ */
 function ProvisioningQr({
   uri,
   secret,
@@ -132,7 +169,11 @@ function ProvisioningQr({
   );
 }
 
-/** The one time recovery codes, behind an explicit confirmation. */
+/**
+ * The one time recovery codes, behind an explicit confirmation.
+ *
+ * @returns The one time recovery codes, behind an explicit confirmation.
+ */
 function RecoveryCodes({
   codes,
   onConfirm,
@@ -194,7 +235,11 @@ interface CodePromptProps {
   onCancel: () => void;
 }
 
-/** A small form that takes one code and runs an action with it. */
+/**
+ * A small form that takes one code and runs an action with it.
+ *
+ * @returns A small form that takes one code and runs an action with it.
+ */
 function CodePrompt({
   title,
   hint,
@@ -248,7 +293,11 @@ function CodePrompt({
   );
 }
 
-/** The account security page. */
+/**
+ * The account security page.
+ *
+ * @returns The account security page.
+ */
 export function Security(): React.ReactElement {
   const authClient = useAuthClient();
   const client = useDescribedClient(authClient);

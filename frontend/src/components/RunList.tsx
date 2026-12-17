@@ -31,6 +31,8 @@ export interface RunListProps {
 /**
  * A list of runs, or a sentence when there are none. Pull request plans a newer
  * commit replaced are hidden until asked for, and shown dimmed.
+ *
+ * @returns A list of runs, or a sentence when there are none.
  */
 export function RunList({
   runs,
@@ -72,7 +74,11 @@ export function RunList({
   );
 }
 
-/** The rows of {@link RunList}. */
+/**
+ * The rows of {@link RunList}.
+ *
+ * @returns The rows of {@link RunList}.
+ */
 function RunRows({
   runs,
   workspaceNames,
@@ -161,7 +167,11 @@ function RunRows({
   );
 }
 
-/** A run's plan counts, each in its own colour, or a hyphen before a plan. */
+/**
+ * A run's plan counts, each in its own colour, or a hyphen before a plan.
+ *
+ * @returns A run's plan counts, each in its own colour, or a hyphen before a plan.
+ */
 function ChangeCounts({ run }: { run: Run }): React.ReactElement {
   if (run.changes === null || run.changes === undefined) {
     return <span className="font-mono">{changeSummary(run)}</span>;

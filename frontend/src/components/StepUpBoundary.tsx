@@ -32,6 +32,8 @@ export interface StepUpBoundaryProps {
  * this prompt asks for a passkey, an authenticator code or the password, and the call is
  * sent once more. Nobody leaves the page. Cancelling rejects the call, so the page that made
  * it shows that nothing changed.
+ *
+ * @returns The children, with the step-up gate mounted.
  */
 export function StepUpBoundary({
   children,

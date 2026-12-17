@@ -23,7 +23,12 @@ export const RUN_ROLE_MISSING_CODE = 'RUN_ROLE_MISSING';
 export const RUN_ROLE_MISSING_MESSAGE =
   'Connect an AWS account before starting a run.';
 
-/** Whether a thrown error is the API refusing for want of a run role. */
+/**
+ * Whether a thrown error is the API refusing for want of a run role.
+ *
+ * @param error - The error to describe.
+ * @returns Whether a thrown error is the API refusing for want of a run role.
+ */
 export function isRunRoleMissing(error: unknown): boolean {
   return getErrorCode(error) === RUN_ROLE_MISSING_CODE;
 }
@@ -33,6 +38,9 @@ export function isRunRoleMissing(error: unknown): boolean {
  *
  * The API refuses a run only for a missing ARN. Whether the runner can assume
  * the role is proven by the run itself, so this is what gates run starts.
+ *
+ * @param workspace - The workspace.
+ * @returns Whether the workspace has a run role ARN saved, which is all a run needs.
  */
 export function hasRunRole(workspace: Workspace): boolean {
   return (workspace.run_role_arn ?? null) !== null;
@@ -43,6 +51,9 @@ export function hasRunRole(workspace: Workspace): boolean {
  *
  * Both fields are optional on the wire, so an absent one counts as unset
  * exactly as an explicit null does.
+ *
+ * @param workspace - The workspace.
+ * @returns Whether the last recorded check found a run that assumed the role.
  */
 export function isConnected(workspace: Workspace): boolean {
   return (
@@ -50,7 +61,12 @@ export function isConnected(workspace: Workspace): boolean {
   );
 }
 
-/** The words for a workspace whose account is not shown as connected. */
+/**
+ * The words for a workspace whose account is not shown as connected.
+ *
+ * @param workspace - The workspace.
+ * @returns The words for a workspace whose account is not shown as connected.
+ */
 export function connectionLabel(workspace: Workspace): string {
   return hasRunRole(workspace) ? 'Not verified' : 'Not connected';
 }
@@ -69,6 +85,10 @@ export interface AccountStatus {
  * The live check reads the runner's own record of the latest runs, so it wins
  * whenever it has arrived. Until then the fields a manual check stamped on the
  * workspace stand in for it.
+ *
+ * @param workspace - The workspace.
+ * @param check - The check to describe.
+ * @returns The one answer to whether the workspace's account is connected.
  */
 export function accountStatus(
   workspace: Workspace,
@@ -110,6 +130,10 @@ export interface ConnectionVerification {
  * is the verification, which the runs function settles when that run ends. A
  * connection recorded before verification existed, one naming another role, or
  * a role saved by hand has none, and the check-based display stands in.
+ *
+ * @param connection - The connection.
+ * @param arn - The ARN.
+ * @returns The verification a stack's report recorded for `arn`, or null when there is none.
  */
 export function connectionVerification(
   connection: AwsConnection | null,
@@ -129,7 +153,12 @@ export function connectionVerification(
   };
 }
 
-/** The short words for an account status, or its account id once connected. */
+/**
+ * The short words for an account status, or its account id once connected.
+ *
+ * @param status - The status.
+ * @returns The short words for an account status, or its account id once connected.
+ */
 export function accountStatusLabel(status: AccountStatus): string {
   switch (status.state) {
     case 'connected':
@@ -151,6 +180,9 @@ const WORKSPACE_MARKER = '-workspace-';
  *
  * The runner's task role may assume `arn:aws:iam::*:role/<prefix>*`, where the
  * prefix is the suggested name up to and including `-workspace-`.
+ *
+ * @param roleName - The role name.
+ * @returns The prefix a role name must start with for the runner to assume it.
  */
 export function runRolePrefix(roleName: string): string {
   const at = roleName.indexOf(WORKSPACE_MARKER);
@@ -160,7 +192,12 @@ export function runRolePrefix(roleName: string): string {
   return roleName.slice(0, at + WORKSPACE_MARKER.length);
 }
 
-/** The role name an ARN points at, or null when it is not a role ARN. */
+/**
+ * The role name an ARN points at, or null when it is not a role ARN.
+ *
+ * @param arn - The ARN.
+ * @returns The role name an ARN points at, or null when it is not a role ARN.
+ */
 export function roleNameFromArn(arn: string): string | null {
   const match = /^arn:aws:iam::\d{12}:role\/(?:.*\/)?([^/]+)$/.exec(arn.trim());
   return match?.[1] ?? null;
@@ -171,6 +208,10 @@ export function roleNameFromArn(arn: string): string | null {
  *
  * A shape check and a prefix check, both local: the first run is what proves
  * the role exists and trusts the runner.
+ *
+ * @param arn - The ARN.
+ * @param setup - The setup to render.
+ * @returns Why a role ARN would not work for this workspace, or null when it would.
  */
 export function runRoleArnProblem(
   arn: string,
@@ -191,7 +232,12 @@ export function runRoleArnProblem(
 export const ADMINISTRATOR_POLICY_ARN =
   'arn:aws:iam::aws:policy/AdministratorAccess';
 
-/** Every principal the trust policy names, falling back to the first alone. */
+/**
+ * Every principal the trust policy names, falling back to the first alone.
+ *
+ * @param setup - The setup to render.
+ * @returns Every principal the trust policy names, falling back to the first alone.
+ */
 export function trustedPrincipals(setup: RunRoleSetup): string[] {
   const all = (setup.principal_arns ?? []).filter((arn) => arn !== '');
   if (all.length > 0) {
@@ -215,7 +261,12 @@ export interface TrustPolicy {
   Statement: TrustPolicyStatement[];
 }
 
-/** The trust policy the run role needs, as a document. */
+/**
+ * The trust policy the run role needs, as a document.
+ *
+ * @param setup - The setup to render.
+ * @returns The trust policy the run role needs, as a document.
+ */
 export function trustPolicy(setup: RunRoleSetup): TrustPolicy {
   return {
     Version: '2012-10-17',
@@ -231,12 +282,23 @@ export function trustPolicy(setup: RunRoleSetup): TrustPolicy {
   };
 }
 
-/** The trust policy as pretty printed JSON. */
+/**
+ * The trust policy as pretty printed JSON.
+ *
+ * @param setup - The setup to render.
+ * @returns The trust policy as pretty printed JSON.
+ */
 export function trustPolicyJson(setup: RunRoleSetup): string {
   return JSON.stringify(trustPolicy(setup), null, 2);
 }
 
-/** Indents every line after the first, for nesting a document in a snippet. */
+/**
+ * Indents every line after the first, for nesting a document in a snippet.
+ *
+ * @param text - The text.
+ * @param spaces - How many spaces to indent.
+ * @returns The indented text.
+ */
 function indent(text: string, spaces: number): string {
   const pad = ' '.repeat(spaces);
   return text
@@ -245,7 +307,12 @@ function indent(text: string, spaces: number): string {
     .join('\n');
 }
 
-/** A Terraform snippet creating the role with the trust policy. */
+/**
+ * A Terraform snippet creating the role with the trust policy.
+ *
+ * @param setup - The setup to render.
+ * @returns A Terraform snippet creating the role with the trust policy.
+ */
 export function terraformSnippet(setup: RunRoleSetup): string {
   return `resource "aws_iam_role" "webbpulse_terraform_run" {
   name               = "${setup.role_name}"
@@ -259,7 +326,12 @@ resource "aws_iam_role_policy_attachment" "webbpulse_terraform_run" {
 `;
 }
 
-/** A CloudFormation template creating the same role. */
+/**
+ * A CloudFormation template creating the same role.
+ *
+ * @param setup - The setup to render.
+ * @returns A CloudFormation template creating the same role.
+ */
 export function cloudFormationSnippet(setup: RunRoleSetup): string {
   return `AWSTemplateFormatVersion: "2010-09-09"
 Description: Run role for the WebbPulse Terraform workspace ${setup.external_id}
@@ -292,7 +364,12 @@ Outputs:
 `;
 }
 
-/** Two AWS CLI commands creating the role and attaching the policy. */
+/**
+ * Two AWS CLI commands creating the role and attaching the policy.
+ *
+ * @param setup - The setup to render.
+ * @returns Two AWS CLI commands creating the role and attaching the policy.
+ */
 export function awsCliSnippet(setup: RunRoleSetup): string {
   const document = JSON.stringify(trustPolicy(setup));
   return `aws iam create-role \\
@@ -320,7 +397,13 @@ export const SNIPPET_FORMATS: readonly {
   { id: 'trust', label: 'Trust policy', language: 'json' },
 ];
 
-/** The snippet for a format, with the workspace's values filled in. */
+/**
+ * The snippet for a format, with the workspace's values filled in.
+ *
+ * @param format - The format.
+ * @param setup - The setup to render.
+ * @returns The snippet for a format, with the workspace's values filled in.
+ */
 export function snippetFor(format: SnippetFormat, setup: RunRoleSetup): string {
   switch (format) {
     case 'terraform':
@@ -365,19 +448,34 @@ export const PERMISSIONS_CHOICES: readonly PermissionsChoice[] = [
   },
 ];
 
-/** An account id with the dashes and spaces the AWS console prints removed. */
+/**
+ * An account id with the dashes and spaces the AWS console prints removed.
+ *
+ * @param value - The value to check.
+ * @returns An account id with the dashes and spaces the AWS console prints removed.
+ */
 export function normalizeAccountId(value: string): string {
   return value.replace(/[\s-]/g, '');
 }
 
-/** Why an account id would be refused, or null when it is twelve digits. */
+/**
+ * Why an account id would be refused, or null when it is twelve digits.
+ *
+ * @param value - The value to check.
+ * @returns Why an account id would be refused, or null when it is twelve digits.
+ */
 export function accountIdProblem(value: string): string | null {
   return /^\d{12}$/.test(normalizeAccountId(value))
     ? null
     : 'Enter the 12 digit AWS account ID.';
 }
 
-/** The account id in a role ARN, or null when it is not a role ARN. */
+/**
+ * The account id in a role ARN, or null when it is not a role ARN.
+ *
+ * @param arn - The ARN.
+ * @returns The account id in a role ARN, or null when it is not a role ARN.
+ */
 export function accountIdFromArn(
   arn: string | null | undefined
 ): string | null {

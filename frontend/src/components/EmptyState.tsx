@@ -12,7 +12,11 @@ export interface EmptyStateProps {
   className?: string;
 }
 
-/** An empty list, said plainly. */
+/**
+ * An empty list, said plainly.
+ *
+ * @returns An empty list, said plainly.
+ */
 export function EmptyState({
   title,
   hint,

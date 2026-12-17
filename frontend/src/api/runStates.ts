@@ -19,12 +19,22 @@ const TERMINAL_STATES: readonly RunState[] = [
   'discarded',
 ];
 
-/** Whether the run is still moving, which is what polling is gated on. */
+/**
+ * Whether the run is still moving, which is what polling is gated on.
+ *
+ * @param state - The current state.
+ * @returns Whether the run is still moving, which is what polling is gated on.
+ */
 export function isActive(state: RunState): boolean {
   return ACTIVE_STATES.includes(state);
 }
 
-/** Whether the run has settled and will not change again. */
+/**
+ * Whether the run has settled and will not change again.
+ *
+ * @param state - The current state.
+ * @returns Whether the run has settled and will not change again.
+ */
 export function isTerminal(state: RunState): boolean {
   return TERMINAL_STATES.includes(state);
 }
@@ -35,6 +45,9 @@ export function isTerminal(state: RunState): boolean {
  * Only a plan that finished and is waiting on a person: a `plan_only` run has
  * nothing to confirm, and `planned` alone means the state machine has not
  * stored its confirmation task token yet.
+ *
+ * @param run - The run.
+ * @returns Whether confirming an apply is allowed.
  */
 export function canConfirm(run: Run): boolean {
   return run.status === 'awaiting_confirmation' && !run.plan_only;
@@ -52,6 +65,9 @@ const DISCARDABLE_STATES: readonly RunState[] = [
  * Discard throws away a plan nobody will apply, so it covers a run holding a
  * finished plan, whether or not the state machine has stored its confirmation
  * task token yet.
+ *
+ * @param run - The run.
+ * @returns Whether discarding is allowed.
  */
 export function canDiscard(run: Run): boolean {
   return DISCARDABLE_STATES.includes(run.status);
@@ -69,6 +85,9 @@ const CANCELLABLE_STATES: readonly RunState[] = [
  *
  * Cancel only stops a phase that is running or queued. A run holding a
  * finished plan is discarded instead.
+ *
+ * @param run - The run.
+ * @returns Whether cancelling is allowed.
  */
 export function canCancel(run: Run): boolean {
   return CANCELLABLE_STATES.includes(run.status);
@@ -92,7 +111,12 @@ const TONES: Record<RunState, RunTone> = {
   discarded: 'neutral',
 };
 
-/** The badge tone for a state. */
+/**
+ * The badge tone for a state.
+ *
+ * @param state - The current state.
+ * @returns The badge tone for a state.
+ */
 export function runTone(state: RunState): RunTone {
   return TONES[state];
 }
@@ -111,7 +135,12 @@ const LABELS: Record<RunState, string> = {
   discarded: 'Discarded',
 };
 
-/** The human label for a state. */
+/**
+ * The human label for a state.
+ *
+ * @param state - The current state.
+ * @returns The human label for a state.
+ */
 export function runStateLabel(state: RunState): string {
   return LABELS[state];
 }
@@ -121,12 +150,20 @@ export function runStateLabel(state: RunState): string {
  *
  * The apply phase once the run reached it, otherwise the plan, so opening a
  * run lands on the phase that is actually producing output.
+ *
+ * @param state - The current state.
+ * @returns Which phase's logs to show by default.
  */
 export function defaultPhase(state: RunState): 'plan' | 'apply' {
   return state === 'applying' || state === 'applied' ? 'apply' : 'plan';
 }
 
-/** Whether the run got far enough for an apply log stream to exist. */
+/**
+ * Whether the run got far enough for an apply log stream to exist.
+ *
+ * @param state - The current state.
+ * @returns Whether the run got far enough for an apply log stream to exist.
+ */
 export function hasApplyPhase(state: RunState): boolean {
   return state === 'applying' || state === 'applied';
 }
@@ -141,7 +178,12 @@ export type PhaseStatus =
   | 'cancelled'
   | 'discarded';
 
-/** The plan phase's status for a run, or `absent` for nothing to show. */
+/**
+ * The plan phase's status for a run, or `absent` for nothing to show.
+ *
+ * @param run - The run.
+ * @returns The plan phase's status for a run, or `absent` for nothing to show.
+ */
 export function planPhaseStatus(run: Run): PhaseStatus {
   switch (run.status) {
     case 'pending':
@@ -167,6 +209,9 @@ export function planPhaseStatus(run: Run): PhaseStatus {
  * A plan only run never applies, and a run that stopped during its plan has no
  * apply to show. Whether an errored or cancelled run got past its plan is read
  * from the plan counts, which the runner only reports once a plan finished.
+ *
+ * @param run - The run.
+ * @returns The apply phase's status for a run, or null when the run has no apply phase.
  */
 export function applyPhaseStatus(run: Run): PhaseStatus | null {
   if (run.plan_only) {
@@ -200,7 +245,12 @@ export function applyPhaseStatus(run: Run): PhaseStatus | null {
 /** The buckets a run list filters by. */
 export type RunGroup = 'attention' | 'errored' | 'running' | 'success';
 
-/** The filter bucket a run falls in, or null for one that was cancelled or discarded. */
+/**
+ * The filter bucket a run falls in, or null for one that was cancelled or discarded.
+ *
+ * @param run - The run.
+ * @returns The filter bucket a run falls in, or null for one that was cancelled or discarded.
+ */
 export function runGroup(run: Run): RunGroup | null {
   switch (run.status) {
     case 'awaiting_confirmation':

@@ -39,14 +39,24 @@ const PLANNED_STATES: readonly RunState[] = [
   'discarded',
 ];
 
-/** Whether any configuration version finished uploading. */
+/**
+ * Whether any configuration version finished uploading.
+ *
+ * @param versions - The versions to show.
+ * @returns Whether any configuration version finished uploading.
+ */
 export function hasUploadedVersion(
   versions: readonly ConfigVersion[]
 ): boolean {
   return versions.some((version) => version.status === 'uploaded');
 }
 
-/** Whether any run got as far as a plan. */
+/**
+ * Whether any run got as far as a plan.
+ *
+ * @param runs - The runs.
+ * @returns Whether any run got as far as a plan.
+ */
 export function hasPlannedRun(runs: readonly Run[]): boolean {
   return runs.some((run) => PLANNED_STATES.includes(run.status));
 }
@@ -58,6 +68,10 @@ export function hasPlannedRun(runs: readonly Run[]): boolean {
  * check leaves the step undone even after runs have planned through the role.
  * A run that produced a plan after the last check proves the runner assumed the
  * saved role, so it satisfies the step on its own.
+ *
+ * @param workspace - The workspace.
+ * @param runs - The runs.
+ * @returns Whether the workspace's account is connected, by the check or by a run.
  */
 export function isAccountConnected(
   workspace: Workspace,
@@ -75,12 +89,22 @@ export function isAccountConnected(
   );
 }
 
-/** The run still moving, if there is one, so the plan step can point at it. */
+/**
+ * The run still moving, if there is one, so the plan step can point at it.
+ *
+ * @param runs - The runs.
+ * @returns The run still moving, if there is one, so the plan step can point at it.
+ */
 export function activeRun(runs: readonly Run[]): Run | null {
   return runs.find((run) => isActive(run.status)) ?? null;
 }
 
-/** The most recently created uploaded version, which a first plan runs on. */
+/**
+ * The most recently created uploaded version, which a first plan runs on.
+ *
+ * @param versions - The versions to show.
+ * @returns The most recently created uploaded version, which a first plan runs on.
+ */
 export function latestUploadedVersion(
   versions: readonly ConfigVersion[]
 ): ConfigVersion | null {
@@ -102,6 +126,11 @@ export function latestUploadedVersion(
  * A step is done when satisfied. The first step not done is current, and every
  * later undone step is blocked, so the list always points at exactly one thing
  * to do next.
+ *
+ * @param workspace - The workspace.
+ * @param versions - The versions to show.
+ * @param runs - The runs.
+ * @returns The checklist for a workspace.
  */
 export function setupSteps(
   workspace: Workspace,
@@ -126,7 +155,12 @@ export function setupSteps(
   });
 }
 
-/** Whether every step is done, which is when the checklist goes away. */
+/**
+ * Whether every step is done, which is when the checklist goes away.
+ *
+ * @param steps - The steps.
+ * @returns Whether every step is done, which is when the checklist goes away.
+ */
 export function isSetupComplete(steps: readonly SetupStep[]): boolean {
   return steps.every((step) => step.status === 'done');
 }

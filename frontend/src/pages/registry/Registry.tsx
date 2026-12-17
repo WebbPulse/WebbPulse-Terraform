@@ -32,7 +32,11 @@ import { contract } from '../../api/contract';
 
 type RegistryTab = 'modules' | 'providers';
 
-/** The registry page, tabbed between modules and providers like HCP's. */
+/**
+ * The registry page, tabbed between modules and providers like HCP's.
+ *
+ * @returns The registry page, tabbed between modules and providers like HCP's.
+ */
 export function Registry(): React.ReactElement {
   const auth = useQueryAuth();
   const isAdmin = useIsAdmin();
@@ -120,7 +124,11 @@ export function Registry(): React.ReactElement {
   );
 }
 
-/** The table of providers, or an invitation to connect the first one. */
+/**
+ * The table of providers, or an invitation to connect the first one.
+ *
+ * @returns The table of providers, or an invitation to connect the first one.
+ */
 function ProviderTable({
   providers,
   connect,
@@ -189,7 +197,11 @@ function ProviderTable({
   );
 }
 
-/** The table of modules behind a filter, or an invitation to connect the first one. */
+/**
+ * The table of modules behind a filter, or an invitation to connect the first one.
+ *
+ * @returns The table of modules behind a filter, or an invitation to connect the first one.
+ */
 function ModuleTable({
   modules,
   filter,
@@ -308,7 +320,11 @@ function ModuleTable({
   );
 }
 
-/** The newest published version, flagged when a newer one is not published yet. */
+/**
+ * The newest published version, flagged when a newer one is not published yet.
+ *
+ * @returns The newest published version, flagged when a newer one is not published yet.
+ */
 function LatestVersion({
   latest,
   newest,
@@ -330,7 +346,11 @@ function LatestVersion({
   );
 }
 
-/** When the newest published version was published, or nothing. */
+/**
+ * When the newest published version was published, or nothing.
+ *
+ * @returns When the newest published version was published, or nothing.
+ */
 function PublishedAt({
   latest,
 }: {

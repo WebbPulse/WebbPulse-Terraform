@@ -102,6 +102,9 @@ export const API_BASE_URL = config.apiBaseUrl;
  * Identity mounts at `/api/auth` on the origin while the control plane's own
  * routes live under `/api/v1`, and `passthrough` leaves a root relative base
  * alone so the dev proxy keeps working.
+ *
+ * @param apiBaseUrl - The API base URL.
+ * @returns The origin the identity routes hang off, derived from the API base URL.
  */
 export function identityOriginFrom(apiBaseUrl: string): string {
   return packageIdentityOriginFrom(apiBaseUrl, { relativeAs: 'passthrough' });
@@ -144,7 +147,12 @@ export type StepUpWrapper = <TArgs extends unknown[], TResult>(
   fn: (...args: TArgs) => Promise<TResult>
 ) => (...args: TArgs) => Promise<TResult>;
 
-/** A query's set values only, so an unset filter is left off the URL. */
+/**
+ * A query's set values only, so an unset filter is left off the URL.
+ *
+ * @param query - The query filters.
+ * @returns A query's set values only, so an unset filter is left off the URL.
+ */
 function presentQuery(
   query: Record<string, string | number | null | undefined>
 ): Record<string, string | number> {
@@ -157,7 +165,12 @@ function presentQuery(
   return present;
 }
 
-/** The gate used while no step-up prompt is mounted: the call as it is. */
+/**
+ * The gate used while no step-up prompt is mounted: the call as it is.
+ *
+ * @param fn - The function to call.
+ * @returns The gate used while no step-up prompt is mounted: the call as it is.
+ */
 const passThrough: StepUpWrapper = (fn) => fn;
 
 /** Options for {@link TerraformApi}. */
@@ -224,6 +237,9 @@ export class TerraformApi {
    * Routes every step-up gated call through `gate`, the `withStepUp` of the one
    * mounted prompt, so a `STEP_UP_REQUIRED` refusal asks for a passkey, code or password and
    * replays the call once. Returns a function that detaches the gate again.
+   *
+   * @param gate - The `withStepUp` of the mounted prompt.
+   * @returns A function that detaches the gate again.
    */
   setStepUpGate(gate: StepUpWrapper): () => void {
     this.stepUpGate = gate;
@@ -234,7 +250,12 @@ export class TerraformApi {
     };
   }
 
-  /** Sends a step-up gated call through the mounted prompt, if there is one. */
+  /**
+   * Sends a step-up gated call through the mounted prompt, if there is one.
+   *
+   * @param call - The gated API call.
+   * @returns What the call resolved to.
+   */
   private sudo<T>(call: () => Promise<T>): Promise<T> {
     return this.stepUpGate(call)();
   }
@@ -244,12 +265,20 @@ export class TerraformApi {
    *
    * Exposed so `AuthProvider` shares the instance the API client refreshes
    * through, rather than a second one with its own token.
+   *
+   * @returns The auth client.
    */
   getAuthClient(): AuthClient<unknown> {
     return this.auth;
   }
 
-  /** Lists workspaces, optionally one project's, matching a search, in a sort. */
+  /**
+   * Lists workspaces, optionally one project's, matching a search, in a sort.
+   *
+   * @param options - Options for the call.
+   * @param query - The query filters.
+   * @returns Workspaces, optionally one project's, matching a search, in a sort.
+   */
   async listWorkspaces(
     options: RequestOptions = {},
     query: WorkspaceListQuery = {}
@@ -269,7 +298,12 @@ export class TerraformApi {
     return response.data;
   }
 
-  /** Lists every project, the default first. */
+  /**
+   * Lists every project, the default first.
+   *
+   * @param options - Options for the call.
+   * @returns Every project, the default first.
+   */
   async listProjects(options: RequestOptions = {}): Promise<ProjectList> {
     const response = await this.client.get('/projects', {
       ...options,
@@ -278,7 +312,13 @@ export class TerraformApi {
     return response.data;
   }
 
-  /** Reads one project. `prj-default` is the default project. */
+  /**
+   * Reads one project. `prj-default` is the default project.
+   *
+   * @param projectId - The project id.
+   * @param options - Options for the call.
+   * @returns One project.
+   */
   async getProject(
     projectId: string,
     options: RequestOptions = {}
@@ -290,7 +330,13 @@ export class TerraformApi {
     return response.data;
   }
 
-  /** Creates a project. Rejects with `PROJECT_NAME_TAKEN` for a name in use. */
+  /**
+   * Creates a project. Rejects with `PROJECT_NAME_TAKEN` for a name in use.
+   *
+   * @param body - The request body.
+   * @param options - Options for the call.
+   * @returns The created project.
+   */
   async createProject(
     body: ProjectCreate,
     options: RequestOptions = {}
@@ -302,7 +348,14 @@ export class TerraformApi {
     return response.data;
   }
 
-  /** Renames a project or changes its description. */
+  /**
+   * Renames a project or changes its description.
+   *
+   * @param projectId - The project id.
+   * @param body - The request body.
+   * @param options - Options for the call.
+   * @returns The updated project.
+   */
   async updateProject(
     projectId: string,
     body: ProjectUpdate,
@@ -316,7 +369,12 @@ export class TerraformApi {
     return response.data;
   }
 
-  /** Deletes an empty project. Rejects with `PROJECT_NOT_EMPTY` otherwise. */
+  /**
+   * Deletes an empty project. Rejects with `PROJECT_NOT_EMPTY` otherwise.
+   *
+   * @param projectId - The project id.
+   * @param options - Options for the call.
+   */
   async deleteProject(
     projectId: string,
     options: RequestOptions = {}
@@ -327,7 +385,13 @@ export class TerraformApi {
     );
   }
 
-  /** Creates a workspace. */
+  /**
+   * Creates a workspace.
+   *
+   * @param body - The request body.
+   * @param options - Options for the call.
+   * @returns The created workspace.
+   */
   async createWorkspace(
     body: WorkspaceCreate,
     options: RequestOptions = {}
@@ -339,7 +403,13 @@ export class TerraformApi {
     return response.data;
   }
 
-  /** Reads one workspace. */
+  /**
+   * Reads one workspace.
+   *
+   * @param workspaceId - The workspace id.
+   * @param options - Options for the call.
+   * @returns One workspace.
+   */
   async getWorkspace(
     workspaceId: string,
     options: RequestOptions = {}
@@ -351,7 +421,14 @@ export class TerraformApi {
     return response.data;
   }
 
-  /** Edits a workspace. */
+  /**
+   * Edits a workspace.
+   *
+   * @param workspaceId - The workspace id.
+   * @param body - The request body.
+   * @param options - Options for the call.
+   * @returns The updated workspace.
+   */
   async updateWorkspace(
     workspaceId: string,
     body: WorkspaceUpdate,
@@ -371,6 +448,9 @@ export class TerraformApi {
    * Deletes a workspace. A safe delete rejects with `WORKSPACE_MANAGES_RESOURCES`
    * while state tracks resources, and `force` skips that check. Either rejects
    * with `WORKSPACE_HAS_ACTIVE_RUN` while a run is unfinished.
+   *
+   * @param workspaceId - The workspace id.
+   * @param options - Options for the call.
    */
   async deleteWorkspace(
     workspaceId: string,
@@ -390,6 +470,10 @@ export class TerraformApi {
   /**
    * Reads whether the runner has assumed the workspace's run role, writing
    * nothing. Rejects with `RUN_ROLE_MISSING` when no role is set.
+   *
+   * @param workspaceId - The workspace id.
+   * @param options - Options for the call.
+   * @returns Whether the runner has assumed the workspace's run role, writing nothing.
    */
   async readRunRoleCheck(
     workspaceId: string,
@@ -405,6 +489,10 @@ export class TerraformApi {
   /**
    * The same answer as `readRunRoleCheck`, recorded on the workspace so the
    * workspace list shows it. Rejects with `RUN_ROLE_MISSING` when no role is set.
+   *
+   * @param workspaceId - The workspace id.
+   * @param options - Options for the call.
+   * @returns The same answer as `readRunRoleCheck`, recorded on the workspace so the workspace list shows it.
    */
   async checkRunRole(
     workspaceId: string,
@@ -421,6 +509,11 @@ export class TerraformApi {
   /**
    * Saves the role ARN derived from `body.account_id` and returns the AWS
    * CloudFormation quick create link that creates the role.
+   *
+   * @param workspaceId - The workspace id.
+   * @param body - The request body.
+   * @param options - Options for the call.
+   * @returns The saved role and its quick create link.
    */
   async startRunRoleQuickSetup(
     workspaceId: string,
@@ -437,7 +530,13 @@ export class TerraformApi {
     return response.data;
   }
 
-  /** Lists a workspace's variables. Sensitive ones carry no value. */
+  /**
+   * Lists a workspace's variables. Sensitive ones carry no value.
+   *
+   * @param workspaceId - The workspace id.
+   * @param options - Options for the call.
+   * @returns A workspace's variables.
+   */
   async listVariables(
     workspaceId: string,
     options: RequestOptions = {}
@@ -449,7 +548,15 @@ export class TerraformApi {
     return response.data;
   }
 
-  /** Creates or replaces one variable. */
+  /**
+   * Creates or replaces one variable.
+   *
+   * @param workspaceId - The workspace id.
+   * @param key - The key.
+   * @param body - The request body.
+   * @param options - Options for the call.
+   * @returns The saved variable.
+   */
   async putVariable(
     workspaceId: string,
     key: string,
@@ -466,7 +573,13 @@ export class TerraformApi {
     return response.data;
   }
 
-  /** Deletes one variable. */
+  /**
+   * Deletes one variable.
+   *
+   * @param workspaceId - The workspace id.
+   * @param key - The key.
+   * @param options - Options for the call.
+   */
   async deleteVariable(
     workspaceId: string,
     key: string,
@@ -480,7 +593,13 @@ export class TerraformApi {
     );
   }
 
-  /** Lists a workspace's notification configurations, each with its last delivery. */
+  /**
+   * Lists a workspace's notification configurations, each with its last delivery.
+   *
+   * @param workspaceId - The workspace id.
+   * @param options - Options for the call.
+   * @returns A workspace's notification configurations, each with its last delivery.
+   */
   async listNotificationConfigurations(
     workspaceId: string,
     options: RequestOptions = {}
@@ -492,7 +611,14 @@ export class TerraformApi {
     return response.data;
   }
 
-  /** Creates a notification configuration. Rejects with a 409 past 50 on one workspace. */
+  /**
+   * Creates a notification configuration. Rejects with a 409 past 50 on one workspace.
+   *
+   * @param workspaceId - The workspace id.
+   * @param body - The request body.
+   * @param options - Options for the call.
+   * @returns The created notification configuration.
+   */
   async createNotificationConfiguration(
     workspaceId: string,
     body: NotificationConfigurationCreate,
@@ -508,7 +634,15 @@ export class TerraformApi {
     return response.data;
   }
 
-  /** Edits a notification configuration. An absent field is unchanged. */
+  /**
+   * Edits a notification configuration. An absent field is unchanged.
+   *
+   * @param workspaceId - The workspace id.
+   * @param notificationId - The notification id.
+   * @param body - The request body.
+   * @param options - Options for the call.
+   * @returns The updated notification configuration.
+   */
   async updateNotificationConfiguration(
     workspaceId: string,
     notificationId: string,
@@ -525,7 +659,13 @@ export class TerraformApi {
     return response.data;
   }
 
-  /** Deletes a notification configuration. */
+  /**
+   * Deletes a notification configuration.
+   *
+   * @param workspaceId - The workspace id.
+   * @param notificationId - The notification id.
+   * @param options - Options for the call.
+   */
   async deleteNotificationConfiguration(
     workspaceId: string,
     notificationId: string,
@@ -542,6 +682,11 @@ export class TerraformApi {
   /**
    * Sends a test delivery now and returns its outcome. A receiver's refusal comes
    * back as a `failed` delivery, and a 429 carries `Retry-After`.
+   *
+   * @param workspaceId - The workspace id.
+   * @param notificationId - The notification id.
+   * @param options - Options for the call.
+   * @returns The test delivery's outcome.
    */
   async verifyNotificationConfiguration(
     workspaceId: string,
@@ -558,7 +703,13 @@ export class TerraformApi {
     return response.data;
   }
 
-  /** Lists a workspace's configuration versions. */
+  /**
+   * Lists a workspace's configuration versions.
+   *
+   * @param workspaceId - The workspace id.
+   * @param options - Options for the call.
+   * @returns A workspace's configuration versions.
+   */
   async listConfigVersions(
     workspaceId: string,
     options: RequestOptions = {}
@@ -573,6 +724,11 @@ export class TerraformApi {
   /**
    * Creates a configuration version and returns the presigned PUT to upload
    * its tarball to. The upload itself is {@link uploadConfigTarball}.
+   *
+   * @param workspaceId - The workspace id.
+   * @param body - The request body.
+   * @param options - Options for the call.
+   * @returns The configuration version and its upload URL.
    */
   async createConfigVersion(
     workspaceId: string,
@@ -587,7 +743,14 @@ export class TerraformApi {
     return response.data;
   }
 
-  /** Reads one configuration version, with the README the overview shows. */
+  /**
+   * Reads one configuration version, with the README the overview shows.
+   *
+   * @param workspaceId - The workspace id.
+   * @param configVersionId - The configuration version id.
+   * @param options - Options for the call.
+   * @returns One configuration version, with the README the overview shows.
+   */
   async getConfigVersion(
     workspaceId: string,
     configVersionId: string,
@@ -606,6 +769,10 @@ export class TerraformApi {
    * Naming a workspace returns all of its runs and answers 404 for a workspace
    * that does not exist. Omitting it returns one page of every workspace's runs;
    * `limit` and `cursor` apply only then, with `next_cursor` continuing the list.
+   *
+   * @param query - The query filters.
+   * @param options - Options for the call.
+   * @returns Runs, newest first, in one workspace or across every workspace.
    */
   async listRuns(
     query: RunListQuery = {},
@@ -632,7 +799,13 @@ export class TerraformApi {
     return response.data;
   }
 
-  /** Starts a run. */
+  /**
+   * Starts a run.
+   *
+   * @param body - The request body.
+   * @param options - Options for the call.
+   * @returns The started run.
+   */
   async createRun(
     body: RunCreate,
     options: RequestOptions = {}
@@ -644,7 +817,13 @@ export class TerraformApi {
     return response.data;
   }
 
-  /** Reads one run. */
+  /**
+   * Reads one run.
+   *
+   * @param runId - The run id.
+   * @param options - Options for the call.
+   * @returns One run.
+   */
   async getRun(runId: string, options: RequestOptions = {}): Promise<Run> {
     const response = await this.client.get(
       `/runs/${encodeURIComponent(runId)}`,
@@ -657,6 +836,11 @@ export class TerraformApi {
    * Confirms a planned run, which starts its apply, with an optional comment kept on the run.
    *
    * Not step-up gated: `runs:apply` on a live session is enough.
+   *
+   * @param runId - The run id.
+   * @param comment - The comment.
+   * @param options - Options for the call.
+   * @returns The confirmed run.
    */
   async confirmRun(
     runId: string,
@@ -671,7 +855,13 @@ export class TerraformApi {
     return response.data;
   }
 
-  /** Cancels a run in flight or not yet started. */
+  /**
+   * Cancels a run in flight or not yet started.
+   *
+   * @param runId - The run id.
+   * @param options - Options for the call.
+   * @returns The cancelled run.
+   */
   async cancelRun(runId: string, options: RequestOptions = {}): Promise<Run> {
     const response = await this.client.post(
       `/runs/${encodeURIComponent(runId)}/cancel`,
@@ -681,7 +871,14 @@ export class TerraformApi {
     return response.data;
   }
 
-  /** Discards a plan nobody will apply, with an optional comment kept on the run. */
+  /**
+   * Discards a plan nobody will apply, with an optional comment kept on the run.
+   *
+   * @param runId - The run id.
+   * @param comment - The comment.
+   * @param options - Options for the call.
+   * @returns The discarded run.
+   */
   async discardRun(
     runId: string,
     comment = '',
@@ -701,6 +898,10 @@ export class TerraformApi {
    * A 404 covers both an absent run and a run whose plan JSON has not been
    * uploaded yet, so a caller polling a run that is still planning treats it as
    * not ready rather than as a failure.
+   *
+   * @param runId - The run id.
+   * @param options - Options for the call.
+   * @returns One run's plan, summarised and redacted for the viewer.
    */
   async getRunPlan(
     runId: string,
@@ -722,6 +923,11 @@ export class TerraformApi {
    * `phase` is narrowed to {@link RunPhase}. The route declares it as a pattern
    * constrained string rather than a literal, so the generated query type is a
    * bare `string` and a caller could otherwise pass a phase the route rejects.
+   *
+   * @param runId - The run id.
+   * @param query - The query filters.
+   * @param options - Options for the call.
+   * @returns A page of a run's logs.
    */
   async getRunLogs(
     runId: string,
@@ -745,7 +951,12 @@ export class TerraformApi {
     return response.data;
   }
 
-  /** Reads whether this environment has a GitHub App. Admin only. */
+  /**
+   * Reads whether this environment has a GitHub App. Admin only.
+   *
+   * @param options - Options for the call.
+   * @returns Whether this environment has a GitHub App.
+   */
   async getGitHubApp(options: RequestOptions = {}): Promise<GitHubAppStatus> {
     const response = await this.client.get('/github/app', {
       ...options,
@@ -757,6 +968,10 @@ export class TerraformApi {
   /**
    * Issues a one-time state and the manifest to post to GitHub. Rejects with
    * `GITHUB_APP_ALREADY_CONFIGURED` when an App exists.
+   *
+   * @param body - The request body.
+   * @param options - Options for the call.
+   * @returns The state and the manifest.
    */
   async startGitHubManifest(
     body: ManifestStartRequest = {},
@@ -771,7 +986,13 @@ export class TerraformApi {
     return response.data;
   }
 
-  /** Exchanges the create callback's code, storing the App's credentials. */
+  /**
+   * Exchanges the create callback's code, storing the App's credentials.
+   *
+   * @param body - The request body.
+   * @param options - Options for the call.
+   * @returns The App's status once its credentials are stored.
+   */
   async convertGitHubManifest(
     body: ManifestConversionRequest,
     options: RequestOptions = {}
@@ -787,6 +1008,9 @@ export class TerraformApi {
    * Points the App's webhook at this API and sets its signing secret. Rejects
    * with `GITHUB_WEBHOOK_URL_MISSING` or `GITHUB_WEBHOOK_SECRET_MISSING` when
    * the environment lacks either.
+   *
+   * @param options - Options for the call.
+   * @returns The App's webhook configuration.
    */
   async syncGitHubWebhook(
     options: RequestOptions = {}
@@ -800,7 +1024,12 @@ export class TerraformApi {
     return response.data;
   }
 
-  /** Issues a one-time state and the App's install URL. */
+  /**
+   * Issues a one-time state and the App's install URL.
+   *
+   * @param options - Options for the call.
+   * @returns The state and the install URL.
+   */
   async startGitHubInstall(
     options: RequestOptions = {}
   ): Promise<InstallStart> {
@@ -813,7 +1042,13 @@ export class TerraformApi {
     return response.data;
   }
 
-  /** Records the installation the setup callback named, once GitHub confirms it. */
+  /**
+   * Records the installation the setup callback named, once GitHub confirms it.
+   *
+   * @param body - The request body.
+   * @param options - Options for the call.
+   * @returns The recorded installation.
+   */
   async recordGitHubInstallation(
     body: InstallationCallback,
     options: RequestOptions = {}
@@ -825,7 +1060,12 @@ export class TerraformApi {
     return response.data;
   }
 
-  /** Lists the stored installations. */
+  /**
+   * Lists the stored installations.
+   *
+   * @param options - Options for the call.
+   * @returns The stored installations.
+   */
   async listGitHubInstallations(
     options: RequestOptions = {}
   ): Promise<InstallationList> {
@@ -836,7 +1076,13 @@ export class TerraformApi {
     return response.data;
   }
 
-  /** Re-reads one installation from GitHub, dropping it when GitHub no longer has it. */
+  /**
+   * Re-reads one installation from GitHub, dropping it when GitHub no longer has it.
+   *
+   * @param installationId - The installation id.
+   * @param options - Options for the call.
+   * @returns One installation from GitHub, dropping it when GitHub no longer has it.
+   */
   async refreshGitHubInstallation(
     installationId: string,
     options: RequestOptions = {}
@@ -849,7 +1095,12 @@ export class TerraformApi {
     return response.data;
   }
 
-  /** Forgets one installation here. It stays installed on GitHub. */
+  /**
+   * Forgets one installation here. It stays installed on GitHub.
+   *
+   * @param installationId - The installation id.
+   * @param options - Options for the call.
+   */
   async removeGitHubInstallation(
     installationId: string,
     options: RequestOptions = {}
@@ -862,7 +1113,12 @@ export class TerraformApi {
     );
   }
 
-  /** Lists the caller's own API keys, newest first, revoked and expired ones included. */
+  /**
+   * Lists the caller's own API keys, newest first, revoked and expired ones included.
+   *
+   * @param options - Options for the call.
+   * @returns The caller's own API keys, newest first, revoked and expired ones included.
+   */
   async listApiKeys(options: RequestOptions = {}): Promise<ApiKeyList> {
     const response = await this.client.get('/api-keys', {
       ...options,
@@ -871,7 +1127,12 @@ export class TerraformApi {
     return response.data;
   }
 
-  /** Reads which legal documents the caller has accepted and which they still owe. */
+  /**
+   * Reads which legal documents the caller has accepted and which they still owe.
+   *
+   * @param options - Options for the call.
+   * @returns Which legal documents the caller has accepted and which they still owe.
+   */
   async getLegalAcceptance(
     options: RequestOptions = {}
   ): Promise<LegalAcceptanceStatus> {
@@ -885,6 +1146,10 @@ export class TerraformApi {
   /**
    * Records that the caller accepted these versions. Rejects with
    * `LEGAL_ACCEPTANCE_REQUIRED` when they are not the current ones.
+   *
+   * @param body - The request body.
+   * @param options - Options for the call.
+   * @returns The acceptance status after recording.
    */
   async acceptLegalDocuments(
     body: LegalAcceptanceCreate,
@@ -897,7 +1162,13 @@ export class TerraformApi {
     return response.data;
   }
 
-  /** Mints an API key. The response is the only time its plaintext is readable. */
+  /**
+   * Mints an API key. The response is the only time its plaintext is readable.
+   *
+   * @param body - The request body.
+   * @param options - Options for the call.
+   * @returns The new key, with its secret shown once.
+   */
   async createApiKey(
     body: ApiKeyCreate,
     options: RequestOptions = {}
@@ -911,7 +1182,13 @@ export class TerraformApi {
     return response.data;
   }
 
-  /** Revokes one API key by its id, returning it as it was. */
+  /**
+   * Revokes one API key by its id, returning it as it was.
+   *
+   * @param keyId - The key id.
+   * @param options - Options for the call.
+   * @returns The revoked key.
+   */
   async revokeApiKey(
     keyId: string,
     options: RequestOptions = {}
@@ -929,6 +1206,10 @@ export class TerraformApi {
    * Lists one page of the audit trail, newest first. Admin only.
    *
    * `next_cursor` continues the listing under the same filters.
+   *
+   * @param query - The query filters.
+   * @param options - Options for the call.
+   * @returns One page of the audit trail, newest first.
    */
   async listAuditEvents(
     query: AuditEventQuery = {},
@@ -942,7 +1223,13 @@ export class TerraformApi {
     return response.data;
   }
 
-  /** The audit trail under the same filters as CSV, at most 5000 rows. Admin only. */
+  /**
+   * The audit trail under the same filters as CSV, at most 5000 rows. Admin only.
+   *
+   * @param query - The query filters.
+   * @param options - Options for the call.
+   * @returns The audit trail under the same filters as CSV, at most 5000 rows.
+   */
   async exportAuditEvents(
     query: AuditExportQuery = {},
     options: RequestOptions = {}
@@ -955,7 +1242,13 @@ export class TerraformApi {
     return response.data;
   }
 
-  /** Lists the repositories one installation can reach. */
+  /**
+   * Lists the repositories one installation can reach.
+   *
+   * @param installationId - The installation id.
+   * @param options - Options for the call.
+   * @returns The repositories one installation can reach.
+   */
   async listGitHubRepositories(
     installationId: string,
     options: RequestOptions = {}
@@ -967,7 +1260,12 @@ export class TerraformApi {
     return response.data;
   }
 
-  /** Lists every private registry module with its versions. */
+  /**
+   * Lists every private registry module with its versions.
+   *
+   * @param options - Options for the call.
+   * @returns Every private registry module with its versions.
+   */
   async listModules(options: RequestOptions = {}): Promise<ModuleList> {
     const response = await this.client.get('/registry/modules', {
       ...options,
@@ -976,7 +1274,13 @@ export class TerraformApi {
     return response.data;
   }
 
-  /** Connects a module to a repository the GitHub App is installed on. */
+  /**
+   * Connects a module to a repository the GitHub App is installed on.
+   *
+   * @param body - The request body.
+   * @param options - Options for the call.
+   * @returns The connected module.
+   */
   async createModule(
     body: ModuleCreate,
     options: RequestOptions = {}
@@ -990,7 +1294,15 @@ export class TerraformApi {
     return response.data;
   }
 
-  /** Reads one module and every version of it. */
+  /**
+   * Reads one module and every version of it.
+   *
+   * @param namespace - The registry namespace.
+   * @param name - The name.
+   * @param provider - The provider.
+   * @param options - Options for the call.
+   * @returns One module and every version of it.
+   */
   async getModule(
     namespace: string,
     name: string,
@@ -1004,7 +1316,16 @@ export class TerraformApi {
     return response.data;
   }
 
-  /** Reads one version of a module with its documentation. */
+  /**
+   * Reads one version of a module with its documentation.
+   *
+   * @param namespace - The registry namespace.
+   * @param name - The name.
+   * @param provider - The provider.
+   * @param version - The version.
+   * @param options - Options for the call.
+   * @returns One version of a module with its documentation.
+   */
   async getModuleVersion(
     namespace: string,
     name: string,
@@ -1019,7 +1340,15 @@ export class TerraformApi {
     return response.data;
   }
 
-  /** Queues an import of every semantic version tag in the module's repository. */
+  /**
+   * Queues an import of every semantic version tag in the module's repository.
+   *
+   * @param namespace - The registry namespace.
+   * @param name - The name.
+   * @param provider - The provider.
+   * @param options - Options for the call.
+   * @returns The queued import.
+   */
   async resyncModule(
     namespace: string,
     name: string,
@@ -1034,7 +1363,14 @@ export class TerraformApi {
     return response.data;
   }
 
-  /** Removes a module with every version. Configurations pinned to it stop resolving. */
+  /**
+   * Removes a module with every version. Configurations pinned to it stop resolving.
+   *
+   * @param namespace - The registry namespace.
+   * @param name - The name.
+   * @param provider - The provider.
+   * @param options - Options for the call.
+   */
   async deleteModule(
     namespace: string,
     name: string,
@@ -1046,7 +1382,12 @@ export class TerraformApi {
     );
   }
 
-  /** Lists every private registry provider with its versions. */
+  /**
+   * Lists every private registry provider with its versions.
+   *
+   * @param options - Options for the call.
+   * @returns Every private registry provider with its versions.
+   */
   async listProviders(options: RequestOptions = {}): Promise<ProviderList> {
     const response = await this.client.get('/registry/providers', {
       ...options,
@@ -1055,7 +1396,13 @@ export class TerraformApi {
     return response.data;
   }
 
-  /** Connects a provider to a repository the GitHub App is installed on. */
+  /**
+   * Connects a provider to a repository the GitHub App is installed on.
+   *
+   * @param body - The request body.
+   * @param options - Options for the call.
+   * @returns The connected provider.
+   */
   async createProvider(
     body: ProviderCreate,
     options: RequestOptions = {}
@@ -1069,7 +1416,14 @@ export class TerraformApi {
     return response.data;
   }
 
-  /** Reads one provider and every version of it. */
+  /**
+   * Reads one provider and every version of it.
+   *
+   * @param namespace - The registry namespace.
+   * @param type - The type.
+   * @param options - Options for the call.
+   * @returns One provider and every version of it.
+   */
   async getProvider(
     namespace: string,
     type: string,
@@ -1082,7 +1436,14 @@ export class TerraformApi {
     return response.data;
   }
 
-  /** Queues an import of every release in the provider's repository. */
+  /**
+   * Queues an import of every release in the provider's repository.
+   *
+   * @param namespace - The registry namespace.
+   * @param type - The type.
+   * @param options - Options for the call.
+   * @returns The queued import.
+   */
   async resyncProvider(
     namespace: string,
     type: string,
@@ -1096,7 +1457,13 @@ export class TerraformApi {
     return response.data;
   }
 
-  /** Removes a provider with every version. Configurations requiring it stop installing. */
+  /**
+   * Removes a provider with every version. Configurations requiring it stop installing.
+   *
+   * @param namespace - The registry namespace.
+   * @param type - The type.
+   * @param options - Options for the call.
+   */
   async deleteProvider(
     namespace: string,
     type: string,
@@ -1107,7 +1474,13 @@ export class TerraformApi {
     );
   }
 
-  /** Approves a `terraform login` request and returns the loopback redirect. */
+  /**
+   * Approves a `terraform login` request and returns the loopback redirect.
+   *
+   * @param body - The request body.
+   * @param options - Options for the call.
+   * @returns The loopback redirect.
+   */
   async createTerraformLoginAuthorization(
     body: LoginAuthorizationCreate,
     options: RequestOptions = {}
@@ -1122,12 +1495,25 @@ export class TerraformApi {
   }
 }
 
-/** The API path of one provider. */
+/**
+ * The API path of one provider.
+ *
+ * @param namespace - The registry namespace.
+ * @param type - The type.
+ * @returns The API path of one provider.
+ */
 function providerPath(namespace: string, type: string): string {
   return `/registry/providers/${[namespace, type].map(encodeURIComponent).join('/')}`;
 }
 
-/** The API path of one module. */
+/**
+ * The API path of one module.
+ *
+ * @param namespace - The registry namespace.
+ * @param name - The name.
+ * @param provider - The provider.
+ * @returns The API path of one module.
+ */
 function modulePath(namespace: string, name: string, provider: string): string {
   return `/registry/modules/${[namespace, name, provider].map(encodeURIComponent).join('/')}`;
 }
@@ -1141,6 +1527,9 @@ function modulePath(namespace: string, name: string, provider: string): string {
  *
  * Every header the API returned is sent verbatim. They are signed into the
  * URL, so dropping or changing one makes S3 reject the PUT.
+ *
+ * @param upload - The upload.
+ * @param file - The file.
  */
 export async function uploadConfigTarball(
   upload: ConfigVersionUpload,

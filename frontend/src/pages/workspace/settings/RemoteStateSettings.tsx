@@ -13,12 +13,23 @@ import { ErrorNotice, INPUT_CLASS } from '../../../components';
 import { WORKSPACES_KEY } from '../../Workspaces';
 import { contract } from '../../../api/contract';
 
-/** The consumers a workspace names, sorted so two lists compare by value. */
+/**
+ * The consumers a workspace names, sorted so two lists compare by value.
+ *
+ * @param workspace - The workspace.
+ * @returns The consumers a workspace names, sorted so two lists compare by value.
+ */
 function consumersOf(workspace: Workspace): string[] {
   return [...(workspace.remote_state_consumer_ids ?? [])].sort();
 }
 
-/** Whether two sorted id lists hold the same ids. */
+/**
+ * Whether two sorted id lists hold the same ids.
+ *
+ * @param left - The left-hand value.
+ * @param right - The right-hand value.
+ * @returns Whether two sorted id lists hold the same ids.
+ */
 function sameIds(left: string[], right: string[]): boolean {
   return (
     left.length === right.length &&
@@ -26,7 +37,11 @@ function sameIds(left: string[], right: string[]): boolean {
   );
 }
 
-/** The remote state sharing form on the general settings page. */
+/**
+ * The remote state sharing form on the general settings page.
+ *
+ * @returns The remote state sharing form on the general settings page.
+ */
 export function RemoteStateSettings({
   workspace,
   queryKey,

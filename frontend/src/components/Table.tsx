@@ -10,7 +10,11 @@ export interface TableProps {
   label?: string;
 }
 
-/** A table inside a rounded border, with a muted header row. */
+/**
+ * A table inside a rounded border, with a muted header row.
+ *
+ * @returns A table inside a rounded border, with a muted header row.
+ */
 export function Table({
   children,
   className = '',
@@ -27,7 +31,11 @@ export function Table({
   );
 }
 
-/** A header cell. */
+/**
+ * A header cell.
+ *
+ * @returns A header cell.
+ */
 export function Th({
   className = '',
   children,
@@ -44,7 +52,11 @@ export function Th({
   );
 }
 
-/** A body cell. */
+/**
+ * A body cell.
+ *
+ * @returns A body cell.
+ */
 export function Td({
   className = '',
   children,
@@ -63,7 +75,11 @@ export interface TrProps {
   className?: string;
 }
 
-/** A body row with the divider and hover every list shares. */
+/**
+ * A body row with the divider and hover every list shares.
+ *
+ * @returns A body row with the divider and hover every list shares.
+ */
 export function Tr({ children, className = '' }: TrProps): React.ReactElement {
   return (
     <tr

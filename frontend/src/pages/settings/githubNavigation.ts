@@ -5,6 +5,9 @@
  *
  * GitHub reads the manifest from a `manifest` form field on a top level POST, so
  * this builds that form and submits it rather than calling `fetch`.
+ *
+ * @param actionUrl - The action URL.
+ * @param manifest - The manifest.
  */
 export function postManifest(
   actionUrl: string,
@@ -23,7 +26,11 @@ export function postManifest(
   form.submit();
 }
 
-/** Sends the browser to a GitHub URL, such as the App's install page. */
+/**
+ * Sends the browser to a GitHub URL, such as the App's install page.
+ *
+ * @param url - The URL.
+ */
 export function goTo(url: string): void {
   window.location.assign(url);
 }
