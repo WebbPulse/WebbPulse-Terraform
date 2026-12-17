@@ -1,7 +1,7 @@
 /** Account security: manage passkeys, turn an authenticator app on or off and replace its recovery codes. */
 
 import { Button, Field } from '@webbpulse/ui';
-import { useMemo, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import type { AuthClient } from '@webbpulse/auth';
 import { useTotpPanel } from '@webbpulse/auth/panels';
 import { useAuthClient } from '@webbpulse/auth/react';
@@ -21,6 +21,7 @@ export const REASON_FALLBACKS: Readonly<Record<string, string>> = {
   'no-pending-enrolment':
     'That setup is no longer pending. Start again for a new key.',
   'rate-limited': 'Too many attempts. Wait a few minutes and try again.',
+  'request-failed': 'That request could not be completed. Try again.',
   unavailable: 'Authenticator apps are not available on this deployment.',
 };
 
@@ -65,29 +66,44 @@ function isRefusal(outcome: { ok: boolean }): outcome is Refusal {
 }
 
 /**
- * Runs one MFA call, giving a refusal or a thrown error a sentence to show.
+ * Runs one MFA call, giving any refusal a sentence to show. A failed request
+ * resolves to a `request-failed` refusal; only an ended session throws.
  *
  * @param call - The MFA call to run.
- * @returns The call's outcome, with a sentence on any refusal or failure.
+ * @returns The call's outcome, with a sentence on any refusal.
  */
 async function described<T extends { ok: boolean }>(
   call: () => Promise<T>
 ): Promise<T> {
-  try {
-    const outcome = await call();
-    if (!isRefusal(outcome)) {
-      return outcome;
-    }
-    return { ...outcome, message: refusalMessage(outcome) };
-  } catch {
-    const failed: Refusal = {
-      ok: false,
-      reason: 'failed',
-      message: 'That request could not be completed. Try again.',
-    };
-    // eslint-disable-next-line @typescript-eslint/consistent-type-assertions -- the auth outcome unions have no transport failure variant, and reusing 'unavailable' would tell the panel MFA is off
-    return failed as unknown as T;
-  }
+  const outcome = await call();
+  return isRefusal(outcome)
+    ? { ...outcome, message: refusalMessage(outcome) }
+    : outcome;
+}
+
+/** The sentence shown when an MFA call throws because the session is over. */
+const SESSION_ENDED_MESSAGE =
+  'Your session has ended. Sign in again to continue.';
+
+/**
+ * Runs MFA panel actions so one that throws, which only an ended session or a
+ * rejected token does now, shows a sentence instead of rejecting unhandled.
+ *
+ * @returns The sentence from the last action that threw, or null, and `settle`,
+ * which runs an action and records that sentence if it throws.
+ */
+function useSettledActions(): {
+  thrown: string | null;
+  settle: (action: () => Promise<void>) => void;
+} {
+  const [thrown, setThrown] = useState<string | null>(null);
+  const settle = useCallback((action: () => Promise<void>): void => {
+    setThrown(null);
+    action().catch(() => {
+      setThrown(SESSION_ENDED_MESSAGE);
+    });
+  }, []);
+  return { thrown, settle };
 }
 
 /**
@@ -308,7 +324,9 @@ export function Security(): React.ReactElement {
       saved: 'The authenticator app is on. Sign-in now asks for a code.',
     },
   });
-  const { factor, step, prompt, code, busy, error, notice, setCode } = totp;
+  const { factor, step, prompt, code, busy, notice, setCode } = totp;
+  const { thrown, settle } = useSettledActions();
+  const error = totp.error ?? thrown;
 
   const status =
     factor === 'enabled'
@@ -359,7 +377,9 @@ export function Security(): React.ReactElement {
             busy={busy}
             code={code}
             onCodeChange={setCode}
-            onSubmit={() => void totp.activate()}
+            onSubmit={() => {
+              settle(totp.activate);
+            }}
             onCancel={totp.reset}
           />
         </div>
@@ -371,7 +391,9 @@ export function Security(): React.ReactElement {
           busy={busy}
           code={code}
           onCodeChange={setCode}
-          onSubmit={() => void totp.disable()}
+          onSubmit={() => {
+            settle(totp.disable);
+          }}
           onCancel={totp.reset}
         />
       ) : prompt === 'regenerate' ? (
@@ -382,7 +404,9 @@ export function Security(): React.ReactElement {
           busy={busy}
           code={code}
           onCodeChange={setCode}
-          onSubmit={() => void totp.regenerate()}
+          onSubmit={() => {
+            settle(totp.regenerate);
+          }}
           onCancel={totp.reset}
         />
       ) : (
@@ -391,7 +415,9 @@ export function Security(): React.ReactElement {
             busyLabel="Working"
             variant="primary"
             loading={busy}
-            onClick={() => void totp.enrol()}
+            onClick={() => {
+              settle(totp.enrol);
+            }}
           >
             Set up an authenticator app
           </Button>

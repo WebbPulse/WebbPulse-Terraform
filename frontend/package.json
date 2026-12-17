@@ -21,9 +21,9 @@
     "test:run": "vitest run"
   },
   "dependencies": {
-    "@webbpulse/api-client": "0.30.0",
+    "@webbpulse/api-client": "0.31.0",
     "@webbpulse/app-shell": "0.2.0",
-    "@webbpulse/auth": "0.42.1",
+    "@webbpulse/auth": "0.43.0",
     "@webbpulse/config": ">=0.14.0 <1",
     "@webbpulse/discovery": "0.14.0",
     "@webbpulse/qrcode": ">=0.13.0 <1",
@@ -45,7 +45,7 @@
     "@vitejs/plugin-react": "^6.3.1",
     "@vitejs/plugin-react-swc": "^4.3.3",
     "@vitest/coverage-v8": "^5.1.2",
-    "@webbpulse/eslint-config": "0.17.0",
+    "@webbpulse/eslint-config": "^0.17.0",
     "@webbpulse/tsconfig": ">=0.13.0 <1",
     "eslint": "^10.10.0",
     "eslint-config-prettier": "^10.1.9",

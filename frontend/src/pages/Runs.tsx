@@ -8,6 +8,9 @@ import { api } from '../api';
 import { readRunHistoryPage } from '../api/runHistory';
 import { ErrorNotice, PageHeader, RunList } from '../components';
 
+/** How often page one of the run list is read again, in milliseconds. */
+const RUNS_REFRESH_MS = 10_000;
+
 /**
  * Checks the value the workspace names query holds.
  *
@@ -47,7 +50,8 @@ async function listWorkspaceNames(
 }
 
 /**
- * The runs page: the newest page of runs first, and more on request.
+ * The runs page: the newest page of runs first, and more on request. Page one
+ * is read again every ten seconds so new runs and state changes show up.
  *
  * @returns The runs page.
  */
@@ -61,6 +65,8 @@ export function Runs(): React.ReactElement {
   const runs = usePagedList({
     queryKey: ['runs'],
     fetchPage: readRunHistoryPage,
+    refetchInterval: RUNS_REFRESH_MS,
+    getKey: (run) => run.run_id,
   });
 
   return (

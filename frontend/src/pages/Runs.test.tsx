@@ -1,6 +1,6 @@
-import { screen, within } from '@testing-library/react';
+import { act, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { aListedWorkspace, aRun } from '../test-helpers/fixtures';
 import {
@@ -223,6 +223,62 @@ describe('Runs', () => {
     expect(
       screen.queryByRole('button', { name: 'Load more' })
     ).not.toBeInTheDocument();
+  });
+
+  describe('refresh', () => {
+    beforeEach(() => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it('re-reads page one every ten seconds, puts new runs on top and keeps the loaded pages', async () => {
+      apiMock.listRuns
+        .mockResolvedValueOnce({
+          items: [aRun('planning', { run_id: 'run-2', message: 'Newest run' })],
+          next_cursor: 'run-2',
+        })
+        .mockResolvedValueOnce({
+          items: [aRun('errored', { run_id: 'run-1', message: 'Older run' })],
+          next_cursor: 'run-1',
+        })
+        .mockResolvedValue({
+          items: [
+            aRun('planning', { run_id: 'run-3', message: 'Brand new run' }),
+            aRun('applied', { run_id: 'run-2', message: 'Newest run' }),
+          ],
+          next_cursor: 'run-2',
+        });
+
+      renderWithAuth(<Runs />, signedInAuthClient());
+      expect(await screen.findByText('Newest run')).toBeInTheDocument();
+      await userEvent.click(screen.getByRole('button', { name: 'Load more' }));
+      expect(await screen.findByText('Older run')).toBeInTheDocument();
+      expect(apiMock.listRuns).toHaveBeenCalledTimes(2);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10_000);
+      });
+
+      await waitFor(() => {
+        expect(screen.getByText('Brand new run')).toBeInTheDocument();
+      });
+      const rows = screen.getAllByRole('listitem');
+      expect(rows).toHaveLength(3);
+      expect(rows[0]).toHaveTextContent('Brand new run');
+      expect(rows[1]).toHaveTextContent('Newest run');
+      expect(
+        within(rows[1] as HTMLElement).getByTestId('run-state-badge')
+      ).toHaveAttribute('data-state', 'applied');
+      expect(rows[2]).toHaveTextContent('Older run');
+      const refreshCall = apiMock.listRuns.mock.calls[2]?.[0];
+      expect(refreshCall).not.toHaveProperty('cursor');
+      expect(
+        screen.getByRole('button', { name: 'Load more' })
+      ).toBeInTheDocument();
+    });
   });
 
   it('offers no Load more when the first page is the last', async () => {
