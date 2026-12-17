@@ -1,6 +1,12 @@
 """The tag consumer: a semantic version tag push publishing that version of each connected module.
 
-The webhook route queues a `module_tag` message for a push of `vX.Y.Z` or `X.Y.Z`.
+The webhook route queues a `module_tag` message for a push of `vX.Y.Z`. Only a
+`v`-prefixed tag publishes, since that is the namespace the tag ruleset protects,
+and only when the tagged commit is on the repository's default branch, so a tag
+pushed on an unmerged commit publishes nothing. Either refusal is logged as
+`registry.tag.refused` and acknowledged; a fault asking GitHub about the commit
+raises so the message is retried, and nothing publishes meanwhile.
+
 For every module connected to the repository, the version row is claimed
 `pending`, the archive at the tag's commit is read through the App's installation
 token, repacked with the module at its root, stored under `registry/modules/` and
@@ -28,13 +34,13 @@ import boto3
 import httpx
 from boto3.dynamodb.conditions import Attr
 from webbpulse.dynamodb import ConditionFailed, now_iso
-from webbpulse.integrations.github import GitHubAppClient, GitHubNotConfigured
+from webbpulse.integrations.github import GitHubAppClient, GitHubError, GitHubNotConfigured
 
 from app.common.composition.settings import Settings, get_settings
 from app.common.db import repositories
 from app.common.github.archive import download_tarball
 from app.common.github.loader import github_app_settings
-from app.common.github.webhooks import TAG_KIND, parse_tag_message
+from app.common.github.webhooks import TAG_KIND, module_tag_version, parse_tag_message
 from app.domains.registry import service
 from app.domains.registry.archive import InvalidModuleArchive, repack
 from app.domains.registry.schemas.registry import MAX_MODULE_BYTES
@@ -53,6 +59,60 @@ MAX_ARCHIVE_BYTES: Final = 200_000_000
 in the function's temporary storage."""
 
 SKIPPED: Final = "skipped"
+REFUSED_EVENT: Final = "registry.tag.refused"
+ON_DEFAULT_BRANCH: Final = frozenset({"behind", "identical"})
+"""The compare statuses of `default_branch...sha` that put the commit on the default branch."""
+
+
+class AncestryUnavailableError(Exception):
+    """GitHub did not say whether the tagged commit is on the default branch, so SQS retries."""
+
+
+def _default_branch(app: GitHubAppClient, message: Mapping[str, Any]) -> str | None:
+    """The default branch of the tagged repository as the App's installation sees it.
+
+    Args:
+        app: The App client the installation token comes from.
+        message: The tag message naming the repository and installation.
+
+    Returns:
+        The branch name, or `None` when the installation no longer lists the repository.
+    """
+    listed = app.list_installation_repositories(message["installation_id"])
+    for item in listed:
+        if str(item.get("id") or "") == str(message["repository_id"]):
+            branch = item.get("default_branch")
+            return str(branch) if branch else None
+    return None
+
+
+def ancestry(app: GitHubAppClient, message: Mapping[str, Any]) -> tuple[str | None, str]:
+    """Where the tagged commit stands against the repository's default branch.
+
+    Args:
+        app: The App client the installation token comes from.
+        message: The tag message naming the repository, installation and commit.
+
+    Returns:
+        The default branch and the compare status of `default_branch...sha`, the
+        commit being on the branch only when the status is in `ON_DEFAULT_BRANCH`.
+        With no default branch known the branch is `None` and the status empty.
+
+    Raises:
+        AncestryUnavailableError: The API refused or did not answer.
+    """
+    repository = str(message["repo"])
+    try:
+        branch = _default_branch(app, message)
+        if branch is None:
+            return None, ""
+        comparison = app.compare_commits(
+            repository, branch, str(message["sha"]), installation_id=message["installation_id"]
+        )
+    except (GitHubError, ValueError) as error:
+        msg = f"comparing the tagged commit of {repository} with its default branch failed: {error}"
+        raise AncestryUnavailableError(msg) from error
+    return branch, comparison.status
 
 
 def http_client() -> httpx.Client:
@@ -211,18 +271,34 @@ def handle_record(record: Mapping[str, Any], *, settings: Settings | None = None
     """Publish the tagged version of every module connected to the repository, or only the one it names.
 
     Returns each module address against its outcome; a repository with no
-    connected module, or an environment with no App, publishes nothing.
+    connected module, an environment with no App, a tag without the `v` prefix and
+    a commit off the default branch all publish nothing.
+
+    Args:
+        record: The SQS record carrying the `module_tag` message.
+        settings: The settings to run under, the process's own when `None`.
+
+    Returns:
+        Each module address against `published`, `failed` or `skipped`.
 
     Raises:
         MalformedDeliveryError: The body is not a `module_tag` message.
+        AncestryUnavailableError: GitHub did not say whether the commit is on the
+            default branch, so SQS retries.
         TarballUnavailableError: GitHub did not hand over the archive, so SQS retries.
     """
     resolved = settings or get_settings()
     message = parse_tag_message(record)
+    extra = {"delivery": message["delivery"], "repository": message["repo"], "tag": message["tag"]}
+    if module_tag_version(str(message["tag"])) != str(message["version"]):
+        _log.warning(
+            "Refused a tag outside the v namespace.",
+            extra={"event": REFUSED_EVENT, "reason": "unprefixed_tag", "sha": message["sha"], **extra},
+        )
+        return {}
     modules = service.connected_modules(str(message["repository_id"]), settings=resolved)
     if message.get("module"):
         modules = [row for row in modules if str(row["pk"]) == str(message["module"])]
-    extra = {"delivery": message["delivery"], "repository": message["repo"], "tag": message["tag"]}
     if not modules:
         _log.info(
             "No module is connected to the tagged repository.", extra={"event": "registry.tag.unconnected", **extra}
@@ -235,10 +311,42 @@ def handle_record(record: Mapping[str, Any], *, settings: Settings | None = None
         return {}
     outcomes: dict[str, str] = {}
     with http_client() as http, GitHubAppClient.from_settings(credentials, client=http) as app:
+        try:
+            branch, status = ancestry(app, message)
+        except AncestryUnavailableError:
+            _log.warning(
+                "Could not confirm the tagged commit is on the default branch.",
+                extra={"event": "registry.tag.ancestry_unavailable", "sha": message["sha"], **extra},
+            )
+            raise
+        if status not in ON_DEFAULT_BRANCH:
+            _log.warning(
+                "Refused a tag on a commit off the default branch.",
+                extra={
+                    "event": REFUSED_EVENT,
+                    "reason": "not_on_default_branch",
+                    "sha": message["sha"],
+                    "default_branch": branch,
+                    "comparison": status,
+                    **extra,
+                },
+            )
+            return {}
         for module in sorted(modules, key=lambda row: str(row["pk"])):
             address = f"{module['namespace']}/{module['name']}/{module['provider']}"
             outcomes[address] = publish(module, message, app, settings=resolved)
     return outcomes
 
 
-__all__ = ["KIND", "MAX_ARCHIVE_BYTES", "SKIPPED", "handle_record", "http_client", "publish"]
+__all__ = [
+    "KIND",
+    "MAX_ARCHIVE_BYTES",
+    "ON_DEFAULT_BRANCH",
+    "REFUSED_EVENT",
+    "SKIPPED",
+    "AncestryUnavailableError",
+    "ancestry",
+    "handle_record",
+    "http_client",
+    "publish",
+]

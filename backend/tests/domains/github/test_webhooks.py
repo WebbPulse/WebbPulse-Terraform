@@ -353,10 +353,10 @@ def test_a_semver_tag_push_goes_to_the_registry_queue(client, queue, registry_qu
 
 @pytest.mark.parametrize(
     ("ref", "version"),
-    [("refs/tags/1.0.0", "1.0.0"), ("refs/tags/v2.0.0-rc.1", "2.0.0-rc.1"), ("refs/tags/v0.10.3", "0.10.3")],
+    [("refs/tags/v1.0.0", "1.0.0"), ("refs/tags/v2.0.0-rc.1", "2.0.0-rc.1"), ("refs/tags/v0.10.3", "0.10.3")],
 )
-def test_version_tags_with_and_without_the_v_publish(ref, version):
-    """`vX.Y.Z` and `X.Y.Z` both name a version, prereleases included."""
+def test_v_prefixed_version_tags_publish(ref, version):
+    """`vX.Y.Z` names a version, prereleases included."""
     message = tag_message("push", "d-1", push(ref=ref))
     assert message is not None
     assert message["version"] == version
@@ -364,10 +364,18 @@ def test_version_tags_with_and_without_the_v_publish(ref, version):
 
 @pytest.mark.parametrize(
     "ref",
-    ["refs/tags/release-1", "refs/tags/v1.0", "refs/tags/v01.0.0", "refs/tags/latest", "refs/heads/v1.0.0"],
+    [
+        "refs/tags/release-1",
+        "refs/tags/v1.0",
+        "refs/tags/v01.0.0",
+        "refs/tags/latest",
+        "refs/heads/v1.0.0",
+        "refs/tags/2.99.0",
+        "refs/tags/1.0.0-rc.1",
+    ],
 )
 def test_other_refs_are_not_versions(ref):
-    """Anything but a semantic version tag publishes nothing."""
+    """Anything but a `v`-prefixed semantic version tag publishes nothing, a bare `X.Y.Z` included."""
     assert tag_message("push", "d-1", push(ref=ref)) is None
 
 

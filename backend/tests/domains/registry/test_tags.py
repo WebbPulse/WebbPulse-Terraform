@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+import logging
 import tarfile
 
 import boto3
@@ -25,6 +26,11 @@ def _row(settings, version: str) -> dict:
     """The stored version row."""
     key = {"pk": service.module_pk("WebbPulse", "example", "aws"), "sk": service.version_sk(version)}
     return repositories.registry(settings).get(key) or {}
+
+
+def _refusals(caplog: pytest.LogCaptureFixture) -> list[logging.LogRecord]:
+    """The structured refusals the consumer logged."""
+    return [record for record in caplog.records if getattr(record, "event", "") == tags.REFUSED_EVENT]
 
 
 def _members(settings, version: str) -> list[str]:
@@ -51,10 +57,70 @@ def test_a_tag_publishes_the_module_at_its_root(publish, github, settings):
 
 
 @pytest.mark.usefixtures("module")
-def test_a_bare_version_tag_publishes_too(publish, settings):
-    """`1.2.3` is as good a tag as `v1.2.3`."""
-    assert publish("1.2.3", prefix="") == {ADDRESS: "published"}
-    assert _row(settings, "1.2.3")["tag"] == "1.2.3"
+def test_a_bare_version_tag_publishes_nothing(publish, github, settings, caplog):
+    """`2.99.0` sits outside the protected `v` namespace, so it is refused and logged."""
+    caplog.set_level(logging.WARNING, logger=tags.__name__)
+
+    assert publish("2.99.0", prefix="") == {}
+
+    assert _row(settings, "2.99.0") == {}
+    assert github.tarball_fetches() == 0
+    [refusal] = _refusals(caplog)
+    assert getattr(refusal, "reason", "") == "unprefixed_tag"
+    assert getattr(refusal, "tag", "") == "2.99.0"
+
+
+@pytest.mark.usefixtures("module")
+@pytest.mark.parametrize("comparison", ["ahead", "diverged"])
+def test_a_tag_on_a_commit_off_the_default_branch_publishes_nothing(publish, github, settings, caplog, comparison):
+    """A `v` tag pushed on an unmerged commit is refused before anything is claimed or fetched."""
+    caplog.set_level(logging.WARNING, logger=tags.__name__)
+    github.comparison = comparison
+
+    assert publish("2.99.0") == {}
+
+    assert _row(settings, "2.99.0") == {}
+    assert github.tarball_fetches() == 0
+    [refusal] = _refusals(caplog)
+    assert getattr(refusal, "reason", "") == "not_on_default_branch"
+    assert getattr(refusal, "comparison", "") == comparison
+    assert getattr(refusal, "default_branch", "") == "main"
+
+
+@pytest.mark.usefixtures("module")
+@pytest.mark.parametrize("comparison", ["behind", "identical"])
+def test_a_tag_on_the_default_branch_publishes(publish, github, settings, comparison):
+    """The commit is compared against the default branch, and one on it publishes."""
+    github.comparison = comparison
+
+    assert publish("1.2.3") == {ADDRESS: "published"}
+
+    assert github.comparisons() == [f"main...{SHA}"]
+    assert _row(settings, "1.2.3")["status"] == "published"
+
+
+@pytest.mark.usefixtures("module")
+def test_github_refusing_the_comparison_raises_for_a_retry(publish, github, settings):
+    """Unable to place the commit, the consumer publishes nothing and leaves the message on the queue."""
+    github.compare_status = 500
+
+    with pytest.raises(tags.AncestryUnavailableError):
+        publish("1.2.3")
+
+    assert _row(settings, "1.2.3") == {}
+    assert github.tarball_fetches() == 0
+
+
+@pytest.mark.usefixtures("module")
+def test_a_repository_the_installation_no_longer_lists_publishes_nothing(publish, github, settings, caplog):
+    """With no default branch to compare against, the tag is refused."""
+    caplog.set_level(logging.WARNING, logger=tags.__name__)
+    github.repositories = []
+
+    assert publish("1.2.3") == {}
+
+    assert _row(settings, "1.2.3") == {}
+    assert getattr(_refusals(caplog)[0], "reason", "") == "not_on_default_branch"
 
 
 @pytest.mark.usefixtures("module")
