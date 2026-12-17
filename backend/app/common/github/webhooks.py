@@ -116,7 +116,7 @@ _SEMVER_TAG_REF = re.compile(
 )
 _MODULE_TAG_REF = re.compile(
     r"^refs/tags/(?P<tag>v(?P<version>(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)"
-    r"(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?))$"
+    r"(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?))\Z"
 )
 _DELIVERY = re.compile(r"^[A-Za-z0-9-]{1,64}$")
 _SHA = re.compile(r"^[0-9a-f]{40}$")
@@ -413,7 +413,7 @@ def module_tag_version(tag: str) -> str | None:
         The version without its `v`, or `None` when the tag is not a `v`-prefixed
         semantic version.
     """
-    match = _MODULE_TAG_REF.match(f"refs/tags/{tag}")
+    match = _MODULE_TAG_REF.fullmatch(f"refs/tags/{tag}")
     return match.group("version") if match else None
 
 
@@ -427,7 +427,7 @@ def tag_message(event: str, delivery: str, payload: Mapping[str, Any]) -> dict[s
     """
     if event != PUSH or not _DELIVERY.match(delivery) or payload.get("deleted"):
         return None
-    match = _MODULE_TAG_REF.match(str(payload.get("ref") or ""))
+    match = _MODULE_TAG_REF.fullmatch(str(payload.get("ref") or ""))
     if match is None:
         return None
     base = _repository(payload)

@@ -49,7 +49,14 @@ def test_only_semantic_version_tags_name_a_version(tag, version):
 
 @pytest.mark.parametrize(
     ("tag", "version"),
-    [("v1.2.3", "1.2.3"), ("v1.0.0-rc.1", "1.0.0-rc.1"), ("1.2.3", None), ("2.99.0", None), ("v1.2", None)],
+    [
+        ("v1.2.3", "1.2.3"),
+        ("v1.0.0-rc.1", "1.0.0-rc.1"),
+        ("1.2.3", None),
+        ("2.99.0", None),
+        ("v1.2", None),
+        ("v1.2.3\n", None),
+    ],
 )
 def test_only_v_prefixed_tags_name_a_module_version(tag, version):
     """A module version publishes from `vX.Y.Z` alone; a bare `X.Y.Z` names none."""
@@ -88,7 +95,14 @@ def test_a_sync_queues_each_unsettled_semver_tag_for_that_module_only(ingest_que
     """Bare and non-semver tags are ignored, and every message is scoped."""
     auth_client.post(BASE, json={"vcs_repo": REPO})
     drain(ingest_queue)
-    github.tags = [("v1.1.0", SHA_A), ("1.1.0", SHA_B), ("1.0.0", SHA_C), ("latest", SHA_A), ("v2", SHA_A)]
+    github.tags = [
+        ("v1.1.0", SHA_A),
+        ("1.1.0", SHA_B),
+        ("1.0.0", SHA_C),
+        ("latest", SHA_A),
+        ("v2", SHA_A),
+        ("v3.0.0\n", SHA_B),
+    ]
 
     assert sync.handle_record(_sync_record(), settings=settings) == {"1.1.0": "v1.1.0"}
 
