@@ -107,6 +107,37 @@ function useSettledActions(): {
 }
 
 /**
+ * The client seen through a proxy that answers the named methods from
+ * `overrides` and everything else from the client itself, bound to it so the
+ * class's private state stays reachable.
+ *
+ * @param client - The auth client.
+ * @param overrides - The methods to answer in its place.
+ * @returns The client with those methods replaced.
+ */
+function withOverrides(
+  client: AuthClient<unknown>,
+  overrides: Partial<AuthClient<unknown>>
+): AuthClient<unknown> {
+  return new Proxy(client, {
+    get(target, property): unknown {
+      const override: unknown = Reflect.get(overrides, property);
+      if (override !== undefined) {
+        return override;
+      }
+      const value: unknown = Reflect.get(target, property, target);
+      if (typeof value !== 'function') {
+        return value;
+      }
+      return (...args: unknown[]): unknown => {
+        const result: unknown = Reflect.apply(value, target, args);
+        return result;
+      };
+    },
+  });
+}
+
+/**
  * The client with every MFA refusal carrying a sentence.
  *
  * @param client - The auth client.
@@ -121,11 +152,7 @@ function useDescribedClient(client: AuthClient<unknown>): AuthClient<unknown> {
       regenerateRecoveryCodes: (input) =>
         described(() => client.regenerateRecoveryCodes(input)),
     };
-    return Object.assign(
-      // eslint-disable-next-line @typescript-eslint/consistent-type-assertions -- Object.create returns any; the derived object keeps the client's prototype so every other method still works
-      Object.create(client) as AuthClient<unknown>,
-      overrides
-    );
+    return withOverrides(client, overrides);
   }, [client]);
 }
 
