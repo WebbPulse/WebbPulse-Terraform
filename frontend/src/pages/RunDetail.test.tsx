@@ -835,7 +835,7 @@ describe('RunDetail', () => {
   describe('a failed run with diagnostics', () => {
     /** An errored plan whose engine reported two errors. */
     function aFailedRun(): Run {
-      const run = {
+      const run: Run = {
         ...aRun('errored', {
           error: 'The run failed with PlanFailed',
           changes: null,

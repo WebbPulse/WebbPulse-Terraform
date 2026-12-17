@@ -896,6 +896,120 @@ def test_an_error_name_is_a_bare_identifier(runner_client, created_run, stepfunc
     assert stepfunctions.failures == []
 
 
+PRECONDITION = {
+    "summary": "Resource precondition failed",
+    "detail": "At least two replicas are required.",
+    "address": "null_resource.gate",
+    "filename": "main.tf",
+    "line": 12,
+    "log_line": 5,
+}
+
+
+def test_a_failed_phase_stores_its_diagnostics_on_the_run(runner_client, auth_client, created_run, stepfunctions):
+    """Diagnostics land on the run with their phase before the task is failed, and the run renders them."""
+    run_id = created_run["run_id"]
+    response = runner_client.post(
+        f"{BASE}/{run_id}/phase-result",
+        json={
+            "phase": "plan",
+            "exit_code": 1,
+            "error": "plan exited 1",
+            "error_name": "PlanFailed",
+            "diagnostics": [PRECONDITION, {"summary": "Bare", "log_line": 9}],
+        },
+    )
+    assert response.status_code == 200, response.text
+    assert stepfunctions.failures[0]["error"] == "PlanFailed"
+
+    rendered = auth_client.get(f"{BASE}/{run_id}").json()["diagnostics"]
+    assert rendered == [
+        {**PRECONDITION, "phase": "plan"},
+        {
+            "phase": "plan",
+            "summary": "Bare",
+            "detail": "",
+            "address": None,
+            "filename": None,
+            "line": None,
+            "log_line": 9,
+        },
+    ]
+
+
+def test_a_run_without_diagnostics_renders_an_empty_list(auth_client, created_run):
+    """Every run carries the key, so a client reads it without a presence check."""
+    assert auth_client.get(f"{BASE}/{created_run['run_id']}").json()["diagnostics"] == []
+
+
+def test_a_phase_result_without_diagnostics_is_still_accepted(runner_client, created_run, stepfunctions):
+    """A runner that predates diagnostics posts no key, which stores nothing."""
+    response = runner_client.post(
+        f"{BASE}/{created_run['run_id']}/phase-result",
+        json={"phase": "plan", "exit_code": 1, "error": "plan exited 1", "error_name": "PlanFailed"},
+    )
+    assert response.status_code == 200, response.text
+    assert "diagnostics" not in runs_service.get_run(created_run["run_id"])
+    assert stepfunctions.failures
+
+
+def test_a_phase_replaces_only_its_own_diagnostics(created_run):
+    """A later report for one phase replaces that phase's diagnostics and keeps the other's."""
+    run_id = created_run["run_id"]
+    runs_service.record_diagnostics(runs_service.get_run(run_id), "plan", [{"summary": "old plan", "log_line": 1}])
+    runs_service.record_diagnostics(runs_service.get_run(run_id), "apply", [{"summary": "apply", "log_line": 1}])
+    runs_service.record_diagnostics(runs_service.get_run(run_id), "plan", [{"summary": "new plan", "log_line": 2}])
+
+    stored = runs_service.get_run(run_id)["diagnostics"]
+    assert sorted((entry["phase"], entry["summary"]) for entry in stored) == [("apply", "apply"), ("plan", "new plan")]
+
+
+def test_stored_diagnostics_are_capped_by_size(created_run):
+    """Diagnostics past the per-phase character budget are dropped, keeping the first ones."""
+    run_id = created_run["run_id"]
+    big = {"summary": "s" * 300, "detail": "d" * 2000, "address": "a" * 300, "filename": "f" * 300, "log_line": 1}
+    kept = runs_service.record_diagnostics(runs_service.get_run(run_id), "plan", [big] * 20)
+
+    per_diagnostic = 300 + 2000 + 300 + 300
+    assert len(kept) == runs_service.DIAGNOSTICS_STORED_MAX_CHARACTERS // per_diagnostic
+    assert len(runs_service.get_run(run_id)["diagnostics"]) == len(kept)
+
+
+@pytest.mark.parametrize(
+    "diagnostics",
+    [
+        [{**PRECONDITION, "summary": ""}],
+        [{**PRECONDITION, "summary": "s" * 301}],
+        [{**PRECONDITION, "detail": "d" * 2001}],
+        [{**PRECONDITION, "address": "a" * 301}],
+        [{**PRECONDITION, "filename": "f" * 301}],
+        [{**PRECONDITION, "line": 0}],
+        [{**PRECONDITION, "log_line": 0}],
+        [PRECONDITION] * 21,
+    ],
+)
+def test_diagnostics_out_of_bounds_are_refused(runner_client, created_run, stepfunctions, diagnostics):
+    """Each bound the runner cuts to is enforced, and a refused result changes nothing."""
+    response = runner_client.post(
+        f"{BASE}/{created_run['run_id']}/phase-result",
+        json={"phase": "plan", "exit_code": 1, "error_name": "PlanFailed", "diagnostics": diagnostics},
+    )
+    assert response.status_code == 422
+    assert stepfunctions.failures == []
+    assert "diagnostics" not in runs_service.get_run(created_run["run_id"])
+
+
+def test_diagnostics_at_their_bounds_are_accepted(runner_client, created_run, stepfunctions):
+    """The largest result the runner can send is accepted."""
+    largest = {"summary": "s" * 300, "detail": "d" * 2000, "address": "a" * 300, "filename": "f" * 300, "log_line": 1}
+    response = runner_client.post(
+        f"{BASE}/{created_run['run_id']}/phase-result",
+        json={"phase": "plan", "exit_code": 1, "error_name": "PlanFailed", "diagnostics": [largest] * 20},
+    )
+    assert response.status_code == 200, response.text
+    assert stepfunctions.failures
+
+
 def test_a_phase_result_whose_task_cannot_be_resolved_is_409(runner_client, created_run, monkeypatch):
     """With no live runner task behind the token, nothing is recorded and nothing is sent."""
 

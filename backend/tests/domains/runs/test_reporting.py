@@ -28,7 +28,7 @@ from vcs_helpers import BASE_SHA, HEAD_SHA, MERGE_SHA, REPO, REPOSITORY_ID
 from app.common.composition import settings as settings_module
 from app.common.db import repositories
 from app.common.github import loader
-from app.domains.runs import reporting
+from app.domains.runs import check_text, reporting
 from app.domains.runs import service as runs_service
 from app.domains.runs.consumers import dispatch, reports
 from tests.conftest import ARTIFACTS_BUCKET, REGION, RUNNER_LOG_GROUP
@@ -1293,6 +1293,83 @@ def test_an_errored_run_without_a_log_still_reports_its_error(push_ready, settin
     reporting.report_run("run-1", settings=settings)
     [own] = push_ready.named("webbpulse-terraform/network")
     assert own["output"]["summary"] == "Plan did not finish.\n\nThe run failed with InitFailed."
+
+
+def diagnostic(index: int, phase: str = "plan", **fields: Any) -> dict[str, Any]:
+    """One stored diagnostic, numbered so a test can tell which were listed."""
+    return {"phase": phase, "summary": f"Error number {index}", "detail": "", "log_line": index + 1, **fields}
+
+
+@pytest.mark.usefixtures("runner_log_group")
+def test_an_errored_run_lists_its_diagnostic_in_the_check(pr_ready, settings):
+    """The summary keeps the run's error, then lists the diagnostic instead of the first log line."""
+    store_run(
+        settings,
+        "run-1",
+        "ws-1",
+        "errored",
+        source="vcs_pr",
+        error="The run failed with PlanFailed.",
+        diagnostics=[
+            diagnostic(
+                1,
+                summary="Resource precondition failed",
+                detail="At least two replicas are required.",
+                address="null_resource.gate",
+                filename="main.tf",
+                line=Decimal(12),
+            )
+        ],
+    )
+    write_log("run-1", "plan", ["Error: Resource precondition failed"])
+    reporting.report_run("run-1", settings=settings)
+
+    [own] = pr_ready.named("webbpulse-terraform/network")
+    assert own["output"]["summary"] == (
+        "Plan did not finish.\n\nThe run failed with PlanFailed.\n\n"
+        "**Resource precondition failed**\n"
+        "`null_resource.gate` in `main.tf:12`\n"
+        "```text\nAt least two replicas are required.\n```"
+    )
+
+
+def test_an_errored_run_lists_three_diagnostics_and_counts_the_rest(push_ready, settings):
+    """Five diagnostics show the first three, the apply's first, and point at the run page for two."""
+    stored = [diagnostic(1, "plan"), diagnostic(2, "plan"), *(diagnostic(index, "apply") for index in (3, 4, 5))]
+    store_run(settings, "run-1", "ws-1", "errored", diagnostics=stored)
+    reporting.report_run("run-1", settings=settings)
+
+    [own] = push_ready.named("webbpulse-terraform/network")
+    summary = own["output"]["summary"]
+    assert [index for index in range(1, 6) if f"Error number {index}" in summary] == [3, 4, 5]
+    assert summary.endswith("+2 more on the run page.")
+
+
+def test_a_diagnostic_cannot_inject_markdown_into_the_check(push_ready, settings):
+    """A summary renders as literal text and a detail cannot close its fence."""
+    store_run(
+        settings,
+        "run-1",
+        "ws-1",
+        "errored",
+        diagnostics=[diagnostic(1, summary="**bold** @octocat [x](https://e.invalid)", detail="```\n# heading")],
+    )
+    reporting.report_run("run-1", settings=settings)
+
+    [own] = push_ready.named("webbpulse-terraform/network")
+    summary = own["output"]["summary"]
+    assert "**\\*\\*bold\\*\\* \\@octocat \\[x\\]\\(https\\:\\/\\/e\\.invalid\\)**" in summary
+    assert "````text\n```\n# heading\n````" in summary
+
+
+def test_a_long_detail_is_cut_in_the_check(push_ready, settings):
+    """A detail longer than the check shows ends in an ellipsis."""
+    store_run(settings, "run-1", "ws-1", "errored", diagnostics=[diagnostic(1, detail="d" * 2000)])
+    reporting.report_run("run-1", settings=settings)
+
+    [own] = push_ready.named("webbpulse-terraform/network")
+    assert ("d" * (check_text.DIAGNOSTIC_DETAIL_SHOWN - 1) + "…\n```") in own["output"]["summary"]
+    assert "d" * check_text.DIAGNOSTIC_DETAIL_SHOWN not in own["output"]["summary"]
 
 
 def write_log(run_id: str, phase: str, messages: list[str]) -> None:

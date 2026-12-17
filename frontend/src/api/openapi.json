@@ -2701,6 +2701,70 @@
         "title": "PendingRunRoleCheck",
         "type": "object"
       },
+      "PhaseDiagnostic": {
+        "description": "One error diagnostic the engine printed in a failed phase, as the runner reports it.\n\nThe runner parses it from the phase's redacted log and leaves out the\nconfiguration snippet the engine quotes, so the detail is the engine's prose.",
+        "properties": {
+          "address": {
+            "anyOf": [
+              {
+                "maxLength": 300,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Address"
+          },
+          "detail": {
+            "default": "",
+            "maxLength": 2000,
+            "title": "Detail",
+            "type": "string"
+          },
+          "filename": {
+            "anyOf": [
+              {
+                "maxLength": 300,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Filename"
+          },
+          "line": {
+            "anyOf": [
+              {
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Line"
+          },
+          "log_line": {
+            "minimum": 1.0,
+            "title": "Log Line",
+            "type": "integer"
+          },
+          "summary": {
+            "maxLength": 300,
+            "minLength": 1,
+            "title": "Summary",
+            "type": "string"
+          }
+        },
+        "required": [
+          "summary",
+          "log_line"
+        ],
+        "title": "PhaseDiagnostic",
+        "type": "object"
+      },
       "PhaseResult": {
         "description": "What the runner reports when a phase ends.\n\nExtra top level fields the runner sends, such as `run_id`, are ignored: the id\ncomes from the path.",
         "properties": {
@@ -2711,6 +2775,14 @@
               "change": 0,
               "destroy": 0
             }
+          },
+          "diagnostics": {
+            "items": {
+              "$ref": "#/components/schemas/PhaseDiagnostic"
+            },
+            "maxItems": 20,
+            "title": "Diagnostics",
+            "type": "array"
           },
           "error": {
             "anyOf": [
@@ -3486,6 +3558,13 @@
               }
             ]
           },
+          "diagnostics": {
+            "items": {
+              "$ref": "#/components/schemas/RunDiagnostic"
+            },
+            "title": "Diagnostics",
+            "type": "array"
+          },
           "error": {
             "anyOf": [
               {
@@ -3989,6 +4068,13 @@
               }
             ]
           },
+          "diagnostics": {
+            "items": {
+              "$ref": "#/components/schemas/RunDiagnostic"
+            },
+            "title": "Diagnostics",
+            "type": "array"
+          },
           "error": {
             "anyOf": [
               {
@@ -4218,6 +4304,79 @@
           }
         },
         "title": "RunDecisionRequest",
+        "type": "object"
+      },
+      "RunDiagnostic": {
+        "description": "A stored diagnostic, naming the phase whose log it came from.",
+        "properties": {
+          "address": {
+            "anyOf": [
+              {
+                "maxLength": 300,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Address"
+          },
+          "detail": {
+            "default": "",
+            "maxLength": 2000,
+            "title": "Detail",
+            "type": "string"
+          },
+          "filename": {
+            "anyOf": [
+              {
+                "maxLength": 300,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Filename"
+          },
+          "line": {
+            "anyOf": [
+              {
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Line"
+          },
+          "log_line": {
+            "minimum": 1.0,
+            "title": "Log Line",
+            "type": "integer"
+          },
+          "phase": {
+            "enum": [
+              "plan",
+              "apply"
+            ],
+            "title": "Phase",
+            "type": "string"
+          },
+          "summary": {
+            "maxLength": 300,
+            "minLength": 1,
+            "title": "Summary",
+            "type": "string"
+          }
+        },
+        "required": [
+          "summary",
+          "log_line",
+          "phase"
+        ],
+        "title": "RunDiagnostic",
         "type": "object"
       },
       "RunList": {
@@ -9975,7 +10134,7 @@
     },
     "/api/v1/runs/{run_id}/logs": {
       "get": {
-        "description": "One page of a phase's logs. Pass `next_after` back as `after` to continue.",
+        "description": "One page of a phase's logs. Pass `next_after` back as `after` to continue.\n\nA page is empty only at the end of what the stream holds so far, where\n`next_after` is the `after` that was passed. `tail` returns the phase's last\n`tail` events in order instead, with a `next_after` that follows them; it\ncannot be combined with `after`.",
         "operationId": "run_logs_api_v1_runs__run_id__logs_get",
         "parameters": [
           {
@@ -10016,6 +10175,24 @@
                 }
               ],
               "title": "After"
+            }
+          },
+          {
+            "in": "query",
+            "name": "tail",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maximum": 10000,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Tail"
             }
           }
         ],

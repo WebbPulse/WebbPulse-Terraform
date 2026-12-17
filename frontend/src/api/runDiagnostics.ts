@@ -8,7 +8,7 @@
  */
 
 import { isRecord } from './contract';
-import type { Run, RunPhase } from './types';
+import type { RunPhase } from './types';
 
 /** One error the engine printed, with where it was and where the log shows it. */
 export interface RunDiagnostic {
@@ -92,15 +92,18 @@ export function parseRunDiagnostic(value: unknown): RunDiagnostic | null {
 /**
  * The run's diagnostics, in the order the backend listed them.
  *
- * @param run - The run as the API returned it.
+ * @param run - The run as the API returned it, read as untrusted input.
  * @returns Every well formed diagnostic, or an empty list when the run has
  *   none or the response predates the field.
  */
-export function runDiagnostics(run: Run): RunDiagnostic[] {
-  if (!('diagnostics' in run) || !Array.isArray(run.diagnostics)) {
+export function runDiagnostics(run: {
+  readonly diagnostics?: unknown;
+}): RunDiagnostic[] {
+  const { diagnostics } = run;
+  if (!Array.isArray(diagnostics)) {
     return [];
   }
-  const entries: readonly unknown[] = run.diagnostics;
+  const entries: readonly unknown[] = diagnostics;
   return entries
     .map(parseRunDiagnostic)
     .filter((entry): entry is RunDiagnostic => entry !== null);

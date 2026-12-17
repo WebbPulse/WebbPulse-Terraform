@@ -125,6 +125,44 @@ class RunCreate(BaseModel):
         return self
 
 
+MAX_DIAGNOSTICS: Final = 20
+"""The most error diagnostics one phase result carries."""
+
+DIAGNOSTIC_SUMMARY_MAX_LENGTH: Final = 300
+"""The longest summary a diagnostic carries."""
+
+DIAGNOSTIC_DETAIL_MAX_LENGTH: Final = 2000
+"""The longest detail a diagnostic carries."""
+
+DIAGNOSTIC_LOCATION_MAX_LENGTH: Final = 300
+"""The longest address or file name a diagnostic carries."""
+
+
+class PhaseDiagnostic(BaseModel):
+    """One error diagnostic the engine printed in a failed phase, as the runner reports it.
+
+    The runner parses it from the phase's redacted log and leaves out the
+    configuration snippet the engine quotes, so the detail is the engine's prose.
+    """
+
+    summary: str = Field(min_length=1, max_length=DIAGNOSTIC_SUMMARY_MAX_LENGTH)
+    detail: str = Field(default="", max_length=DIAGNOSTIC_DETAIL_MAX_LENGTH)
+    address: str | None = Field(default=None, max_length=DIAGNOSTIC_LOCATION_MAX_LENGTH)
+    """The resource or module address the diagnostic is about."""
+    filename: str | None = Field(default=None, max_length=DIAGNOSTIC_LOCATION_MAX_LENGTH)
+    """The configuration file it points at."""
+    line: int | None = Field(default=None, ge=1)
+    """The line in `filename` it points at."""
+    log_line: int = Field(ge=1)
+    """The 1-based line of its `Error:` summary in the phase's log."""
+
+
+class RunDiagnostic(PhaseDiagnostic):
+    """A stored diagnostic, naming the phase whose log it came from."""
+
+    phase: Phase
+
+
 class RunChanges(BaseModel):
     """What a plan found: resources to add, change and destroy."""
 
@@ -185,6 +223,9 @@ class Run(BaseModel):
     superseded_by: RunSupersededBy | None = None
     """For a pull request plan, the newer run a later commit of the same pull request
     started on this workspace. `None` while this run is the newest."""
+    diagnostics: list[RunDiagnostic] = Field(default_factory=list[RunDiagnostic])
+    """The engine's error diagnostics from a failed plan or apply, in the order printed.
+    Empty for a run that did not fail in the engine, or whose runner predates them."""
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -528,6 +569,10 @@ class PhaseResult(BaseModel):
     """The failure text, empty when the phase succeeded. Absent, null and empty
     all mean the same thing and all normalise to the empty string, so the
     service always reads a str."""
+
+    diagnostics: list[PhaseDiagnostic] = Field(default_factory=list[PhaseDiagnostic], max_length=MAX_DIAGNOSTICS)
+    """The engine's error diagnostics when `init`, the plan or the apply failed. Absent
+    from a runner that predates them, and from one that parsed none."""
 
     error_name: str | None = Field(default=None, pattern=r"^[A-Za-z][A-Za-z0-9]{0,63}$")
     """The runner's short error name when the phase failed before it had a result,
