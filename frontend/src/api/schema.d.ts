@@ -1521,7 +1521,12 @@ export interface paths {
          *     `ORGANIZATION_ID_UNSET`.
          *
          *     Changing `run_api_token_scopes` hands every later run of this workspace a key on
-         *     this API, so it takes `admin` as well as the step-up.
+         *     this API, so it takes `admin` as well as the step-up. The one exception is a run
+         *     token holding the factory grant and `workspaces:write`, which may move a grant
+         *     between values within `["workspaces:read"]`, the empty grant included; any other
+         *     change from it is a 403 `RUN_API_SCOPES_FACTORY_READ_ONLY`. The grant is written only
+         *     if it still holds the value the change was authorized against, or the edit is a 409
+         *     `RUN_API_SCOPES_CHANGED`; a resent grant is held to the same condition.
          *
          *     Changing `auto_apply` turns `runs:write` into the power to apply, so it takes
          *     `admin`, or a run token holding the factory grant, and is recorded as the
