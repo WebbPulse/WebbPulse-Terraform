@@ -72,7 +72,7 @@ def _workspace_runs(workspace_id: str, *, settings: Settings) -> list[dict[str, 
                 index_name=RUNS_BY_WORKSPACE_INDEX,
                 ascending=False,
             ),
-            reason="cleanup-sweep",
+            reason="completeness-check",
         )
         if str(item.get("run_id", "")) and str(item.get("run_id", "")) != SEMAPHORE_RUN_ID
     ]
