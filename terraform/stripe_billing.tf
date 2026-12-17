@@ -129,18 +129,11 @@ provider "stripe" {
   api_key = one(ephemeral.aws_ssm_parameter.stripe_api_key[*].value)
 }
 
-resource "aws_ssm_parameter" "stripe_webhook_secret" {
-  count = local.stripe_billing_count
-
-  name        = local.stripe_webhook_secret_parameter_name
-  description = "Stripe webhook signing secret for ${local.prefix}. Written by the stripe-billing module from the endpoint's create response; Terraform seeds a placeholder and this resource ignores the value."
-  type        = "SecureString"
-  tier        = "Standard"
-  key_id      = "alias/aws/ssm"
-  value       = "set-by-stripe-billing"
+removed {
+  from = aws_ssm_parameter.stripe_webhook_secret
 
   lifecycle {
-    ignore_changes = [value]
+    destroy = false
   }
 }
 
@@ -155,7 +148,7 @@ module "stripe_billing" {
   live_mode         = local.stripe_live_mode
 
   stripe_webhook_url                   = local.stripe_webhook_url
-  stripe_webhook_secret_parameter_name = aws_ssm_parameter.stripe_webhook_secret[0].name
+  stripe_webhook_secret_parameter_name = local.stripe_webhook_secret_parameter_name
 
   products = local.stripe_products
   meters   = local.stripe_meters
