@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Any, Final, TypedDict
 import boto3
 from boto3.dynamodb.conditions import Key
 from botocore.exceptions import ClientError
+from webbpulse.pagination import iter_all
 
 from app.common.composition.settings import Settings, get_settings
 from app.common.core import variable_cipher
@@ -120,7 +121,12 @@ def list_variables(workspace_id: str, *, settings: Settings | None = None) -> li
     """Every stored variable row on one workspace, by key."""
     resolved = settings or get_settings()
     get_workspace(workspace_id, settings=resolved)
-    return list(repositories.variables(resolved).iter_query(Key("workspace_id").eq(workspace_id)))
+    return list(
+        iter_all(
+            repositories.variables(resolved).query_pages(Key("workspace_id").eq(workspace_id)),
+            reason="completeness-check",
+        )
+    )
 
 
 def resolve_variables(workspace_id: str, *, settings: Settings | None = None) -> ResolvedVariables:

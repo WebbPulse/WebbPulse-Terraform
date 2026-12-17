@@ -38,6 +38,7 @@ import boto3
 from boto3.dynamodb.conditions import Attr, Key
 from botocore.exceptions import ClientError
 from webbpulse.dynamodb import ConditionFailed, Repository, new_ulid, now_iso
+from webbpulse.pagination import iter_all
 from webbpulse.storage import presigned_get, presigned_put
 
 from app.common.composition.settings import Settings, get_settings
@@ -392,10 +393,13 @@ def active_run(
     it is choosing between are themselves `pending`.
     """
     resolved = settings or get_settings()
-    for item in _runs(resolved).iter_query(
-        Key("workspace_id").eq(workspace_id),
-        index_name=RUNS_BY_WORKSPACE_INDEX,
-        ascending=False,
+    for item in iter_all(
+        _runs(resolved).query_pages(
+            Key("workspace_id").eq(workspace_id),
+            index_name=RUNS_BY_WORKSPACE_INDEX,
+            ascending=False,
+        ),
+        reason="lookup-without-index",
     ):
         if (
             _is_run_row(item)
@@ -411,10 +415,13 @@ def _queued_runs(workspace_id: str, *, settings: Settings) -> list[dict[str, Any
     """The workspace's `pending` queued runs, oldest first, so the queue is FIFO."""
     return [
         item
-        for item in _runs(settings).iter_query(
-            Key("workspace_id").eq(workspace_id),
-            index_name=RUNS_BY_WORKSPACE_INDEX,
-            ascending=True,
+        for item in iter_all(
+            _runs(settings).query_pages(
+                Key("workspace_id").eq(workspace_id),
+                index_name=RUNS_BY_WORKSPACE_INDEX,
+                ascending=True,
+            ),
+            reason="completeness-check",
         )
         if _is_run_row(item) and str(item.get("status", "")) == "pending" and item.get("queued_behind")
     ]
@@ -866,10 +873,13 @@ def list_runs(workspace_id: str, *, settings: Settings | None = None) -> list[di
     workspace_reads.get_workspace(workspace_id, settings=resolved)
     return [
         dict(item)
-        for item in _runs(resolved).iter_query(
-            Key("workspace_id").eq(workspace_id),
-            index_name=RUNS_BY_WORKSPACE_INDEX,
-            ascending=False,
+        for item in iter_all(
+            _runs(resolved).query_pages(
+                Key("workspace_id").eq(workspace_id),
+                index_name=RUNS_BY_WORKSPACE_INDEX,
+                ascending=False,
+            ),
+            reason="lookup-without-index",
         )
         if _is_run_row(item)
     ]
@@ -1244,10 +1254,13 @@ def _discard_stale_saved_plans(workspace_id: str, *, settings: Settings) -> None
     try:
         parked = [
             item
-            for item in _runs(settings).iter_query(
-                Key("workspace_id").eq(workspace_id),
-                index_name=RUNS_BY_WORKSPACE_INDEX,
-                ascending=False,
+            for item in iter_all(
+                _runs(settings).query_pages(
+                    Key("workspace_id").eq(workspace_id),
+                    index_name=RUNS_BY_WORKSPACE_INDEX,
+                    ascending=False,
+                ),
+                reason="bulk-edit",
             )
             if _is_run_row(item) and is_parked_saved_plan(item)
         ]

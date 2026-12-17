@@ -63,6 +63,7 @@ from webbpulse.integrations.github import (
     GitHubNotConfigured,
     IssueComment,
 )
+from webbpulse.pagination import iter_all
 
 from app.common.composition.settings import Settings, get_settings
 from app.common.db import repositories
@@ -605,10 +606,13 @@ def _bound_runs(
     ):
         name = str(workspace.get("name", workspace["workspace_id"]))
         for index, item in enumerate(
-            table.iter_query(
-                Key("workspace_id").eq(str(workspace["workspace_id"])),
-                index_name=RUNS_BY_WORKSPACE_INDEX,
-                ascending=False,
+            iter_all(
+                table.query_pages(
+                    Key("workspace_id").eq(str(workspace["workspace_id"])),
+                    index_name=RUNS_BY_WORKSPACE_INDEX,
+                    ascending=False,
+                ),
+                reason="lookup-without-index",
             )
         ):
             if index >= RUN_SCAN_LIMIT:
