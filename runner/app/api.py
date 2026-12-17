@@ -135,13 +135,15 @@ class RunnerApi:
         """Report the phase outcome, raising `ApiError` when the API rejects it.
 
         `None` fields are left out rather than sent as null, which the API's
-        phase result schema reads as absent and so as the empty default.
+        phase result schema reads as absent and so as the empty default. Empty
+        `diagnostics` are left out too, so a successful phase's payload is what an
+        API that predates them reads.
         """
         url = f"{self._env.api_base_url}/api/v1/runs/{self._env.run_id}/phase-result"
+        excluded = None if result.diagnostics else {"diagnostics"}
+        payload = result.model_dump(mode="json", exclude_none=True, exclude=excluded)
         try:
-            response = self._client.post(
-                url, headers=self._headers, json=result.model_dump(mode="json", exclude_none=True)
-            )
+            response = self._client.post(url, headers=self._headers, json=payload)
         except httpx.HTTPError as error:
             msg = f"phase result post failed: {type(error).__name__}"
             raise ApiError(msg) from error

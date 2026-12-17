@@ -1732,6 +1732,58 @@ def explain_runner_failure(run_id: str, error_name: str, cause: str, *, settings
     return True
 
 
+DIAGNOSTICS_STORED_MAX_CHARACTERS: Final = 32_000
+"""How many characters of one phase's diagnostics a run row keeps, so a run with
+both phases' diagnostics stays far inside DynamoDB's 400 KB item limit."""
+
+_DIAGNOSTIC_TEXT_FIELDS: Final = ("summary", "detail", "address", "filename")
+
+
+def _diagnostic_size(diagnostic: Mapping[str, Any]) -> int:
+    """How many characters a diagnostic's text fields hold."""
+    return sum(len(str(diagnostic.get(name) or "")) for name in _DIAGNOSTIC_TEXT_FIELDS)
+
+
+def record_diagnostics(
+    run: Mapping[str, Any],
+    phase: Phase,
+    diagnostics: list[Mapping[str, Any]],
+    *,
+    settings: Settings | None = None,
+) -> list[dict[str, Any]]:
+    """Store a phase's error diagnostics on its run, replacing that phase's earlier ones.
+
+    The other phase's diagnostics are kept. Diagnostics are kept in order until
+    their text would pass `DIAGNOSTICS_STORED_MAX_CHARACTERS`, and an unset
+    location is left off the row rather than stored as null.
+
+    Args:
+        run: The run as last read.
+        phase: The phase the diagnostics came from.
+        diagnostics: The runner's diagnostics, already validated against their bounds.
+        settings: The settings; the cached ones when omitted.
+
+    Returns:
+        Every diagnostic the run now carries.
+    """
+    resolved = settings or get_settings()
+    kept = [dict(entry) for entry in run.get("diagnostics") or [] if entry.get("phase") != phase]
+    budget = DIAGNOSTICS_STORED_MAX_CHARACTERS
+    for diagnostic in diagnostics:
+        budget -= _diagnostic_size(diagnostic)
+        if budget < 0:
+            break
+        entry = {name: value for name, value in diagnostic.items() if value is not None}
+        kept.append({**entry, "phase": phase})
+    _runs(resolved).update(
+        {"run_id": str(run["run_id"])},
+        update_expression="SET #diagnostics = :diagnostics",
+        expression_names={"#diagnostics": "diagnostics"},
+        expression_values={":diagnostics": kept},
+    )
+    return kept
+
+
 FAILURE_LOG_EVENTS: Final = 1000
 """How many of a failed phase's last log events are searched for its error."""
 
@@ -1780,18 +1832,103 @@ def failure_line(run_id: str, phase: Phase, *, settings: Settings | None = None)
     return None
 
 
-def run_logs(
+LOG_PAGE_CALLS: Final = 20
+"""How many `GetLogEvents` calls one page of logs makes at most, reading past empty pages."""
+
+MAX_LOG_TAIL: Final = 10_000
+"""The most events a `tail` read returns, `GetLogEvents`'s own limit."""
+
+
+def _log_events(response: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """The events of one `GetLogEvents` response as the logs route renders them."""
+    return [
+        {"timestamp": int(event.get("timestamp", 0)), "message": str(event.get("message", ""))}
+        for event in response.get("events", [])
+    ]
+
+
+def _forward_page(
+    client: CloudWatchLogsClient, request: dict[str, Any], after: str | None
+) -> tuple[list[dict[str, Any]], str | None]:
+    """Read forward from `after` until a page has events or the stream's end is reached.
+
+    CloudWatch can answer an empty page while later events exist, and a client
+    stops at the first empty page it sees, so empty pages are read past here, at
+    most `LOG_PAGE_CALLS` times. The end is where the forward token stops changing,
+    and the token returned there is the one passed in, so a client stops too.
+
+    Args:
+        client: The CloudWatch Logs client.
+        request: The group, stream and page size.
+        after: Where the last page stopped, None to start from the head.
+
+    Returns:
+        The events and the token that continues after them.
+    """
+    token = after
+    for _ in range(LOG_PAGE_CALLS):
+        kwargs: dict[str, Any] = {**request, "startFromHead": True}
+        if token:
+            kwargs["nextToken"] = token
+        response = client.get_log_events(**kwargs)
+        events = _log_events(response)
+        following = response.get("nextForwardToken") or token
+        if events or following == token:
+            return events, following
+        token = following
+    return [], token
+
+
+def _tail_page(
+    client: CloudWatchLogsClient, request: dict[str, Any], tail: int
+) -> tuple[list[dict[str, Any]], str | None]:
+    """The last `tail` events in order, and the forward token that continues after them.
+
+    A page holds at most 1 MB, so the read goes backward page by page, at most
+    `LOG_PAGE_CALLS` times, until it has `tail` events or reaches the head.
+
+    Args:
+        client: The CloudWatch Logs client.
+        request: The group and stream.
+        tail: How many events to return.
+
+    Returns:
+        The events, oldest first, and the newest page's forward token.
+    """
+    events: list[dict[str, Any]] = []
+    forward: str | None = None
+    token: str | None = None
+    for _ in range(LOG_PAGE_CALLS):
+        kwargs: dict[str, Any] = {**request, "limit": tail - len(events), "startFromHead": False}
+        if token:
+            kwargs["nextToken"] = token
+        response = client.get_log_events(**kwargs)
+        if forward is None:
+            forward = response.get("nextForwardToken") or None
+        events = _log_events(response) + events
+        backward = response.get("nextBackwardToken") or None
+        if len(events) >= tail or backward is None or backward == token:
+            break
+        token = backward
+    return events[-tail:], forward
+
+
+def run_logs(  # noqa: PLR0913
     run_id: str,
     phase: Phase,
     after: str | None = None,
     *,
     limit: int = 500,
+    tail: int | None = None,
     settings: Settings | None = None,
 ) -> dict[str, Any]:
     """One page of a run phase's logs, plus the token that continues it.
 
     An absent stream is an empty page with a `None` token rather than a 404: a
     caller polling a run that has not started its task yet should keep polling.
+    A page is empty only at the end of what the stream holds, where `next_after`
+    is the token that was passed in. With `tail`, the page is the stream's last
+    `tail` events, and `next_after` continues forward from them.
 
     Raises:
         RunNotFoundError: No such run.
@@ -1801,32 +1938,21 @@ def run_logs(
     if not resolved.RUNNER_LOG_GROUP:
         return {"run_id": run_id, "phase": phase, "events": [], "next_after": None}
 
-    kwargs: dict[str, Any] = {
+    request: dict[str, Any] = {
         "logGroupName": resolved.RUNNER_LOG_GROUP,
         "logStreamName": log_stream_name(run_id, phase),
-        "limit": limit,
-        "startFromHead": True,
     }
-    if after:
-        kwargs["nextToken"] = after
-
+    client = _logs(resolved)
     try:
-        response = _logs(resolved).get_log_events(**kwargs)
+        if tail is not None:
+            events, next_after = _tail_page(client, request, min(tail, MAX_LOG_TAIL))
+        else:
+            events, next_after = _forward_page(client, {**request, "limit": limit}, after)
     except ClientError as error:
         if error.response.get("Error", {}).get("Code") == "ResourceNotFoundException":
             return {"run_id": run_id, "phase": phase, "events": [], "next_after": None}
         raise
-
-    events = [
-        {"timestamp": int(event.get("timestamp", 0)), "message": str(event.get("message", ""))}
-        for event in response.get("events", [])
-    ]
-    return {
-        "run_id": run_id,
-        "phase": phase,
-        "events": events,
-        "next_after": response.get("nextForwardToken") or None,
-    }
+    return {"run_id": run_id, "phase": phase, "events": events, "next_after": next_after}
 
 
 def _s3(settings: Settings) -> S3Client:
@@ -2484,12 +2610,15 @@ __all__ = [
     "CONFIRMABLE_STATUSES",
     "CONSUMED_TOKEN_ERRORS",
     "DEFAULT_RUN_PAGE_SIZE",
+    "DIAGNOSTICS_STORED_MAX_CHARACTERS",
     "DISCARDABLE_STATUSES",
     "ERROR_MAX_LENGTH",
     "EXPLAINED_CAUSE_MAX_LENGTH",
     "EXPLAINED_FAILURES",
     "FAILURE_LINE_MAX_LENGTH",
     "FAILURE_LOG_EVENTS",
+    "LOG_PAGE_CALLS",
+    "MAX_LOG_TAIL",
     "MAX_RUN_PAGE_SIZE",
     "NON_TERMINAL_STATUSES",
     "RUN_ID_PREFIX",
@@ -2542,6 +2671,7 @@ __all__ = [
     "plan_key",
     "prune_semaphore",
     "record_commit_message",
+    "record_diagnostics",
     "record_phase_result",
     "record_pull_request",
     "release_semaphore",

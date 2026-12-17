@@ -331,10 +331,22 @@ def run_logs(
     run_id: str = RunId,
     phase: Annotated[str, Query(pattern=r"^(plan|apply)$")] = "plan",
     after: Annotated[str | None, Query(max_length=2048)] = None,
+    tail: Annotated[int | None, Query(ge=1, le=service.MAX_LOG_TAIL)] = None,
 ) -> dict[str, Any]:
-    """One page of a phase's logs. Pass `next_after` back as `after` to continue."""
+    """One page of a phase's logs. Pass `next_after` back as `after` to continue.
+
+    A page is empty only at the end of what the stream holds so far, where
+    `next_after` is the `after` that was passed. `tail` returns the phase's last
+    `tail` events in order instead, with a `next_after` that follows them; it
+    cannot be combined with `after`.
+    """
+    if tail is not None and after is not None:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail={"message": "Pass either after or tail, not both.", "error_code": "LOGS_AFTER_AND_TAIL"},
+        )
     try:
-        return service.run_logs(run_id, "apply" if phase == "apply" else "plan", after)
+        return service.run_logs(run_id, "apply" if phase == "apply" else "plan", after, tail=tail)
     except service.RunNotFoundError as error:
         msg = "No such run."
         raise _not_found(msg) from error

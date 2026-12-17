@@ -790,7 +790,10 @@ def planned_changes(run: Mapping[str, Any], *, settings: Settings) -> list[dict[
 
 
 def check_summary(run: Mapping[str, Any], *, settings: Settings) -> str:
-    """A workspace check's summary: the counts, the run's error, and an errored phase's first error line.
+    """A workspace check's summary: the counts, the run's error, and what an errored run failed on.
+
+    An errored run lists the engine's diagnostics the runner parsed, the apply's
+    first, and without any falls back to the first error line in its logs.
 
     Args:
         run: The run.
@@ -803,6 +806,12 @@ def check_summary(run: Mapping[str, Any], *, settings: Settings) -> str:
     if run.get("error"):
         parts.append(str(run["error"]))
     if str(run.get("status")) == "errored":
+        diagnostics = sorted(
+            run.get("diagnostics") or [], key=lambda entry: FAILURE_PHASES.index(str(entry.get("phase")))
+        )
+        if diagnostics:
+            parts.append(check_text.diagnostics_text(diagnostics))
+            return "\n\n".join(parts)
         run_id = str(run["run_id"])
         for phase in FAILURE_PHASES:
             line = service.failure_line(run_id, phase, settings=settings)

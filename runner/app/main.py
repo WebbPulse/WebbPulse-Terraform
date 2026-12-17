@@ -21,12 +21,22 @@ from typing import TYPE_CHECKING, cast
 
 import boto3
 
-from app import engine, engine_mirror, identity, install, isolation, provider_mirror, provider_release, workspace
+from app import (
+    diagnostics,
+    engine,
+    engine_mirror,
+    identity,
+    install,
+    isolation,
+    provider_mirror,
+    provider_release,
+    workspace,
+)
 from app.api import ApiError, RunnerApi, build_client
 from app.credential_files import CredentialFiles
 from app.heartbeat import Heartbeat
 from app.logs import CloudWatchLogSink, Redactor
-from app.models import Bundle, Changes, PhaseResult, RunnerEnv, RunnerEnvError
+from app.models import Bundle, Changes, Diagnostic, PhaseResult, RunnerEnv, RunnerEnvError
 from app.refresher import CredentialRefresher
 from app.workload_identity import WorkloadIdentityFiles
 
@@ -58,14 +68,19 @@ WORKLOAD_IDENTITY_MISCONFIGURED_CODE = "WORKLOAD_IDENTITY_MISCONFIGURED"
 """The bundle's error code when the workspace asks for Google or Azure workload identity without its details."""
 
 
+ENGINE_FAILURES = frozenset({"InitFailed", "PlanFailed", "ApplyFailed"})
+"""The failures an engine subcommand exited with, whose transcript holds its error diagnostics."""
+
+
 class PhaseFailureError(RuntimeError):
     """A phase could not be completed; carries the short error name the API fails the task with."""
 
-    def __init__(self, error: str, cause: str) -> None:
-        """Name the failure with `error` and keep its `cause` for the API."""
+    def __init__(self, error: str, cause: str, diagnostics: list[Diagnostic] | None = None) -> None:
+        """Name the failure with `error` and keep its `cause` and the engine's `diagnostics` for the API."""
         super().__init__(cause)
         self.error = error
         self.cause = cause
+        self.diagnostics: list[Diagnostic] = diagnostics or []
 
 
 @dataclass
@@ -537,6 +552,57 @@ def _run_engine(  # noqa: PLR0917, PLR0913
     mirror_environment, after_init = _mirror(env, clients, sink, engine_directory, directory, environment)
     init_environment = {**(init_environment or {}), **mirror_environment}
 
+    try:
+        exit_code, changes, has_changes = _run_subcommands(
+            env, api, sink, bundle, runner, directory, engine_directory, user, init_environment, after_init
+        )
+    except PhaseFailureError as failure:
+        if failure.error not in ENGINE_FAILURES:
+            raise
+        raise PhaseFailureError(failure.error, failure.cause, diagnostics.parse_diagnostics(sink.lines)) from failure
+
+    sink.flush()
+    try:
+        api.upload_text("log", sink.text())
+    except ApiError as error:
+        msg = "ArtifactUploadFailed"
+        raise PhaseFailureError(msg, str(error)) from error
+
+    result = PhaseResult(
+        run_id=env.run_id,
+        phase=env.phase,
+        exit_code=exit_code,
+        changes=changes,
+        has_changes=has_changes,
+    )
+    try:
+        api.post_phase_result(result)
+    except ApiError as error:
+        msg = "PhaseResultPostFailed"
+        raise PhaseFailureError(msg, str(error)) from error
+    return result
+
+
+def _run_subcommands(  # noqa: PLR0917, PLR0913
+    env: RunnerEnv,
+    api: RunnerApi,
+    sink: CloudWatchLogSink,
+    bundle: Bundle,
+    runner: engine.EngineRunner,
+    directory: Path,
+    engine_directory: Path,
+    user: isolation.EngineUser | None,
+    init_environment: dict[str, str],
+    after_init: Callable[[], None] | None,
+) -> tuple[int, Changes, bool]:
+    """Run the phase's engine subcommands and upload what they produced.
+
+    Returns:
+        The exit code, the change counts and whether the plan has changes.
+
+    Raises:
+        PhaseFailureError: A subcommand failed or an artifact could not be moved.
+    """
     plan_path = engine_directory / engine.PLAN_FILE
     artifacts = directory / "artifacts"
     artifacts.mkdir(mode=0o755, exist_ok=True)
@@ -576,44 +642,36 @@ def _run_engine(  # noqa: PLR0917, PLR0913
             raise PhaseFailureError(msg, str(error)) from error
         exit_code, changes = _run_apply(runner, sink, init_environment=init_environment, after_init=after_init)
         _upload_outputs(runner, api, sink)
-
-    sink.flush()
-    try:
-        api.upload_text("log", sink.text())
-    except ApiError as error:
-        msg = "ArtifactUploadFailed"
-        raise PhaseFailureError(msg, str(error)) from error
-
-    result = PhaseResult(
-        run_id=env.run_id,
-        phase=env.phase,
-        exit_code=exit_code,
-        changes=changes,
-        has_changes=has_changes,
-    )
-    try:
-        api.post_phase_result(result)
-    except ApiError as error:
-        msg = "PhaseResultPostFailed"
-        raise PhaseFailureError(msg, str(error)) from error
-    return result
+    return exit_code, changes, has_changes
 
 
-def report_failure(env: RunnerEnv, api: RunnerApi, error: str, cause: str) -> None:
+def report_failure(
+    env: RunnerEnv,
+    api: RunnerApi,
+    error: str,
+    cause: str,
+    found: list[Diagnostic] | None = None,
+) -> None:
     """Post a failed phase to the API, which fails the task with `error`.
 
     Without a run token there is nothing to post with, so the task's own stop is
-    what fails the phase. A post the API refuses is left to that stop as well.
+    what fails the phase. A report carrying diagnostics the API refuses is posted
+    again without them, so they can never cost the failure its name. A post the API
+    refuses otherwise is left to that stop as well.
     """
     if not api.has_token:
         print("no run token, so the task stop reports this failure", file=sys.stderr, flush=True)  # noqa: T201
         return
+    result = PhaseResult(
+        run_id=env.run_id, phase=env.phase, exit_code=1, error=cause, error_name=error, diagnostics=found or []
+    )
     try:
-        api.post_phase_result(
-            PhaseResult(run_id=env.run_id, phase=env.phase, exit_code=1, error=cause, error_name=error)
-        )
+        api.post_phase_result(result)
     except ApiError as failure:
-        print(f"failure report not accepted: {failure}", file=sys.stderr, flush=True)  # noqa: T201
+        if not result.diagnostics:
+            print(f"failure report not accepted: {failure}", file=sys.stderr, flush=True)  # noqa: T201
+            return
+        report_failure(env, api, error, cause)
 
 
 def run(env: RunnerEnv, clients: Clients, directory: Path, interrupt: engine.Interrupt | None = None) -> int:
@@ -624,7 +682,7 @@ def run(env: RunnerEnv, clients: Clients, directory: Path, interrupt: engine.Int
         execute(env, clients, directory, redactor, api, interrupt)
     except PhaseFailureError as failure:
         print(redactor.scrub(f"{failure.error}: {failure.cause}"), file=sys.stderr, flush=True)  # noqa: T201
-        report_failure(env, api, failure.error, redactor.scrub(failure.cause))
+        report_failure(env, api, failure.error, redactor.scrub(failure.cause), failure.diagnostics)
         return 1
     except Exception as error:  # noqa: BLE001
         cause = redactor.scrub(f"{type(error).__name__}: {error}")

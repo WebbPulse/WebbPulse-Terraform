@@ -459,6 +459,40 @@ class Changes(BaseModel):
     destroy: int = 0
 
 
+MAX_DIAGNOSTICS = 20
+"""The most diagnostics one phase reports, the API's bound as well."""
+
+DIAGNOSTIC_SUMMARY_MAX_LENGTH = 300
+"""The longest summary a diagnostic carries."""
+
+DIAGNOSTIC_DETAIL_MAX_LENGTH = 2000
+"""The longest detail a diagnostic carries."""
+
+DIAGNOSTIC_LOCATION_MAX_LENGTH = 300
+"""The longest address or file name a diagnostic carries."""
+
+
+class Diagnostic(BaseModel):
+    """One error diagnostic the engine printed in a failed phase.
+
+    The bounds are the API's, so a result the runner builds is never refused for them.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    summary: str = Field(min_length=1, max_length=DIAGNOSTIC_SUMMARY_MAX_LENGTH)
+    detail: str = Field(default="", max_length=DIAGNOSTIC_DETAIL_MAX_LENGTH)
+    """The prose under the summary, without the configuration snippet it quotes."""
+    address: str | None = Field(default=None, max_length=DIAGNOSTIC_LOCATION_MAX_LENGTH)
+    """The resource or module address of its `with` line."""
+    filename: str | None = Field(default=None, max_length=DIAGNOSTIC_LOCATION_MAX_LENGTH)
+    """The configuration file of its `on` line."""
+    line: int | None = Field(default=None, ge=1)
+    """The line in `filename` of its `on` line."""
+    log_line: int = Field(ge=1)
+    """The 1-based line of its `Error:` summary in the phase's log."""
+
+
 class PhaseResult(BaseModel):
     """What the runner reports to the API, which resolves the phase's task token."""
 
@@ -475,3 +509,6 @@ class PhaseResult(BaseModel):
     error_name: str | None = None
     """The short error name of a phase that failed before it had a result. The
     API fails the phase's task with it, so the run's error names it."""
+    diagnostics: list[Diagnostic] = Field(default_factory=list[Diagnostic], max_length=MAX_DIAGNOSTICS)
+    """The engine's error diagnostics when `init`, the plan or the apply failed,
+    empty otherwise. An empty list is left out of the payload."""

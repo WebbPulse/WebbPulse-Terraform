@@ -371,6 +371,7 @@ def fake_engine(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[...
         init_failure_output: str = "",
         init_writes: tuple[tuple[str, str], ...] = (),
         cache_writes: tuple[tuple[str, str], ...] = (),
+        plan_output: str = "",
     ) -> Path:
         document = json.dumps(PLAN_JSON_WITH_CHANGES if plan_json is None else plan_json)
         shown = document if show_output is None else show_output
@@ -387,6 +388,7 @@ INIT_FAILURES = {init_failures!r}
 INIT_FAILURE_OUTPUT = {init_failure_output!r}
 INIT_WRITES = {init_writes!r}
 CACHE_WRITES = {cache_writes!r}
+PLAN_OUTPUT = {plan_output!r}
 INIT_COUNT = {str(bin_directory / "init-count")!r}
 
 if SUBCOMMAND == "version":
@@ -442,6 +444,8 @@ if SUBCOMMAND == "plan":
     except KeyboardInterrupt:
         print("Interrupt received. Gracefully shutting down...", flush=True)
         sys.exit(1)
+    if PLAN_OUTPUT:
+        print(PLAN_OUTPUT, flush=True)
     for written in PLAN_WRITES:
         os.makedirs(os.path.dirname(written) or ".", exist_ok=True)
         open(written, "w").write("generated " + written)

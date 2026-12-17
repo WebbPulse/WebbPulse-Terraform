@@ -1337,6 +1337,11 @@ export interface paths {
         /**
          * Run Logs
          * @description One page of a phase's logs. Pass `next_after` back as `after` to continue.
+         *
+         *     A page is empty only at the end of what the stream holds so far, where
+         *     `next_after` is the `after` that was passed. `tail` returns the phase's last
+         *     `tail` events in order instead, with a `next_after` that follows them; it
+         *     cannot be combined with `after`.
          */
         get: operations["run_logs_api_v1_runs__run_id__logs_get"];
         put?: never;
@@ -2949,6 +2954,30 @@ export interface components {
             status: "connected" | "failed" | "unverified";
         };
         /**
+         * PhaseDiagnostic
+         * @description One error diagnostic the engine printed in a failed phase, as the runner reports it.
+         *
+         *     The runner parses it from the phase's redacted log and leaves out the
+         *     configuration snippet the engine quotes, so the detail is the engine's prose.
+         */
+        PhaseDiagnostic: {
+            /** Address */
+            address?: string | null;
+            /**
+             * Detail
+             * @default
+             */
+            detail?: string;
+            /** Filename */
+            filename?: string | null;
+            /** Line */
+            line?: number | null;
+            /** Log Line */
+            log_line: number;
+            /** Summary */
+            summary: string;
+        };
+        /**
          * PhaseResult
          * @description What the runner reports when a phase ends.
          *
@@ -2964,6 +2993,8 @@ export interface components {
              *     }
              */
             changes?: components["schemas"]["RunChanges"];
+            /** Diagnostics */
+            diagnostics?: components["schemas"]["PhaseDiagnostic"][];
             /**
              * Error
              * @default
@@ -3313,6 +3344,8 @@ export interface components {
             /** Created At */
             created_at: string;
             decision?: components["schemas"]["RunDecision"] | null;
+            /** Diagnostics */
+            diagnostics?: components["schemas"]["RunDiagnostic"][];
             /** Error */
             error?: string | null;
             /** Execution Arn */
@@ -3545,6 +3578,8 @@ export interface components {
             /** Created At */
             created_at: string;
             decision?: components["schemas"]["RunDecision"] | null;
+            /** Diagnostics */
+            diagnostics?: components["schemas"]["RunDiagnostic"][];
             /** Error */
             error?: string | null;
             /** Execution Arn */
@@ -3624,6 +3659,32 @@ export interface components {
              * @default
              */
             comment?: string;
+        };
+        /**
+         * RunDiagnostic
+         * @description A stored diagnostic, naming the phase whose log it came from.
+         */
+        RunDiagnostic: {
+            /** Address */
+            address?: string | null;
+            /**
+             * Detail
+             * @default
+             */
+            detail?: string;
+            /** Filename */
+            filename?: string | null;
+            /** Line */
+            line?: number | null;
+            /** Log Line */
+            log_line: number;
+            /**
+             * Phase
+             * @enum {string}
+             */
+            phase: "plan" | "apply";
+            /** Summary */
+            summary: string;
         };
         /**
          * RunList
@@ -7215,6 +7276,7 @@ export interface operations {
             query?: {
                 phase?: string;
                 after?: string | null;
+                tail?: number | null;
             };
             header?: never;
             path: {
