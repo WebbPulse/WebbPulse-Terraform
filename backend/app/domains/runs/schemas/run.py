@@ -23,9 +23,22 @@ acting for the person who minted it, `vcs` a GitHub App delivery, named by the
 sender of the push or pull request, and `system` the control plane itself, such as the verification
 run a Quick setup stack starts when it reports back."""
 
-RunSource = Literal["api", "vcs_push", "vcs_pr", "aws_connect"]
-"""Where a run came from: the API, a push to a tracked branch, a pull request, or a
-Quick setup stack reporting back."""
+RunSource = Literal["api", "vcs_push", "vcs_pr", "aws_connect", "run_trigger"]
+"""Where a run came from: the API, a push to a tracked branch, a pull request, a
+Quick setup stack reporting back, or another workspace's apply through a run trigger."""
+
+
+class RunTriggeredBy(BaseModel):
+    """One upstream apply that queued, or folded into, a triggered run."""
+
+    workspace_id: str
+    """The upstream workspace."""
+    run_id: str
+    """The upstream run whose apply changed a watched output."""
+    trigger_id: str
+    """The trigger that fired."""
+    outputs: list[str] = Field(default_factory=list[str])
+    """The watched outputs whose values the apply changed."""
 
 
 class RunPullRequest(BaseModel):
@@ -220,6 +233,9 @@ class Run(BaseModel):
     """The commit a VCS run came from. `None` on an API run."""
     decision: RunDecision | None = None
     """The confirmation or discard of the plan, `None` until someone decides."""
+    triggered_by: dict[str, RunTriggeredBy] | None = None
+    """For a `run_trigger` run, every upstream apply that queued it or folded into it
+    while it waited, keyed by upstream run id. `None` on every other run."""
     superseded_by: RunSupersededBy | None = None
     """For a pull request plan, the newer run a later commit of the same pull request
     started on this workspace. `None` while this run is the newest."""

@@ -3,12 +3,16 @@
 A trigger lives on its upstream workspace's row, in the `run_triggers` map keyed by
 trigger id, so the workspaces domain writes it with the grant it already holds and
 the runs domain reads it with the read it already has. Both domains read the map
-through `workspace_triggers`.
+through `workspace_triggers`, and the runs domain decides whether an apply fires a
+trigger through `output_digests` and `changed_outputs`, which compare digests so no
+output value, sensitive or not, is ever held beside another or logged.
 """
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+import hashlib
+import json
+from collections.abc import Mapping, Sequence
 from typing import Final, TypedDict
 
 RUN_TRIGGERS_ATTRIBUTE: Final = "run_triggers"
@@ -86,3 +90,63 @@ def workspace_triggers(workspace: Mapping[str, object]) -> list[StoredRunTrigger
             }
         )
     return triggers
+
+
+def output_digests(outputs: object) -> dict[str, str]:
+    """A digest of each output in a state's `outputs` block, by name.
+
+    The digest covers the value and the type, serialized canonically, so the same
+    output reads the same whatever order its keys were written in.
+
+    Args:
+        outputs: A state document's `outputs` mapping.
+
+    Returns:
+        The SHA-256 hex digest of each output, by output name. Anything not a mapping reads as no outputs.
+    """
+    if not isinstance(outputs, Mapping):
+        return {}
+    digests: dict[str, str] = {}
+    for name, entry in outputs.items():
+        if not isinstance(entry, Mapping):
+            continue
+        canonical = json.dumps(
+            {"type": entry.get("type"), "value": entry.get("value")},
+            sort_keys=True,
+            separators=(",", ":"),
+            default=str,
+        )
+        digests[str(name)] = hashlib.sha256(canonical.encode()).hexdigest()
+    return digests
+
+
+def changed_outputs(
+    previous: Mapping[str, str], current: Mapping[str, str], watched: Sequence[str] | None
+) -> list[str]:
+    """The watched outputs whose digest differs between two states.
+
+    An output added or removed counts as changed.
+
+    Args:
+        previous: The digests of the state before the apply.
+        current: The digests of the state the apply wrote.
+        watched: The names to compare, or `None` to compare every output either state holds.
+
+    Returns:
+        The changed names, sorted.
+    """
+    names = set(watched) if watched is not None else set(previous) | set(current)
+    return sorted(name for name in names if previous.get(name) != current.get(name))
+
+
+__all__ = [
+    "MAX_RUN_TRIGGERS_PER_WORKSPACE",
+    "MAX_WATCHED_OUTPUTS",
+    "OUTPUT_NAME_PATTERN",
+    "RUN_TRIGGERS_ATTRIBUTE",
+    "RUN_TRIGGER_ID_PREFIX",
+    "StoredRunTrigger",
+    "changed_outputs",
+    "output_digests",
+    "workspace_triggers",
+]
