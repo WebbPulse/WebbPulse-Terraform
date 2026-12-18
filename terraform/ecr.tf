@@ -1,6 +1,6 @@
 module "registry" {
   source  = "terraform.webbpulse.com/WebbPulse/platform-modules/aws//modules/ecr-repository"
-  version = "2.95.0"
+  version = "2.95.2"
 
   name_prefix = local.project
 
