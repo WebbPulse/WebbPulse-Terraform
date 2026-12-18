@@ -51,7 +51,7 @@ locals {
 
 module "identity" {
   source  = "terraform.webbpulse.com/WebbPulse/platform-modules/aws//modules/identity"
-  version = "~> 2.89"
+  version = "2.89.0"
 
   name_prefix        = local.prefix
   issuer             = local.identity_issuer

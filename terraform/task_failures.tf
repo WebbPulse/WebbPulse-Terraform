@@ -1,6 +1,6 @@
 module "run_task_failures" {
   source  = "terraform.webbpulse.com/WebbPulse/platform-modules/aws//modules/sqs-queue"
-  version = "~> 2.89"
+  version = "2.89.0"
 
   name = "${local.prefix}-run-task-failures"
 
