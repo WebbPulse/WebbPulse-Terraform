@@ -2282,6 +2282,16 @@ def _is_unchanged(entry: dict[str, Any]) -> bool:
     return entry["action"] == "no-op" and not entry["importing"] and not entry["previous_address"]
 
 
+def _changes_state_only(entry: dict[str, Any]) -> bool:
+    """Whether a projected entry imports, moves or forgets a resource, which only an apply writes to state.
+
+    None of these counts as an add, change or destroy, so the counts alone would
+    call a plan of only these a no-op.
+    """
+    moved = bool(entry["previous_address"]) and entry["previous_address"] != entry["address"]
+    return entry["action"] == "forget" or bool(entry["importing"]) or moved
+
+
 def _drifted_addresses(plan: dict[str, Any]) -> list[str]:
     """The addresses whose remote object the plan's refresh found changed outside Terraform.
 
@@ -2304,7 +2314,9 @@ def summarise_plan(run_id: str, plan: dict[str, Any]) -> dict[str, Any]:
 
     The counts follow Terraform's own summary line: a create adds, an update
     changes, a delete destroys, and a replacement counts once on each of add and
-    destroy. A read or a no-op counts for nothing. `drifted_addresses` names each
+    destroy. A read or a no-op counts for nothing. An import, a move or a forget
+    counts for nothing either, yet still gives the plan changes, because only an
+    apply writes it to state. `drifted_addresses` names each
     resource the plan's refresh found changed outside Terraform; a plan run with
     `-refresh=false` reads no remote object and so never names one.
     """
@@ -2323,6 +2335,8 @@ def summarise_plan(run_id: str, plan: dict[str, Any]) -> dict[str, Any]:
             add += 1
             destroy += 1
 
+    state_only = any(_changes_state_only(entry) for entry in resource_changes)
+
     unchanged_omitted = 0
     if len(resource_changes) > NO_OP_KEPT_BELOW:
         kept = [entry for entry in resource_changes if not _is_unchanged(entry)]
@@ -2339,7 +2353,7 @@ def summarise_plan(run_id: str, plan: dict[str, Any]) -> dict[str, Any]:
         "changes": {"add": add, "change": change, "destroy": destroy},
         "resource_changes": resource_changes,
         "output_changes": output_changes,
-        "has_changes": bool(add or change or destroy or changed_outputs),
+        "has_changes": bool(add or change or destroy or changed_outputs or state_only),
         "unchanged_omitted": unchanged_omitted,
         "drifted_addresses": _drifted_addresses(plan),
     }

@@ -200,6 +200,27 @@ def test_a_plan_without_changes_finishes(auth_client, auto_workspace, uploaded_c
     assert stepfunctions.successes == []
 
 
+def test_an_import_only_plan_auto_applies(auth_client, auto_workspace, uploaded_config_version, stepfunctions):
+    """A plan whose only changes are imports has an apply to do, so auto-apply confirms it."""
+    run = _create(auth_client, auto_workspace, uploaded_config_version)
+    planned = runs_service.record_phase_result(
+        run["run_id"],
+        {
+            "phase": "plan",
+            "exit_code": 0,
+            "changes": {"add": 0, "change": 0, "destroy": 0},
+            "has_changes": True,
+            "error": "",
+        },
+    )
+    assert planned["status"] == "awaiting_confirmation"
+
+    confirmations.handle_record(_record(run["run_id"]))
+
+    assert runs_service.get_run(run["run_id"])["status"] == "applying"
+    assert [call["taskToken"] for call in stepfunctions.successes] == [TASK_TOKEN]
+
+
 def test_turning_it_off_mid_run_stops_the_apply(auth_client, auto_workspace, uploaded_config_version, stepfunctions):
     """The workspace is read again when the token lands, so turning it off holds the run."""
     run = _create(auth_client, auto_workspace, uploaded_config_version)

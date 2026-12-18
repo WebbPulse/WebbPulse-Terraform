@@ -247,6 +247,54 @@ def test_parse_changes_ignores_unchanged_outputs() -> None:
     assert has_changes is False
 
 
+def _plan_with(entry: dict[str, object]) -> str:
+    """A plan JSON document whose only resource change is the given entry."""
+    base: dict[str, object] = {"address": "aws_s3_bucket.kept", "change": {"actions": ["no-op"]}}
+    return json.dumps({"resource_changes": [base | entry]})
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        {"change": {"actions": ["no-op"], "importing": {"id": "bucket-name"}}},
+        {"previous_address": "aws_s3_bucket.old"},
+        {"change": {"actions": ["forget"]}},
+    ],
+    ids=["import", "move", "forget"],
+)
+def test_parse_changes_counts_a_state_only_change_as_a_change(entry: dict[str, object]) -> None:
+    """An import, a move or a forget counts no resource yet still needs an apply to write state."""
+    changes, has_changes = parse_changes(_plan_with(entry))
+    assert changes.model_dump() == {"add": 0, "change": 0, "destroy": 0}
+    assert has_changes is True
+
+
+def test_parse_changes_counts_an_import_only_plan_as_a_change() -> None:
+    """A plan of several imports and nothing else has changes, which is what holds it for its apply."""
+    importing = {"actions": ["no-op"], "importing": {"id": "x"}}
+    plan = {"resource_changes": [{"address": f"stripe_product.p{index}", "change": importing} for index in range(7)]}
+    changes, has_changes = parse_changes(json.dumps(plan))
+    assert changes.model_dump() == {"add": 0, "change": 0, "destroy": 0}
+    assert has_changes is True
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        {},
+        {"previous_address": "aws_s3_bucket.kept"},
+        {"change": {"actions": ["no-op"], "importing": None}},
+        {"change": {"actions": ["read"]}},
+    ],
+    ids=["no-op", "same-address", "null-importing", "read"],
+)
+def test_parse_changes_keeps_a_true_no_op_without_changes(entry: dict[str, object]) -> None:
+    """A no-op that neither imports, moves nor forgets still has no changes."""
+    changes, has_changes = parse_changes(_plan_with(entry))
+    assert changes.model_dump() == {"add": 0, "change": 0, "destroy": 0}
+    assert has_changes is False
+
+
 @pytest.mark.parametrize("payload", ["", "not json", "[]", '{"resource_changes": "nope"}'])
 def test_parse_changes_tolerates_bad_json(payload: str) -> None:
     """Unparseable plan JSON yields zero counts rather than raising."""
