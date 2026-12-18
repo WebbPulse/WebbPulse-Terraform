@@ -527,6 +527,33 @@ def _count_resources(entries: object) -> Changes:
     return Changes(add=add, change=change, destroy=destroy)
 
 
+def _moves_state(entry: object) -> bool:
+    """Whether one `resource_changes` entry changes what state tracks without changing the resource.
+
+    An import and a move arrive with only a `no-op` action, and a `removed` block
+    that keeps the object arrives as `forget`. None of them counts as an add,
+    change or destroy, yet each still needs an apply to write state.
+    """
+    if not isinstance(entry, dict):
+        return False
+    fields = cast("dict[str, object]", entry)
+    actions = _resource_actions(fields)
+    if actions is not None and "forget" in actions:
+        return True
+    change = fields.get("change")
+    if isinstance(change, dict) and cast("dict[str, object]", change).get("importing") is not None:
+        return True
+    previous = fields.get("previous_address")
+    return isinstance(previous, str) and bool(previous) and previous != fields.get("address")
+
+
+def _state_moves(entries: object) -> bool:
+    """Whether any of the plan JSON's `resource_changes` entries imports, moves or forgets a resource."""
+    if not isinstance(entries, list):
+        return False
+    return any(_moves_state(entry) for entry in cast("list[object]", entries))
+
+
 def _outputs_change(entries: object) -> bool:
     """Whether any change object of the plan JSON's `output_changes` map does something other than `no-op`."""
     if not isinstance(entries, dict):
@@ -543,14 +570,15 @@ def parse_changes(plan_json: str) -> tuple[Changes, bool]:
 
     Terraform omits `resource_changes` from a plan that changes no resource, and a
     plan that changes only root module outputs still has changes: applying it is
-    what writes those outputs to state.
+    what writes those outputs to state. So does a plan that only imports, moves or
+    forgets resources, which counts no add, change or destroy.
 
     Args:
         plan_json: The engine's `show -json` rendering of the saved plan.
 
     Returns:
         The add, change and destroy counts from `resource_changes`, and whether a
-        resource or an output changes. Unparseable JSON counts as no changes.
+        resource, its place in state, or an output changes. Unparseable JSON counts as no changes.
     """
     try:
         document: object = json.loads(plan_json)
@@ -561,7 +589,8 @@ def parse_changes(plan_json: str) -> tuple[Changes, bool]:
     plan = cast("dict[str, object]", document)
     counts = _count_resources(plan.get("resource_changes"))
     resources_change = bool(counts.add or counts.change or counts.destroy)
-    return counts, resources_change or _outputs_change(plan.get("output_changes"))
+    state_moves = _state_moves(plan.get("resource_changes"))
+    return counts, resources_change or state_moves or _outputs_change(plan.get("output_changes"))
 
 
 def parse_apply_changes(lines: Sequence[str]) -> Changes | None:
