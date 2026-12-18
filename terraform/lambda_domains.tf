@@ -344,6 +344,12 @@ locals {
         Action   = ["ecs:DescribeTasks"]
         Resource = ["${replace(module.runner.cluster_arn, ":cluster/", ":task/")}/*"]
       },
+      {
+        Sid      = "StopTheRunnerTaskOfACancelledPlan"
+        Effect   = "Allow"
+        Action   = ["ecs:StopTask"]
+        Resource = ["${replace(module.runner.cluster_arn, ":cluster/", ":task/")}/*"]
+      },
       ], local.oidc_issuer_enabled ? [
       {
         Sid      = "SignWorkloadIdentityTokens"

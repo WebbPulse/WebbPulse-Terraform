@@ -5516,6 +5516,19 @@
             "title": "Global Remote State",
             "type": "boolean"
           },
+          "max_concurrent_speculative_plans": {
+            "anyOf": [
+              {
+                "maximum": 50.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Concurrent Speculative Plans"
+          },
           "name": {
             "title": "Name",
             "type": "string"
@@ -5753,6 +5766,19 @@
             "title": "File Triggers Enabled",
             "type": "boolean"
           },
+          "max_concurrent_speculative_plans": {
+            "anyOf": [
+              {
+                "maximum": 50.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Concurrent Speculative Plans"
+          },
           "name": {
             "maxLength": 90,
             "minLength": 1,
@@ -5954,6 +5980,19 @@
                 "type": "null"
               }
             ]
+          },
+          "max_concurrent_speculative_plans": {
+            "anyOf": [
+              {
+                "maximum": 50.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Concurrent Speculative Plans"
           },
           "name": {
             "title": "Name",
@@ -6299,6 +6338,19 @@
               }
             ],
             "title": "Global Remote State"
+          },
+          "max_concurrent_speculative_plans": {
+            "anyOf": [
+              {
+                "maximum": 50.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Concurrent Speculative Plans"
           },
           "pending_run_role_arn": {
             "anyOf": [

@@ -60,6 +60,9 @@ PLAN_SECRET_ARN_PATTERN: Final = re.compile(
 PLAN_SECRET_ARNS_MAX: Final = 10
 """How many secret ARN patterns one workspace may name."""
 
+MAX_CONCURRENT_SPECULATIVE_PLANS_LIMIT: Final = 50
+"""The largest speculative plan cap a workspace may set; beyond this a cap limits nothing."""
+
 PLAN_SECRET_ARN_MAX_LENGTH: Final = 200
 """The longest secret ARN pattern accepted. Together with the reader roles, the list
 must still fit the plan's session policy, which the create and the edit check."""
@@ -299,6 +302,9 @@ class WorkspaceBase(BaseModel):
     auto_apply: bool = False
     """Whether a successful plan with changes applies without a confirmation, like HCP
     Terraform's `auto-apply`. Plan only and pull request runs never apply. Admin only."""
+    max_concurrent_speculative_plans: int | None = Field(default=None, ge=1, le=MAX_CONCURRENT_SPECULATIVE_PLANS_LIMIT)
+    """How many plan only runs may execute on this workspace at once. Further plans wait
+    in a queue and start as slots free up. Unset means no limit. Applies never wait on it."""
 
 
 class WorkspaceCreate(WorkspaceBase):
@@ -363,6 +369,7 @@ CLEARABLE_WORKSPACE_FIELDS: Final = (
     "project_id",
     "global_remote_state",
     "remote_state_consumer_ids",
+    "max_concurrent_speculative_plans",
 )
 """The update fields an explicit JSON null clears.
 
@@ -425,6 +432,8 @@ class WorkspaceUpdate(BaseModel):
     Each has to exist; this workspace itself is dropped. Null or an empty list shares with none."""
     auto_apply: bool | None = None
     """Apply successful plans without a confirmation. Admin only, and audited."""
+    max_concurrent_speculative_plans: int | None = Field(default=None, ge=1, le=MAX_CONCURRENT_SPECULATIVE_PLANS_LIMIT)
+    """Cap how many plan only runs execute at once; the rest queue. Null removes the cap."""
     project_id: str | None = Field(default=None, max_length=64, pattern=PROJECT_ID_PATTERN)
     """Move the workspace to this project. Null or the default project's id moves it back to the
     default. A move touches nothing but this field, so state, runs and variables stay as they are."""

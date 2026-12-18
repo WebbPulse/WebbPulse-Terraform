@@ -109,6 +109,7 @@ WORKSPACE_FIELDS: Final = frozenset(
         "speculative_plans",
         "file_triggers_enabled",
         "pr_plans_ignore_triggers",
+        "max_concurrent_speculative_plans",
         "project_id",
     }
 )
