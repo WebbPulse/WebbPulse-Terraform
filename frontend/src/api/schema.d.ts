@@ -1521,7 +1521,12 @@ export interface paths {
          *     `ORGANIZATION_ID_UNSET`.
          *
          *     Changing `run_api_token_scopes` hands every later run of this workspace a key on
-         *     this API, so it takes `admin` as well as the step-up.
+         *     this API, so it takes `admin` as well as the step-up. The one exception is a run
+         *     token holding the factory grant and `workspaces:write`, which may move a grant
+         *     between values within `["workspaces:read"]`, the empty grant included; any other
+         *     change from it is a 403 `RUN_API_SCOPES_FACTORY_READ_ONLY`. The grant is written only
+         *     if it still holds the value the change was authorized against, or the edit is a 409
+         *     `RUN_API_SCOPES_CHANGED`; a resent grant is held to the same condition.
          *
          *     Changing `auto_apply` turns `runs:write` into the power to apply, so it takes
          *     `admin`, or a run token holding the factory grant, and is recorded as the
@@ -3711,6 +3716,8 @@ export interface components {
             /** Applied Outputs */
             applied_outputs?: components["schemas"]["AppliedOutput"][] | null;
             changes: components["schemas"]["RunChanges"];
+            /** Drifted Addresses */
+            drifted_addresses?: string[];
             /**
              * Has Changes
              * @default false
@@ -4234,6 +4241,8 @@ export interface components {
              * @default false
              */
             global_remote_state?: boolean;
+            /** Max Concurrent Speculative Plans */
+            max_concurrent_speculative_plans?: number | null;
             /** Name */
             name: string;
             /** Pending Run Role Arn */
@@ -4323,6 +4332,8 @@ export interface components {
              * @default true
              */
             file_triggers_enabled?: boolean;
+            /** Max Concurrent Speculative Plans */
+            max_concurrent_speculative_plans?: number | null;
             /** Name */
             name: string;
             /** Plan Assume Role Arns */
@@ -4404,6 +4415,8 @@ export interface components {
             /** Latest Change At */
             latest_change_at: string;
             latest_run?: components["schemas"]["LatestRun"] | null;
+            /** Max Concurrent Speculative Plans */
+            max_concurrent_speculative_plans?: number | null;
             /** Name */
             name: string;
             /** Pending Run Role Arn */
@@ -4526,6 +4539,8 @@ export interface components {
             file_triggers_enabled?: boolean | null;
             /** Global Remote State */
             global_remote_state?: boolean | null;
+            /** Max Concurrent Speculative Plans */
+            max_concurrent_speculative_plans?: number | null;
             /** Pending Run Role Arn */
             pending_run_role_arn?: string | null;
             /** Plan Assume Role Arns */

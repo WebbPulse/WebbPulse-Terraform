@@ -26,7 +26,12 @@ export const WORKSPACE_SORTS: readonly SortChoice[] = [
 /** The order a list starts in when the address names none. */
 export const DEFAULT_WORKSPACE_SORT: WorkspaceSort = 'name';
 
-/** The sort the address holds, or the default for a missing or unknown one. */
+/**
+ * The sort the address holds, or the default for a missing or unknown one.
+ *
+ * @param value - The value to check.
+ * @returns The sort the address holds, or the default for a missing or unknown one.
+ */
 export function readSort(value: string | null): WorkspaceSort {
   const found = WORKSPACE_SORTS.find((choice) => choice.id === value);
   return found === undefined ? DEFAULT_WORKSPACE_SORT : found.id;
@@ -35,6 +40,12 @@ export function readSort(value: string | null): WorkspaceSort {
 /**
  * Applies one change to the address's query, dropping a key whose value is
  * its default so a plain list keeps a plain address.
+ *
+ * @param current - The current value.
+ * @param key - The key.
+ * @param value - The value to check.
+ * @param fallback - The fallback.
+ * @returns The changed query.
  */
 export function withParam(
   current: URLSearchParams,
@@ -51,7 +62,13 @@ export function withParam(
   return next;
 }
 
-/** The workspaces whose name holds the search, ignoring case. */
+/**
+ * The workspaces whose name holds the search, ignoring case.
+ *
+ * @param items - The items.
+ * @param search - The search.
+ * @returns The workspaces whose name holds the search, ignoring case.
+ */
 export function matchingName<T extends { name: string }>(
   items: readonly T[],
   search: string
@@ -73,6 +90,10 @@ export interface ProjectGroup {
  * Splits the sorted list into its projects, keeping the sort inside each one.
  * Projects come in the API's order, the default first; a workspace naming a
  * project the list has not caught up with yet still shows, under its id.
+ *
+ * @param workspaces - The workspaces.
+ * @param projects - The projects.
+ * @returns The projects with their workspaces, in order.
  */
 export function groupByProject(
   workspaces: readonly WorkspaceListItem[],
@@ -99,6 +120,9 @@ export function groupByProject(
 /**
  * Whether a project is the default one while it holds no workspaces, which the
  * browsing menus leave out. Pickers that place a workspace still offer it.
+ *
+ * @param project - The project.
+ * @returns Whether a project is the default one while it holds no workspaces, which the browsing menus leave out.
  */
 export function isEmptyDefault(
   project: Pick<Project, 'project_id' | 'is_default' | 'workspace_count'>
@@ -108,7 +132,12 @@ export function isEmptyDefault(
   return isDefault && (project.workspace_count ?? 0) === 0;
 }
 
-/** The projects a browsing menu lists: all of them but an empty default. */
+/**
+ * The projects a browsing menu lists: all of them but an empty default.
+ *
+ * @param projects - The projects.
+ * @returns The projects a browsing menu lists: all of them but an empty default.
+ */
 export function browsableProjects<
   T extends Pick<Project, 'project_id' | 'is_default' | 'workspace_count'>,
 >(projects: readonly T[]): T[] {

@@ -168,7 +168,7 @@ resource "aws_lambda_function" "oidc_issuer" {
 
 module "oidc_certificate" {
   source  = "terraform.webbpulse.com/WebbPulse/platform-modules/aws//modules/acm-certificate"
-  version = "~> 2.89"
+  version = "2.95.0"
 
   providers = {
     aws         = aws
@@ -186,7 +186,7 @@ module "oidc_api" {
   count = local.oidc_issuer_count
 
   source  = "terraform.webbpulse.com/WebbPulse/platform-modules/aws//modules/http-api"
-  version = "~> 2.89"
+  version = "2.95.0"
 
   name        = "${local.prefix}-oidc"
   description = "The control plane's OIDC issuer. Anonymous by design and never behind the access gate: Google and Azure fetch it unauthenticated"

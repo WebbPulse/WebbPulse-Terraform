@@ -36,6 +36,8 @@ export interface RunLogViewerProps {
  * Given a `target`, it stops following, keeps reading pages until that line
  * has loaded or {@link TARGET_PAGE_LIMIT} more pages came back without it, then
  * scrolls the line into view and highlights it.
+ *
+ * @returns One phase of a run's logs.
  */
 export function RunLogViewer({
   runId,

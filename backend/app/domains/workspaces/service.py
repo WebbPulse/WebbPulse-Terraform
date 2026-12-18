@@ -17,6 +17,7 @@ import boto3
 from boto3.dynamodb.conditions import Attr, Key
 from botocore.config import Config
 from webbpulse.dynamodb import ConditionFailed, new_ulid, now_iso
+from webbpulse.pagination import iter_all
 from webbpulse.storage import presigned_put
 
 from app.common.composition.settings import Settings, get_settings
@@ -64,6 +65,8 @@ from .vcs_connect import RepositoryNotInstalledError
 if TYPE_CHECKING:
     from collections.abc import Callable
 
+    from boto3.dynamodb.conditions import ConditionBase
+
 _log = logging.getLogger(__name__)
 
 __all__ = [
@@ -76,6 +79,7 @@ __all__ = [
     "ProjectNotFoundError",
     "RemoteStateConsumerNotFoundError",
     "RepositoryNotInstalledError",
+    "RunApiTokenScopesChangedError",
     "RunRoleMissingError",
     "RunStillActiveError",
     "VariableNotFoundError",
@@ -121,6 +125,10 @@ IAM_ROLE_NAME_MAX_LENGTH: Final = 64
 
 class WorkspaceNameTakenError(Exception):
     """Another workspace already holds this name."""
+
+
+class RunApiTokenScopesChangedError(Exception):
+    """The workspace's run API token grant no longer holds the value an edit was authorized against."""
 
 
 class RemoteStateConsumerNotFoundError(Exception):
@@ -287,6 +295,8 @@ def create_workspace(payload: dict[str, Any], *, settings: Settings | None = Non
         item["project_id"] = project_id
     if payload.get("plan_role_arn"):
         item["plan_role_arn"] = str(payload["plan_role_arn"])
+    if payload.get("max_concurrent_speculative_plans") is not None:
+        item["max_concurrent_speculative_plans"] = int(payload["max_concurrent_speculative_plans"])
     if payload.get("tracked_branch"):
         item["tracked_branch"] = str(payload["tracked_branch"])
     if payload.get("vcs_repo"):
@@ -320,7 +330,7 @@ def list_workspaces(*, settings: Settings | None = None) -> list[dict[str, Any]]
     a table with no collection key has nothing to query on.
     """
     resolved = settings or get_settings()
-    items = list(repositories.workspaces(resolved).iter_scan())
+    items = list(iter_all(repositories.workspaces(resolved).scan_pages(), reason="completeness-check"))
     return sorted(items, key=lambda item: str(item.get("workspace_id", "")))
 
 
@@ -410,6 +420,7 @@ def update_workspace(  # noqa: PLR0915, PLR0912, C901
     changes: dict[str, Any],
     *,
     settings: Settings | None = None,
+    expected_run_api_token_scopes: list[str] | None = None,
 ) -> dict[str, Any]:
     """Apply a partial edit to one workspace, or `WorkspaceNotFoundError`.
 
@@ -449,6 +460,10 @@ def update_workspace(  # noqa: PLR0915, PLR0912, C901
     A change to `run_api_token_scopes`, a clear included, stamps the grant's current
     version, so the run API token's one-off factory migration never touches a grant an
     admin chose since.
+
+    `expected_run_api_token_scopes`, when given, is the stored grant the edit was
+    authorized against: the write lands only if the grant still holds exactly that,
+    an empty list meaning none, or raises `RunApiTokenScopesChangedError`.
     """
     resolved = settings or get_settings()
     if "project_id" in changes:
@@ -521,20 +536,35 @@ def update_workspace(  # noqa: PLR0915, PLR0912, C901
     if removals:
         expression += " REMOVE " + ", ".join(f"#{key}" for key in removals)
     repository = repositories.workspaces(resolved)
+    condition = Attr("workspace_id").exists()
+    if expected_run_api_token_scopes is not None:
+        condition &= _grant_still(expected_run_api_token_scopes)
     try:
         updated = repository.update(
             {"workspace_id": workspace_id},
             update_expression=expression,
             expression_names=names,
             expression_values=values,
-            condition=Attr("workspace_id").exists(),
+            condition=condition,
             return_values="ALL_NEW",
         )
     except ConditionFailed as error:
+        if expected_run_api_token_scopes is not None and repository.get(
+            {"workspace_id": workspace_id}, consistent=True
+        ):
+            raise RunApiTokenScopesChangedError(workspace_id) from error
         raise WorkspaceNotFoundError(workspace_id) from error
     if updated is None:
         raise WorkspaceNotFoundError(workspace_id)
     return updated
+
+
+def _grant_still(expected: list[str]) -> ConditionBase:
+    """The condition that the stored run API token grant is exactly `expected`, an empty one being absent or empty."""
+    attribute = Attr(RUN_API_TOKEN_SCOPES_ATTRIBUTE)
+    if expected:
+        return attribute.eq(expected)
+    return attribute.not_exists() | attribute.size().eq(0)
 
 
 def _resolve_project_move(changes: dict[str, Any], *, settings: Settings) -> dict[str, Any]:
@@ -610,8 +640,11 @@ def delete_workspace(workspace_id: str, *, force: bool = False, settings: Settin
     config_versions_repository = repositories.config_versions(resolved)
     config_keys = [
         {"config_version_id": str(item["config_version_id"])}
-        for item in config_versions_repository.iter_query(
-            Key("workspace_id").eq(workspace_id), index_name=CONFIG_VERSIONS_BY_WORKSPACE_INDEX
+        for item in iter_all(
+            config_versions_repository.query_pages(
+                Key("workspace_id").eq(workspace_id), index_name=CONFIG_VERSIONS_BY_WORKSPACE_INDEX
+            ),
+            reason="cleanup-sweep",
         )
     ]
     if config_keys:
@@ -619,7 +652,9 @@ def delete_workspace(workspace_id: str, *, force: bool = False, settings: Settin
     variables_repository = repositories.variables(resolved)
     keys = [
         {"workspace_id": workspace_id, "key": str(item["key"])}
-        for item in variables_repository.iter_query(Key("workspace_id").eq(workspace_id))
+        for item in iter_all(
+            variables_repository.query_pages(Key("workspace_id").eq(workspace_id)), reason="cleanup-sweep"
+        )
     ]
     if keys:
         variables_repository.delete_many(keys)
@@ -970,9 +1005,12 @@ def list_config_versions(
     get_workspace(workspace_id, settings=resolved)
     return [
         reconcile_config_version(item, settings=resolved)
-        for item in repositories.config_versions(resolved).iter_query(
-            Key("workspace_id").eq(workspace_id),
-            index_name=CONFIG_VERSIONS_BY_WORKSPACE_INDEX,
+        for item in iter_all(
+            repositories.config_versions(resolved).query_pages(
+                Key("workspace_id").eq(workspace_id),
+                index_name=CONFIG_VERSIONS_BY_WORKSPACE_INDEX,
+            ),
+            reason="completeness-check",
         )
     ]
 

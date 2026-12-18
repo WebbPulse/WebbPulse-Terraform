@@ -13,6 +13,7 @@ from typing import Any
 
 from boto3.dynamodb.conditions import Attr, Key
 from webbpulse.dynamodb import ConditionFailed, new_ulid, now_iso
+from webbpulse.pagination import iter_all
 
 from app.common.composition.settings import Settings, get_settings
 from app.common.db import repositories
@@ -62,7 +63,10 @@ def render_project(item: dict[str, Any], *, workspace_count: int = 0) -> dict[st
 
 def _workspace_counts(settings: Settings) -> Counter[str]:
     """How many workspaces each project holds, from one scan of the workspaces table."""
-    return Counter(project_of(row) for row in repositories.workspaces(settings).iter_scan())
+    return Counter(
+        project_of(row)
+        for row in iter_all(repositories.workspaces(settings).scan_pages(), reason="client-side-aggregate")
+    )
 
 
 def find_by_name(name: str, *, settings: Settings | None = None) -> dict[str, Any] | None:
@@ -115,7 +119,7 @@ def list_projects(*, settings: Settings | None = None) -> list[dict[str, Any]]:
     """
     resolved = settings or get_settings()
     stored = sorted(
-        repositories.projects(resolved).iter_scan(),
+        iter_all(repositories.projects(resolved).scan_pages(), reason="completeness-check"),
         key=lambda item: (name_key(str(item.get("name", ""))), str(item["project_id"])),
     )
     counts = _workspace_counts(resolved)

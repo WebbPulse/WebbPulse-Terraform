@@ -23,7 +23,11 @@ export type ApiMock = {
     : never;
 };
 
-/** A fresh mock of every API method, each rejecting until a test sets it. */
+/**
+ * A fresh mock of every API method, each rejecting until a test sets it.
+ *
+ * @returns A fresh mock of every API method, each rejecting until a test sets it.
+ */
 export function createApiMock(): ApiMock {
   const names: (keyof TerraformApi)[] = [
     'getAuthClient',
@@ -89,10 +93,11 @@ export function createApiMock(): ApiMock {
     'deleteProvider',
     'createTerraformLoginAuthorization',
   ];
-  const mock = {} as Record<string, Mock>;
+  const mock: Record<string, Mock> = {};
   for (const name of names) {
     mock[name] = vi.fn();
   }
+  // eslint-disable-next-line @typescript-eslint/consistent-type-assertions -- a test double built by name cannot be narrowed into the mapped mock type it stands in for
   return mock as ApiMock;
 }
 
@@ -102,7 +107,7 @@ export const apiMock = createApiMock();
 /** Clears every recorded call and implementation between tests. */
 export function resetApiMock(): void {
   for (const value of Object.values(apiMock)) {
-    (value as Mock).mockReset();
+    value.mockReset();
   }
 }
 
@@ -112,8 +117,11 @@ export function resetApiMock(): void {
  *
  * The `importActual` lives here so no test file needs an inline `typeof import`
  * annotation, and every page test's factory is a one-liner.
+ *
+ * @returns The real client module with `api` swapped for the mock.
  */
 export async function apiClientModuleMock(): Promise<ApiClient> {
   const actual = await vi.importActual<ApiClient>('../api/client');
+  // eslint-disable-next-line @typescript-eslint/consistent-type-assertions -- the mock stands in for the real api object, which it cannot be narrowed into
   return { ...actual, api: apiMock as unknown as ApiClient['api'] };
 }

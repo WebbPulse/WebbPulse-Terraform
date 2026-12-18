@@ -33,6 +33,7 @@ import boto3
 from boto3.dynamodb.conditions import Attr, Key
 from botocore.exceptions import BotoCoreError, ClientError
 from webbpulse.dynamodb import ConditionFailed, now_iso
+from webbpulse.pagination import iter_all
 from webbpulse.storage import presigned_get
 
 from app.common.composition.settings import Settings, get_settings
@@ -205,8 +206,11 @@ def connected_provider(namespace: str, type_: str, *, settings: Settings) -> dic
 def connected_providers(repository_id: str, *, settings: Settings) -> list[dict[str, Any]]:
     """Every provider row connected to the repository with this id. A scan, as for modules."""
     return list(
-        repositories.registry(settings).iter_scan(
-            filter_expression=Attr("sk").eq(PROVIDER_SK) & Attr("vcs_repository_id").eq(str(repository_id))
+        iter_all(
+            repositories.registry(settings).scan_pages(
+                filter_expression=Attr("sk").eq(PROVIDER_SK) & Attr("vcs_repository_id").eq(str(repository_id))
+            ),
+            reason="lookup-without-index",
         )
     )
 
@@ -231,8 +235,11 @@ def resync_provider(
 
 def version_rows(namespace: str, type_: str, *, settings: Settings) -> Iterable[dict[str, Any]]:
     """Every version row of one provider, whatever its status."""
-    return repositories.registry(settings).iter_query(
-        Key("pk").eq(provider_pk(namespace, type_)) & Key("sk").begins_with(service.VERSION_SK_PREFIX)
+    return iter_all(
+        repositories.registry(settings).query_pages(
+            Key("pk").eq(provider_pk(namespace, type_)) & Key("sk").begins_with(service.VERSION_SK_PREFIX)
+        ),
+        reason="completeness-check",
     )
 
 
@@ -357,7 +364,10 @@ def list_providers(*, settings: Settings | None = None) -> list[dict[str, Any]]:
     resolved = settings or get_settings()
     heads: dict[str, Mapping[str, Any]] = {}
     versions: dict[str, list[Mapping[str, Any]]] = {}
-    for row in repositories.registry(resolved).iter_scan(filter_expression=Attr("pk").begins_with(PROVIDER_PK_PREFIX)):
+    for row in iter_all(
+        repositories.registry(resolved).scan_pages(filter_expression=Attr("pk").begins_with(PROVIDER_PK_PREFIX)),
+        reason="operator-listing",
+    ):
         pk = str(row["pk"])
         if row.get("sk") == PROVIDER_SK:
             heads[pk] = row
@@ -373,7 +383,12 @@ def get_provider(namespace: str, type_: str, *, settings: Settings | None = None
         ProviderNotFoundError: No provider sits at the address.
     """
     resolved = settings or get_settings()
-    rows = list(repositories.registry(resolved).iter_query(Key("pk").eq(provider_pk(namespace, type_))))
+    rows = list(
+        iter_all(
+            repositories.registry(resolved).query_pages(Key("pk").eq(provider_pk(namespace, type_))),
+            reason="completeness-check",
+        )
+    )
     head = next((row for row in rows if row.get("sk") == PROVIDER_SK), None)
     if head is None:
         msg = f"{namespace}/{type_}"
@@ -389,7 +404,7 @@ def delete_provider(namespace: str, type_: str, *, settings: Settings | None = N
     """
     resolved = settings or get_settings()
     table = repositories.registry(resolved)
-    rows = list(table.iter_query(Key("pk").eq(provider_pk(namespace, type_))))
+    rows = list(iter_all(table.query_pages(Key("pk").eq(provider_pk(namespace, type_))), reason="cleanup-sweep"))
     if not rows:
         msg = f"{namespace}/{type_}"
         raise ProviderNotFoundError(msg)

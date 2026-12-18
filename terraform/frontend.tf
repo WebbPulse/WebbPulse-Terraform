@@ -1,6 +1,6 @@
 module "frontend" {
   source  = "terraform.webbpulse.com/WebbPulse/platform-modules/aws//modules/spa-frontend"
-  version = "~> 2.89"
+  version = "2.95.0"
 
   name = "${local.prefix}-frontend"
 

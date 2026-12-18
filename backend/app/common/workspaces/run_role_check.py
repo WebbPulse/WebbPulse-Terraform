@@ -38,6 +38,7 @@ from typing import Any, Final, Literal
 
 from boto3.dynamodb.conditions import Attr, Key
 from webbpulse.dynamodb import ConditionFailed, now_iso
+from webbpulse.pagination import iter_all
 
 from app.common.composition.settings import Settings, get_settings
 from app.common.db import repositories
@@ -121,10 +122,13 @@ def _verdict(run: dict[str, Any]) -> RunRoleCheckStatus | None:
 def _evidence(workspace_id: str, role_arn: str, settings: Settings) -> tuple[dict[str, Any], RunRoleCheckStatus] | None:
     """The newest run that tried `role_arn` and reached a verdict, with that verdict."""
     scanned = 0
-    for item in repositories.runs(settings).iter_query(
-        Key("workspace_id").eq(workspace_id),
-        index_name=RUNS_BY_WORKSPACE_INDEX,
-        ascending=False,
+    for item in iter_all(
+        repositories.runs(settings).query_pages(
+            Key("workspace_id").eq(workspace_id),
+            index_name=RUNS_BY_WORKSPACE_INDEX,
+            ascending=False,
+        ),
+        reason="lookup-without-index",
     ):
         if str(item.get("run_id", "")) == SEMAPHORE_RUN_ID:
             continue

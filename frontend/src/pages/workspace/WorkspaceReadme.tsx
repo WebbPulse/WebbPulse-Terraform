@@ -23,6 +23,8 @@ export interface WorkspaceReadmeProps {
  * The README is stored on the configuration version when it is ingested, so this
  * reads one row and never reaches GitHub. Nothing renders until it arrives, and
  * a version with no README leaves a one line hint rather than an empty card.
+ *
+ * @returns The README of the configuration the workspace tracks.
  */
 export function WorkspaceReadme({
   workspaceId,

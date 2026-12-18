@@ -27,6 +27,9 @@ function onVisible(): void {
 /**
  * Subscribes a reader, starting the one interval on the first and stopping it
  * after the last, so an idle page runs no timer at all.
+ *
+ * @param listener - The listener.
+ * @returns Unsubscribes the reader.
  */
 function subscribe(listener: () => void): () => void {
   listeners.add(listener);
@@ -45,12 +48,20 @@ function subscribe(listener: () => void): () => void {
   };
 }
 
-/** The shared clock's current reading. */
+/**
+ * The shared clock's current reading.
+ *
+ * @returns The shared clock's current reading.
+ */
 function snapshot(): number {
   return now;
 }
 
-/** The current time from the shared clock, re-rendering the caller as it ticks. */
+/**
+ * The current time from the shared clock, re-rendering the caller as it ticks.
+ *
+ * @returns The current time from the shared clock, re-rendering the caller as it ticks.
+ */
 export function useClock(): number {
   return useSyncExternalStore(subscribe, snapshot, snapshot);
 }

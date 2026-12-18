@@ -42,12 +42,21 @@ import {
 } from './notifications';
 import { contract } from '../../../api/contract';
 
-/** The refetch key for one workspace's notification configurations. */
+/**
+ * The refetch key for one workspace's notification configurations.
+ *
+ * @param workspaceId - The workspace id.
+ * @returns The refetch key for one workspace's notification configurations.
+ */
 function notificationsKey(workspaceId: string): string {
   return `notifications:${workspaceId}`;
 }
 
-/** The notifications page. */
+/**
+ * The notifications page.
+ *
+ * @returns The notifications page.
+ */
 export function NotificationsSettings(): React.ReactElement {
   const { workspace } = useWorkspace();
   const workspaceId = workspace.workspace_id;
@@ -160,7 +169,11 @@ type TestResult =
   | { id: string; delivery: NotificationDelivery }
   | { id: string; error: unknown };
 
-/** The table of configurations, each row with its toggle, a test send, an edit and a delete. */
+/**
+ * The table of configurations, each row with its toggle, a test send, an edit and a delete.
+ *
+ * @returns The table of configurations, each row with its toggle, a test send, an edit and a delete.
+ */
 function NotificationTable({
   workspaceId,
   queryKey,
@@ -326,7 +339,11 @@ function NotificationTable({
   );
 }
 
-/** The triggers a configuration fires on, or a note that only test sends go out. */
+/**
+ * The triggers a configuration fires on, or a note that only test sends go out.
+ *
+ * @returns The triggers a configuration fires on, or a note that only test sends go out.
+ */
 function TriggerList({
   triggers,
 }: {
@@ -359,7 +376,11 @@ const DELIVERY_DOT: Record<NotificationDelivery['status'], string> = {
   retrying: 'bg-warning',
 };
 
-/** The newest delivery's outcome and when it was attempted, or a dash before the first. */
+/**
+ * The newest delivery's outcome and when it was attempted, or a dash before the first.
+ *
+ * @returns The newest delivery's outcome and when it was attempted, or a dash before the first.
+ */
 function LastDelivery({
   delivery,
 }: {
@@ -385,7 +406,11 @@ function LastDelivery({
   );
 }
 
-/** A switch that turns a configuration on or off. */
+/**
+ * A switch that turns a configuration on or off.
+ *
+ * @returns A switch that turns a configuration on or off.
+ */
 function EnabledSwitch({
   item,
   busy,
@@ -422,7 +447,11 @@ function EnabledSwitch({
   );
 }
 
-/** What a test send came back with: the receiver's answer, or why it was not sent. */
+/**
+ * What a test send came back with: the receiver's answer, or why it was not sent.
+ *
+ * @returns What a test send came back with: the receiver's answer, or why it was not sent.
+ */
 function TestResultNotice({
   result,
   onDismiss,
@@ -467,7 +496,11 @@ function TestResultNotice({
   );
 }
 
-/** The confirmation inside the delete dialog. */
+/**
+ * The confirmation inside the delete dialog.
+ *
+ * @returns The confirmation inside the delete dialog.
+ */
 function DeleteConfirm({
   workspaceId,
   queryKey,
@@ -517,6 +550,8 @@ function DeleteConfirm({
  * The URL and token are write only, so editing starts with both blank: a blank
  * URL or token keeps the stored one rather than round tripping a value the
  * browser was never given.
+ *
+ * @returns The form that creates or edits one configuration.
  */
 function NotificationForm({
   workspaceId,

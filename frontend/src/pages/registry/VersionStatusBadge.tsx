@@ -5,7 +5,11 @@ import { Badge } from '@webbpulse/ui';
 import type { ModuleVersionStatus } from '../../api';
 import { STATUS_LABELS, STATUS_VARIANTS } from './moduleText';
 
-/** A tone-soft pill for one version status. */
+/**
+ * A tone-soft pill for one version status.
+ *
+ * @returns A tone-soft pill for one version status.
+ */
 export function VersionStatusBadge({
   status,
 }: {

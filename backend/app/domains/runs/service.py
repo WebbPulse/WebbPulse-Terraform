@@ -7,7 +7,11 @@ machine execution or, when that workspace already has an applying run in flight,
 stores the new run `pending` with `queued_behind` set and starts nothing. The run
 ahead of it starts it when it finishes, which is the only place a queued run is
 promoted. A plan only run is speculative, as on HCP Terraform: it reads state
-without the lock, never queues and never blocks, so only the semaphore limits it.
+without the lock and never blocks an applying run. By default it never queues
+either, so only the semaphore limits it. A workspace that sets
+`max_concurrent_speculative_plans` caps how many execute at once through a slot
+row of its own, and plans past the cap queue in a separate FIFO that only plan
+endings and plan creates move, so applies never wait on it.
 A saved plan (`terraform plan -out`) holds the queue only while it plans. Parked
 awaiting its apply it blocks nothing, and it records the state serial and lineage
 it planned against, so an apply after the state moved on is refused as stale.
@@ -27,6 +31,7 @@ slot permanently.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import re
@@ -38,6 +43,7 @@ import boto3
 from boto3.dynamodb.conditions import Attr, Key
 from botocore.exceptions import ClientError
 from webbpulse.dynamodb import ConditionFailed, Repository, new_ulid, now_iso
+from webbpulse.pagination import iter_all
 from webbpulse.storage import presigned_get, presigned_put
 
 from app.common.composition.settings import Settings, get_settings
@@ -54,6 +60,7 @@ from app.common.workspaces.projects import project_of, project_workspace_ids
 from . import api_credentials, registry_credentials, run_options, vending
 
 if TYPE_CHECKING:
+    from mypy_boto3_ecs.client import ECSClient
     from mypy_boto3_logs.client import CloudWatchLogsClient
     from mypy_boto3_s3.client import S3Client
     from mypy_boto3_stepfunctions.client import SFNClient
@@ -63,6 +70,16 @@ if TYPE_CHECKING:
 _log = logging.getLogger(__name__)
 
 RUN_ID_PREFIX: Final = "run-"
+
+SPECULATIVE_SLOTS_PREFIX: Final = "speculative-slots#"
+"""The key prefix of a workspace's speculative plan slot row in the runs table. The row
+carries no `workspace_id` or `collection`, so no index ever returns it as a run."""
+
+SPECULATIVE_CAP_ATTRIBUTE: Final = "max_concurrent_speculative_plans"
+"""The workspace attribute capping how many plan only runs execute at once. Absent means no cap."""
+
+RUNNER_TASK_ATTRIBUTE: Final = "runner_task_id"
+"""Where the token exchange records the ECS task running the run's current phase."""
 
 DEFAULT_RUN_PAGE_SIZE: Final = 50
 """How many runs a cross-workspace page holds when the caller names no limit."""
@@ -286,9 +303,10 @@ def _is_run_row(item: dict[str, Any]) -> bool:
     index and it cannot be returned by any of them. This is the belt on top of
     that: if anything ever stamps a `workspace_id` onto the semaphore row it
     would appear in a workspace's list as a run with no status, and this keeps it
-    out of every read path regardless.
+    out of every read path regardless. A speculative slot row is kept out the same way.
     """
-    return str(item.get("run_id", "")) != SEMAPHORE_RUN_ID
+    run_id = str(item.get("run_id", ""))
+    return run_id != SEMAPHORE_RUN_ID and not run_id.startswith(SPECULATIVE_SLOTS_PREFIX)
 
 
 def semaphore_holders(*, settings: Settings | None = None) -> set[str]:
@@ -366,8 +384,93 @@ def prune_semaphore(*, settings: Settings | None = None) -> list[str]:
 
 
 def is_plan_only(run: Mapping[str, Any]) -> bool:
-    """Whether a run is speculative, so it neither queues nor blocks its workspace."""
+    """Whether a run is speculative, so it never queues behind or blocks an applying run."""
     return bool(run.get("plan_only", False))
+
+
+def speculative_slots_key(workspace_id: str) -> str:
+    """The runs table key of `workspace_id`'s speculative plan slot row."""
+    return f"{SPECULATIVE_SLOTS_PREFIX}{workspace_id}"
+
+
+def speculative_cap(workspace: Mapping[str, Any]) -> int | None:
+    """How many plan only runs may execute on this workspace at once, or `None` for no cap."""
+    raw = workspace.get(SPECULATIVE_CAP_ATTRIBUTE)
+    if raw is None or isinstance(raw, bool):
+        return None
+    try:
+        cap = int(raw)
+    except (TypeError, ValueError):
+        return None
+    return cap if cap >= 1 else None
+
+
+def speculative_slot_holders(workspace_id: str, *, settings: Settings | None = None) -> set[str]:
+    """The plan only runs holding one of `workspace_id`'s speculative slots, empty when there is no row."""
+    resolved = settings or get_settings()
+    item = _runs(resolved).get({"run_id": speculative_slots_key(workspace_id)}, consistent=True)
+    holders = (item or {}).get("holders")
+    if not holders:
+        return set()
+    return {str(holder) for holder in holders}
+
+
+def _acquire_speculative_slot(workspace_id: str, run_id: str, cap: int, *, settings: Settings) -> bool:
+    """Take a speculative slot for `run_id` if one is free, returning whether it holds one.
+
+    One conditional `ADD`, so two creates racing for the last slot cannot both win. A
+    run that already holds a slot passes the condition again, which makes a retry safe.
+    """
+    try:
+        _runs(settings).update(
+            {"run_id": speculative_slots_key(workspace_id)},
+            update_expression="ADD holders :holder",
+            expression_values={":holder": {run_id}},
+            condition=Attr("holders").not_exists() | Attr("holders").size().lt(cap) | Attr("holders").contains(run_id),
+        )
+    except ConditionFailed:
+        return False
+    return True
+
+
+def release_speculative_slot(workspace_id: str, run_id: str, *, settings: Settings | None = None) -> None:
+    """Free `run_id`'s speculative slot on `workspace_id`, if the workspace has a slot row.
+
+    Idempotent, and conditional on the row existing, so ending a plan on a workspace
+    that never set a cap writes nothing.
+    """
+    resolved = settings or get_settings()
+    with contextlib.suppress(ConditionFailed):
+        _runs(resolved).update(
+            {"run_id": speculative_slots_key(workspace_id)},
+            update_expression="DELETE holders :holder",
+            expression_values={":holder": {run_id}},
+            condition=Attr("run_id").exists(),
+        )
+
+
+def _prune_speculative_slots(workspace_id: str, *, settings: Settings) -> None:
+    """Drop every speculative slot holder whose run is finished or gone.
+
+    The slot row's own self healing pass, as `prune_semaphore` is for the semaphore:
+    a holder leaks when a run ends without reaching `_after_ending`, and a leaked
+    holder would cost the workspace a plan slot for good.
+    """
+    stale: set[str] = set()
+    for holder in speculative_slot_holders(workspace_id, settings=settings):
+        try:
+            run = get_run(holder, consistent=True, settings=settings)
+        except RunNotFoundError:
+            stale.add(holder)
+            continue
+        if str(run.get("status", "")) in TERMINAL_STATUSES:
+            stale.add(holder)
+    if stale:
+        _runs(settings).update(
+            {"run_id": speculative_slots_key(workspace_id)},
+            update_expression="DELETE holders :holder",
+            expression_values={":holder": stale},
+        )
 
 
 def is_parked_saved_plan(run: Mapping[str, Any]) -> bool:
@@ -392,10 +495,13 @@ def active_run(
     it is choosing between are themselves `pending`.
     """
     resolved = settings or get_settings()
-    for item in _runs(resolved).iter_query(
-        Key("workspace_id").eq(workspace_id),
-        index_name=RUNS_BY_WORKSPACE_INDEX,
-        ascending=False,
+    for item in iter_all(
+        _runs(resolved).query_pages(
+            Key("workspace_id").eq(workspace_id),
+            index_name=RUNS_BY_WORKSPACE_INDEX,
+            ascending=False,
+        ),
+        reason="lookup-without-index",
     ):
         if (
             _is_run_row(item)
@@ -411,10 +517,13 @@ def _queued_runs(workspace_id: str, *, settings: Settings) -> list[dict[str, Any
     """The workspace's `pending` queued runs, oldest first, so the queue is FIFO."""
     return [
         item
-        for item in _runs(settings).iter_query(
-            Key("workspace_id").eq(workspace_id),
-            index_name=RUNS_BY_WORKSPACE_INDEX,
-            ascending=True,
+        for item in iter_all(
+            _runs(settings).query_pages(
+                Key("workspace_id").eq(workspace_id),
+                index_name=RUNS_BY_WORKSPACE_INDEX,
+                ascending=True,
+            ),
+            reason="completeness-check",
         )
         if _is_run_row(item) and str(item.get("status", "")) == "pending" and item.get("queued_behind")
     ]
@@ -497,6 +606,7 @@ def create_run(  # noqa: PLR0913, C901
     if not plan_only:
         _refuse_unapplicable(config_version, workspace, actor=actor)
     blocking = None if plan_only else active_run(workspace_id, settings=resolved)
+    cap = speculative_cap(workspace) if plan_only else None
     save_plan = not plan_only and bool(payload.get("save_plan", False))
     item: dict[str, Any] = {
         "run_id": run_id,
@@ -542,7 +652,33 @@ def create_run(  # noqa: PLR0913, C901
 
     if blocking is not None:
         return item
-    return start_run(run_id, settings=resolved)
+    return _start_or_queue_speculative(item, cap, settings=resolved)
+
+
+def _start_or_queue_speculative(item: dict[str, Any], cap: int | None, *, settings: Settings) -> dict[str, Any]:
+    """Start a stored run that queues behind no applying run, or queue a plan only one past its cap.
+
+    With no cap, which is every applying run and a plan on an uncapped workspace, the
+    run simply starts. On a capped workspace the run is stored before it asks for a
+    slot, so a plan that ends while this one is deciding already sees it pending. A run
+    that finds no slot is marked queued and then asks the queue to move, which covers a
+    slot that freed between its ask and the mark. A run waiting behind earlier queued
+    plans queues too, so the queue stays FIFO.
+    """
+    workspace_id = str(item["workspace_id"])
+    run_id = str(item["run_id"])
+    if cap is None:
+        return start_run(run_id, settings=settings)
+    _prune_speculative_slots(workspace_id, settings=settings)
+    waiting = [run for run in _queued_runs(workspace_id, settings=settings) if is_plan_only(run)]
+    if not waiting and _acquire_speculative_slot(workspace_id, run_id, cap, settings=settings):
+        return start_run(run_id, settings=settings)
+    holders = speculative_slot_holders(workspace_id, settings=settings)
+    ahead = max(holders) if holders else str(waiting[-1]["run_id"]) if waiting else speculative_slots_key(workspace_id)
+    with contextlib.suppress(RunNotFoundError):
+        _update_run(run_id, {"queued_behind": ahead}, settings=settings, expected_statuses=frozenset({"pending"}))
+    _promote_speculative_queue(workspace_id, settings=settings)
+    return get_run(run_id, consistent=True, settings=settings)
 
 
 def _vcs_block(config_version: Mapping[str, Any]) -> Mapping[str, Any]:
@@ -845,10 +981,10 @@ def get_run(run_id: str, *, consistent: bool = False, settings: Settings | None 
     row it has just written, which an eventually consistent read can miss.
 
     Raises:
-        RunNotFoundError: No such run, or the reserved semaphore key.
+        RunNotFoundError: No such run, or the reserved semaphore or slot key.
     """
     resolved = settings or get_settings()
-    if run_id == SEMAPHORE_RUN_ID:
+    if run_id == SEMAPHORE_RUN_ID or run_id.startswith(SPECULATIVE_SLOTS_PREFIX):
         raise RunNotFoundError(run_id)
     item = _runs(resolved).get({"run_id": run_id}, consistent=consistent)
     if not item:
@@ -866,10 +1002,13 @@ def list_runs(workspace_id: str, *, settings: Settings | None = None) -> list[di
     workspace_reads.get_workspace(workspace_id, settings=resolved)
     return [
         dict(item)
-        for item in _runs(resolved).iter_query(
-            Key("workspace_id").eq(workspace_id),
-            index_name=RUNS_BY_WORKSPACE_INDEX,
-            ascending=False,
+        for item in iter_all(
+            _runs(resolved).query_pages(
+                Key("workspace_id").eq(workspace_id),
+                index_name=RUNS_BY_WORKSPACE_INDEX,
+                ascending=False,
+            ),
+            reason="lookup-without-index",
         )
         if _is_run_row(item)
     ]
@@ -1106,6 +1245,13 @@ def cancel_run(run_id: str, *, settings: Settings | None = None) -> dict[str, An
     semaphore is released here explicitly, right after the stop. A queued run
     never held a slot and the release is idempotent, so it is unconditional.
 
+    A phase task runs under `waitForTaskToken`, which `StopExecution` does not reach,
+    so a planning run's runner task is stopped here too, or it would keep planning
+    against the run's providers after the run reads cancelled. Only a plan is
+    stopped this way: an apply is left to finish its write rather than be killed
+    part way through it. A task that never exchanged for a token has no id yet, and
+    the exchange it attempts next is refused because the run left `planning`.
+
     Raises:
         RunNotFoundError: No such run.
         RunNotCancellableError: The run already finished.
@@ -1123,6 +1269,8 @@ def cancel_run(run_id: str, *, settings: Settings | None = None) -> dict[str, An
             error="RunCancelled",
             cause=f"Cancelled through the API for {run_id}.",
         )
+    if status == "planning":
+        _stop_runner_task(run, settings=resolved)
 
     release_semaphore(run_id, settings=resolved)
     return finish_run(run_id, "cancelled", settings=resolved)
@@ -1244,10 +1392,13 @@ def _discard_stale_saved_plans(workspace_id: str, *, settings: Settings) -> None
     try:
         parked = [
             item
-            for item in _runs(settings).iter_query(
-                Key("workspace_id").eq(workspace_id),
-                index_name=RUNS_BY_WORKSPACE_INDEX,
-                ascending=False,
+            for item in iter_all(
+                _runs(settings).query_pages(
+                    Key("workspace_id").eq(workspace_id),
+                    index_name=RUNS_BY_WORKSPACE_INDEX,
+                    ascending=False,
+                ),
+                reason="bulk-edit",
             )
             if _is_run_row(item) and is_parked_saved_plan(item)
         ]
@@ -1262,6 +1413,44 @@ def _discard_stale_saved_plans(workspace_id: str, *, settings: Settings) -> None
                 "error": type(error).__name__,
             },
         )
+
+
+def _ecs(settings: Settings) -> ECSClient:
+    """An ECS client. Imported late so nothing connects at import."""
+    return boto3.client("ecs", region_name=settings.AWS_REGION_NAME or None)
+
+
+def _stop_runner_task(run: Mapping[str, Any], *, settings: Settings) -> None:
+    """Stop the ECS task running this run's phase, best effort.
+
+    A task that already stopped, or a cluster this environment does not have, is
+    logged and passed over: the run is ending either way and the cancel must land.
+    """
+    task_id = str(run.get(RUNNER_TASK_ATTRIBUTE, "") or "")
+    if not task_id or not settings.RUNNER_CLUSTER_ARN:
+        return
+    run_id = str(run.get("run_id", ""))
+    try:
+        _ecs(settings).stop_task(
+            cluster=settings.RUNNER_CLUSTER_ARN,
+            task=task_id,
+            reason=f"Run {run_id} was cancelled."[:255],
+        )
+    except ClientError as error:
+        _log.warning(
+            "Could not stop a cancelled run's runner task.",
+            extra={
+                "event": "runs.cancel.stop_task_failed",
+                "run_id": run_id,
+                "task_id": task_id,
+                "error": error.response.get("Error", {}).get("Code", ""),
+            },
+        )
+        return
+    _log.info(
+        "Stopped a cancelled run's runner task.",
+        extra={"event": "runs.cancel.task_stopped", "run_id": run_id, "task_id": task_id},
+    )
 
 
 def finish_run(  # noqa: PLR0913
@@ -1387,6 +1576,8 @@ def _after_ending(run: dict[str, Any], ended: dict[str, Any], *, settings: Setti
     _record_verification(ended, settings=settings)
     if _reached_apply(ended):
         _discard_stale_saved_plans(str(run["workspace_id"]), settings=settings)
+    if is_plan_only(run):
+        release_speculative_slot(str(run["workspace_id"]), str(run["run_id"]), settings=settings)
     _promote_queue(str(run["workspace_id"]), settings=settings)
 
 
@@ -1441,36 +1632,63 @@ def _revoke_run_token(run: dict[str, Any], *, settings: Settings) -> None:
 
 
 def _promote_queue(workspace_id: str, *, settings: Settings) -> None:
-    """Start every plan only run queued on this workspace, then its oldest applying one.
+    """Move both of this workspace's queues: its plan only runs, then its oldest applying run.
 
-    A plan only run is queued only when it was stored before plan only runs stopped
-    queueing, so each one is started whatever else is going. The oldest applying run
-    starts only when no other applying run is executing, which is what keeps a chain
-    that ran through a plan only run moving.
+    The two queues are independent. The oldest applying run starts only when no other
+    applying run is executing, whatever plans are running or queued, which is what
+    keeps applies from ever waiting on speculative plans.
 
     Best effort: a failure to start the next run must not fail the transition that
     finished the previous one, which would leave a run stuck non-terminal. It is
     logged rather than swallowed silently, because a promotion that never happens
     leaves a run `pending` with nothing left to start it.
     """
-    queued = _queued_runs(workspace_id, settings=settings)
-    promoted = [str(run["run_id"]) for run in queued if is_plan_only(run)]
-    applying = [str(run["run_id"]) for run in queued if not is_plan_only(run)]
+    _promote_speculative_queue(workspace_id, settings=settings)
+    applying = [str(run["run_id"]) for run in _queued_runs(workspace_id, settings=settings) if not is_plan_only(run)]
     if applying and active_run(workspace_id, statuses=EXECUTING_STATUSES, settings=settings) is None:
-        promoted.append(applying[0])
-    for next_run_id in promoted:
-        try:
-            start_run(next_run_id, settings=settings)
-        except Exception as error:  # noqa: BLE001
-            _log.exception(
-                "Could not promote the next queued run.",
-                extra={
-                    "event": "runs.promote.failed",
-                    "run_id": next_run_id,
-                    "workspace_id": workspace_id,
-                    "error": type(error).__name__,
-                },
-            )
+        _start_promoted(applying[0], workspace_id, settings=settings)
+
+
+def _promote_speculative_queue(workspace_id: str, *, settings: Settings) -> None:
+    """Start the plan only runs queued on this workspace that its speculative cap allows.
+
+    With no cap, which includes a cap removed while plans waited, every queued plan
+    starts. With one, the oldest queued plans start for as long as a slot can be
+    taken, so the queue is FIFO and never runs past the cap.
+    """
+    queued = [run for run in _queued_runs(workspace_id, settings=settings) if is_plan_only(run)]
+    if not queued:
+        return
+    try:
+        cap = speculative_cap(workspace_reads.get_workspace(workspace_id, settings=settings))
+    except workspace_reads.WorkspaceNotFoundError:
+        cap = None
+    if cap is not None:
+        _prune_speculative_slots(workspace_id, settings=settings)
+    for run in queued:
+        next_run_id = str(run["run_id"])
+        if cap is not None and not _acquire_speculative_slot(workspace_id, next_run_id, cap, settings=settings):
+            return
+        if not _start_promoted(next_run_id, workspace_id, settings=settings) and cap is not None:
+            release_speculative_slot(workspace_id, next_run_id, settings=settings)
+
+
+def _start_promoted(run_id: str, workspace_id: str, *, settings: Settings) -> bool:
+    """Start one queued run, logging rather than raising a failure. Returns whether it started."""
+    try:
+        start_run(run_id, settings=settings)
+    except Exception as error:  # noqa: BLE001
+        _log.exception(
+            "Could not promote the next queued run.",
+            extra={
+                "event": "runs.promote.failed",
+                "run_id": run_id,
+                "workspace_id": workspace_id,
+                "error": type(error).__name__,
+            },
+        )
+        return False
+    return True
 
 
 def record_phase_result(
@@ -2064,12 +2282,43 @@ def _is_unchanged(entry: dict[str, Any]) -> bool:
     return entry["action"] == "no-op" and not entry["importing"] and not entry["previous_address"]
 
 
+def _changes_state_only(entry: dict[str, Any]) -> bool:
+    """Whether a projected entry imports, moves or forgets a resource, which only an apply writes to state.
+
+    None of these counts as an add, change or destroy, so the counts alone would
+    call a plan of only these a no-op.
+    """
+    moved = bool(entry["previous_address"]) and entry["previous_address"] != entry["address"]
+    return entry["action"] == "forget" or bool(entry["importing"]) or moved
+
+
+def _drifted_addresses(plan: dict[str, Any]) -> list[str]:
+    """The addresses whose remote object the plan's refresh found changed outside Terraform.
+
+    Terraform lists them under `resource_drift`, each with the update or delete
+    the refresh recorded; an entry whose actions are only `no-op` drifted nothing.
+    """
+    addresses: list[str] = []
+    for raw in plan.get("resource_drift") or []:
+        if not isinstance(raw, dict):
+            continue
+        change = raw.get("change") or {}
+        actions = [str(action) for action in change.get("actions") or []] if isinstance(change, dict) else []
+        if actions and actions != ["no-op"] and raw.get("address"):
+            addresses.append(str(raw["address"]))
+    return addresses
+
+
 def summarise_plan(run_id: str, plan: dict[str, Any]) -> dict[str, Any]:
     """Project a `terraform show -json` document into the viewer's shape.
 
     The counts follow Terraform's own summary line: a create adds, an update
     changes, a delete destroys, and a replacement counts once on each of add and
-    destroy. A read or a no-op counts for nothing.
+    destroy. A read or a no-op counts for nothing. An import, a move or a forget
+    counts for nothing either, yet still gives the plan changes, because only an
+    apply writes it to state. `drifted_addresses` names each
+    resource the plan's refresh found changed outside Terraform; a plan run with
+    `-refresh=false` reads no remote object and so never names one.
     """
     resource_changes = [_resource_change(raw) for raw in plan.get("resource_changes") or [] if isinstance(raw, dict)]
 
@@ -2085,6 +2334,8 @@ def summarise_plan(run_id: str, plan: dict[str, Any]) -> dict[str, Any]:
         elif action == "replace":
             add += 1
             destroy += 1
+
+    state_only = any(_changes_state_only(entry) for entry in resource_changes)
 
     unchanged_omitted = 0
     if len(resource_changes) > NO_OP_KEPT_BELOW:
@@ -2102,8 +2353,9 @@ def summarise_plan(run_id: str, plan: dict[str, Any]) -> dict[str, Any]:
         "changes": {"add": add, "change": change, "destroy": destroy},
         "resource_changes": resource_changes,
         "output_changes": output_changes,
-        "has_changes": bool(add or change or destroy or changed_outputs),
+        "has_changes": bool(add or change or destroy or changed_outputs or state_only),
         "unchanged_omitted": unchanged_omitted,
+        "drifted_addresses": _drifted_addresses(plan),
     }
 
 

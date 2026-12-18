@@ -1232,6 +1232,72 @@ def test_a_finished_plan_lists_each_changed_address_in_its_check(pr_ready, setti
     assert "visible-name" not in text
 
 
+def test_an_apply_run_s_check_names_the_resources_its_refresh_found_drifted(push_ready, settings):
+    """The push run's plan refreshed, and its summary names each drifted address after the counts."""
+    store_run(settings, "run-1", "ws-1", "awaiting_confirmation", changes={"add": 0, "change": 1, "destroy": 0})
+    boto3.client("s3", region_name=REGION).put_object(
+        Bucket=ARTIFACTS_BUCKET,
+        Key=runs_service.plan_json_key("run-1"),
+        Body=json.dumps(
+            {
+                "resource_changes": [planned("aws_iam_role.ci", ["update"])],
+                "resource_drift": [
+                    planned("aws_iam_role.ci", ["update"]),
+                    planned("aws_s3_bucket.logs", ["delete"]),
+                    planned("aws_s3_bucket.same", ["no-op"]),
+                ],
+            }
+        ).encode(),
+        ContentType="application/json",
+    )
+    reporting.report_run("run-1", settings=settings)
+
+    [own] = push_ready.named("webbpulse-terraform/network")
+    assert own["output"]["summary"] == (
+        "Terraform plan: 0 to add, 1 to change, 0 to destroy.\n\n"
+        "Drift: the refresh found 2 resources changed outside Terraform.\n"
+        "- `aws_iam_role.ci`\n"
+        "- `aws_s3_bucket.logs`"
+    )
+
+
+def test_a_refreshing_plan_without_drift_says_nothing_about_it(push_ready, settings):
+    """No drift line is added to a refreshing plan that found none."""
+    store_run(settings, "run-1", "ws-1", "awaiting_confirmation", changes={"add": 3, "change": 0, "destroy": 1})
+    upload_plan("run-1", [planned("aws_s3_bucket.logs", ["create"])])
+    reporting.report_run("run-1", settings=settings)
+    [own] = push_ready.named("webbpulse-terraform/network")
+    assert own["output"]["summary"] == "Terraform plan: 3 to add, 0 to change, 1 to destroy."
+
+
+def test_a_pull_request_plan_without_refresh_says_it_cannot_show_drift(pr_ready, settings):
+    """A `-refresh=false` plan's summary says it compared against stored state rather than implying no drift."""
+    store_run(
+        settings,
+        "run-1",
+        "ws-1",
+        "planned_and_finished",
+        source="vcs_pr",
+        refresh=False,
+        changes={"add": 0, "change": 0, "destroy": 0},
+    )
+    upload_plan("run-1", [])
+    reporting.report_run("run-1", settings=settings)
+    [own] = pr_ready.named("webbpulse-terraform/network")
+    summary = own["output"]["summary"]
+    assert summary.startswith("Terraform plan: no changes.\n\nPlanned with `-refresh=false`")
+    assert "not shown" in summary
+
+
+def test_refresh_line_counts_drift_past_the_shown_limit():
+    """Past `DRIFT_SHOWN` addresses the line counts the rest instead of naming them."""
+    drifted = [f"aws_s3_bucket.b{index}" for index in range(reporting.DRIFT_SHOWN + 3)]
+    line = reporting.refresh_line({"refresh": True}, drifted)
+    assert line is not None
+    assert line.endswith("- and 3 more")
+    assert line.count("- `") == reporting.DRIFT_SHOWN
+
+
 def test_a_run_whose_plan_has_not_finished_keeps_its_message_as_the_text(pr_ready, settings):
     """Before the plan finishes, or without its plan JSON, the text is the run's message alone."""
     store_run(settings, "run-1", "ws-1", "planning", source="vcs_pr", message="Pull request #7 at aaaaaaa")

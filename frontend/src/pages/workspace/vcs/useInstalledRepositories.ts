@@ -70,6 +70,9 @@ export const INSTALLED_REPOSITORIES_KEY = 'github-installed-repositories';
  * go out together, and every installation's repositories are listed at once.
  * That makes the whole load two round trips rather than three in series. A
  * failed installations read only matters once the App is known to exist.
+ *
+ * @param signal - Cancels the request.
+ * @returns The App, its installations and their repositories, sorted by name.
  */
 export async function loadInstalledRepositories(
   signal: AbortSignal
@@ -110,6 +113,9 @@ export async function loadInstalledRepositories(
  *
  * The GitHub routes carry the admin scope, so anyone else would only ever see
  * a 403; `enabled` keeps the query from firing for them at all.
+ *
+ * @param enabled - Whether it is enabled.
+ * @returns The installed repositories, read only for admins.
  */
 export function useInstalledRepositories(enabled: boolean): {
   data: InstalledRepositories | null;

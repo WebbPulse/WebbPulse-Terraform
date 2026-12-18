@@ -25,7 +25,11 @@ export interface StateBadgeProps {
   className?: string;
 }
 
-/** A pill showing a run's state, with a pulsing dot while it is moving. */
+/**
+ * A pill showing a run's state, with a pulsing dot while it is moving.
+ *
+ * @returns A pill showing a run's state, with a pulsing dot while it is moving.
+ */
 export function StateBadge({
   state,
   className = '',

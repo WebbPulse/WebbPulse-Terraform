@@ -3,7 +3,11 @@
 import { useWorkspace } from '../workspaceContext';
 import { ConfigVersionsTab } from './ConfigVersionsTab';
 
-/** The configuration versions page. */
+/**
+ * The configuration versions page.
+ *
+ * @returns The configuration versions page.
+ */
 export function ConfigVersionsPage(): React.ReactElement {
   const { workspace, versions, versionsQuery, keys } = useWorkspace();
   return (

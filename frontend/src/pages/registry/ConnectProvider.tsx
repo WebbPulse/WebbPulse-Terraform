@@ -21,7 +21,11 @@ import {
   typeFromRepository,
 } from './providerText';
 
-/** The connect provider page. */
+/**
+ * The connect provider page.
+ *
+ * @returns The connect provider page.
+ */
 export function ConnectProvider(): React.ReactElement {
   const navigate = useNavigate();
   const [repository, setRepository] = useState<string | null>(null);

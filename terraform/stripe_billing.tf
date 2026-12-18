@@ -138,7 +138,7 @@ removed {
 
 module "stripe_billing" {
   source  = "terraform.webbpulse.com/WebbPulse/platform-modules/aws//modules/stripe-billing"
-  version = "~> 2.89"
+  version = "2.95.0"
   count   = local.stripe_billing_count
 
   product           = "tf"

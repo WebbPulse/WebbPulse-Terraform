@@ -9,6 +9,9 @@ import { themeBootAsset } from './src/theme/bootAsset.ts';
  * registries and the `tfe.v2` API a `cloud {}` block drives, all on the API
  * host, and `login.v1`, whose relative `authz` Terraform resolves against this
  * host's approve page. Skipped with no API base URL.
+ *
+ * @param apiBaseUrl - The API base URL.
+ * @returns The discovery document plugin.
  */
 function terraformDiscovery(apiBaseUrl: string | undefined): Plugin {
   return {
@@ -41,6 +44,8 @@ function terraformDiscovery(apiBaseUrl: string | undefined): Plugin {
  * Serves the theme boot script as a same-origin file and loads it first in
  * `<head>`, so the first frame is painted in the stored theme under a CSP
  * whose `script-src` is `'self'` with no inline scripts allowed.
+ *
+ * @returns The theme boot script plugin.
  */
 function themeBoot(): Plugin {
   const asset = themeBootAsset();

@@ -23,13 +23,20 @@ type Filter = 'all' | RunGroup;
 /**
  * The run shown on top: the one moving, or the newest when none is. A plan a
  * newer commit superseded is never the current run.
+ *
+ * @param runs - The runs.
+ * @returns The run shown on top: the one moving, or the newest when none is.
  */
 function currentRun(runs: readonly Run[]): Run | null {
   const live = runs.filter((run) => !isSuperseded(run));
   return live.find((run) => isActive(run.status)) ?? live[0] ?? null;
 }
 
-/** The runs page. */
+/**
+ * The runs page.
+ *
+ * @returns The runs page.
+ */
 export function RunsPage(): React.ReactElement {
   const { runs, runsQuery } = useWorkspace();
   const [filter, setFilter] = useState<Filter>('all');
@@ -121,7 +128,11 @@ export function RunsPage(): React.ReactElement {
   );
 }
 
-/** The card for the run on top of the list. */
+/**
+ * The card for the run on top of the list.
+ *
+ * @returns The card for the run on top of the list.
+ */
 function CurrentRunCard({ run }: { run: Run }): React.ReactElement {
   return (
     <article className="relative flex flex-col gap-2 rounded-lg border border-line border-l-4 border-l-accent bg-panel px-4 py-3 sm:flex-row sm:items-center sm:gap-4">

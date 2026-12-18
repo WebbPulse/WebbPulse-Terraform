@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Any, Final, TypedDict
 import boto3
 from boto3.dynamodb.conditions import Key
 from botocore.exceptions import ClientError
+from webbpulse.pagination import iter_all
 
 from app.common.composition.settings import Settings, get_settings
 from app.common.core import variable_cipher
@@ -93,10 +94,10 @@ def config_key(workspace_id: str, config_version_id: str) -> str:
     return f"configs/{workspace_id}/{config_version_id}.tar.gz"
 
 
-def get_workspace(workspace_id: str, *, settings: Settings | None = None) -> dict[str, Any]:
-    """One workspace by id, or `WorkspaceNotFoundError`."""
+def get_workspace(workspace_id: str, *, settings: Settings | None = None, consistent: bool = False) -> dict[str, Any]:
+    """One workspace by id, or `WorkspaceNotFoundError`; `consistent` reads past any write still propagating."""
     resolved = settings or get_settings()
-    item = repositories.workspaces(resolved).get({"workspace_id": workspace_id})
+    item = repositories.workspaces(resolved).get({"workspace_id": workspace_id}, consistent=consistent)
     if item is None:
         raise WorkspaceNotFoundError(workspace_id)
     return item
@@ -120,7 +121,12 @@ def list_variables(workspace_id: str, *, settings: Settings | None = None) -> li
     """Every stored variable row on one workspace, by key."""
     resolved = settings or get_settings()
     get_workspace(workspace_id, settings=resolved)
-    return list(repositories.variables(resolved).iter_query(Key("workspace_id").eq(workspace_id)))
+    return list(
+        iter_all(
+            repositories.variables(resolved).query_pages(Key("workspace_id").eq(workspace_id)),
+            reason="completeness-check",
+        )
+    )
 
 
 def resolve_variables(workspace_id: str, *, settings: Settings | None = None) -> ResolvedVariables:

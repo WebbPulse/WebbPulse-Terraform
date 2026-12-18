@@ -1,6 +1,6 @@
 module "vpc" {
   source  = "terraform.webbpulse.com/WebbPulse/platform-modules/aws//modules/vpc-public"
-  version = "~> 2.89"
+  version = "2.95.0"
 
   name         = "${local.prefix}-runner"
   cidr_block   = var.vpc_cidr_block

@@ -4,6 +4,7 @@ import json
 from typing import Any
 
 import boto3
+import pytest
 
 from app.domains.runs import service as runs_service
 from app.domains.runs.schemas.run import RunPlan
@@ -150,6 +151,33 @@ def test_a_forget_is_its_own_action_and_counts_for_nothing():
     assert summary["resource_changes"][0]["action"] == "forget"
     assert summary["changes"] == {"add": 0, "change": 0, "destroy": 0}
     RunPlan.model_validate(summary)
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        resource_change("aws_s3_bucket.imported", ["no-op"], change={"importing": {"id": "bucket-1"}}),
+        resource_change("aws_s3_bucket.moved", ["no-op"], previous_address="aws_s3_bucket.old"),
+        resource_change("aws_s3_bucket.forgotten", ["forget"]),
+    ],
+    ids=["import", "move", "forget"],
+)
+def test_a_state_only_change_gives_the_plan_changes(entry):
+    """An import, a move or a forget counts nothing, yet the plan still has an apply to do."""
+    summary = runs_service.summarise_plan("run-x", {"resource_changes": [entry]})
+    assert summary["changes"] == {"add": 0, "change": 0, "destroy": 0}
+    assert summary["has_changes"] is True
+
+
+def test_a_true_no_op_plan_has_no_changes():
+    """A no-op that neither imports, moves nor forgets leaves the plan without changes."""
+    entries = [
+        resource_change("aws_s3_bucket.a", ["no-op"]),
+        resource_change("aws_s3_bucket.b", ["no-op"], previous_address="aws_s3_bucket.b"),
+        resource_change("data.aws_caller_identity.c", ["read"]),
+    ]
+    summary = runs_service.summarise_plan("run-x", {"resource_changes": entries})
+    assert summary["has_changes"] is False
 
 
 def test_the_fields_are_carried_across():
@@ -591,3 +619,27 @@ def test_an_applied_run_without_outputs_reports_null(auth_client, awaiting_confi
     body = auth_client.get(f"{BASE}/{run_id}/plan")
     assert body.status_code == 200
     assert body.json()["applied_outputs"] is None
+
+
+def test_drift_names_each_resource_the_refresh_found_changed():
+    """An update or delete under `resource_drift` is drift; a no-op entry and a malformed one are not."""
+    summary = runs_service.summarise_plan(
+        "run-x",
+        {
+            "resource_changes": [],
+            "resource_drift": [
+                resource_change("aws_s3_bucket.edited", ["update"]),
+                resource_change("aws_s3_bucket.gone", ["delete"]),
+                resource_change("aws_s3_bucket.same", ["no-op"]),
+                "not an entry",
+            ],
+        },
+    )
+    assert summary["drifted_addresses"] == ["aws_s3_bucket.edited", "aws_s3_bucket.gone"]
+    assert summary["has_changes"] is False
+
+
+def test_a_plan_without_drift_names_none():
+    """A plan with no `resource_drift`, as one run with `-refresh=false` always is, names no drift."""
+    summary = runs_service.summarise_plan("run-x", {"resource_changes": []})
+    assert summary["drifted_addresses"] == []

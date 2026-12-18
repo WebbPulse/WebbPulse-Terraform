@@ -29,6 +29,9 @@ const TONE_CLASSES: Record<ActionTone, { glyph: string; edge: string }> = {
 /**
  * The tone a row is drawn in: its action's, except that an import or a move
  * with nothing else to do reads as a state change rather than as unchanged.
+ *
+ * @param change - The change.
+ * @returns The tone a row is drawn in: its action's, except that an import or a move with nothing else to do reads as a state change rather than as unchanged.
  */
 function rowTone(change: PlanResourceChange): ActionTone {
   if (change.action === 'no-op' && isResourceChanged(change)) {
@@ -37,7 +40,12 @@ function rowTone(change: PlanResourceChange): ActionTone {
   return actionTone(change.action);
 }
 
-/** What happens to the resource in words, naming an import or a move too. */
+/**
+ * What happens to the resource in words, naming an import or a move too.
+ *
+ * @param change - The change.
+ * @returns What happens to the resource in words, naming an import or a move too.
+ */
 function rowLabel(change: PlanResourceChange): string {
   const parts: string[] = [];
   if (change.action !== 'no-op' || !isResourceChanged(change)) {
@@ -52,7 +60,11 @@ function rowLabel(change: PlanResourceChange): string {
   return parts.join(', ');
 }
 
-/** The resources the plan changes, in the order the engine reported them. */
+/**
+ * The resources the plan changes, in the order the engine reported them.
+ *
+ * @returns The resources the plan changes, in the order the engine reported them.
+ */
 export function ResourceChangeList({
   changes,
 }: ResourceChangeListProps): React.ReactElement {
@@ -76,7 +88,11 @@ export function ResourceChangeList({
   );
 }
 
-/** One resource: its glyph, its address and its diff once opened. */
+/**
+ * One resource: its glyph, its address and its diff once opened.
+ *
+ * @returns One resource: its glyph, its address and its diff once opened.
+ */
 function ResourceChangeRow({
   change,
 }: {

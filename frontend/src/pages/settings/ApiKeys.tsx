@@ -37,7 +37,11 @@ const CRUMBS = [{ label: 'Account' }] as const;
 /** The longest name the API accepts. */
 const NAME_MAX = 120;
 
-/** The API keys page. */
+/**
+ * The API keys page.
+ *
+ * @returns The API keys page.
+ */
 export function ApiKeys(): React.ReactElement {
   const auth = useQueryAuth();
   const keys = usePolledQuery(({ signal }) => api.listApiKeys({ signal }), {
@@ -115,7 +119,11 @@ export function ApiKeys(): React.ReactElement {
   );
 }
 
-/** The one sight of a new key's secret. */
+/**
+ * The one sight of a new key's secret.
+ *
+ * @returns The one sight of a new key's secret.
+ */
 function NewKeyNotice({
   created,
   onDismiss,
@@ -154,7 +162,11 @@ function NewKeyNotice({
   );
 }
 
-/** The caller's keys. */
+/**
+ * The caller's keys.
+ *
+ * @returns The caller's keys.
+ */
 function KeyTable({
   keys,
   onRevoke,
@@ -248,7 +260,11 @@ function KeyTable({
   );
 }
 
-/** The form that mints a key: a name, an expiry and optionally narrower scopes. */
+/**
+ * The form that mints a key: a name, an expiry and optionally narrower scopes.
+ *
+ * @returns The form that mints a key: a name, an expiry and optionally narrower scopes.
+ */
 function CreateKeyDialog({
   onClose,
   onCreated,
@@ -424,7 +440,11 @@ function CreateKeyDialog({
   );
 }
 
-/** The confirmation before a key stops working. */
+/**
+ * The confirmation before a key stops working.
+ *
+ * @returns The confirmation before a key stops working.
+ */
 function RevokeKeyDialog({
   apiKey,
   onClose,

@@ -38,7 +38,11 @@ const SETTINGS: readonly { path: string; label: string }[] = [
   { path: 'deletion', label: 'Destruction and deletion' },
 ];
 
-/** The workspace rail, or the settings rail while a settings page is open. */
+/**
+ * The workspace rail, or the settings rail while a settings page is open.
+ *
+ * @returns The workspace rail, or the settings rail while a settings page is open.
+ */
 export function WorkspaceNav({
   workspaceId,
   name,

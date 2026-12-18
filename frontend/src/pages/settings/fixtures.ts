@@ -2,7 +2,12 @@
 
 import type { GitHubAppStatus, Installation } from '../../api';
 
-/** An environment with no App yet. */
+/**
+ * An environment with no App yet.
+ *
+ * @param overrides - Fields to override on the fixture.
+ * @returns An environment with no App yet.
+ */
 export function noApp(
   overrides: Partial<GitHubAppStatus> = {}
 ): GitHubAppStatus {
@@ -16,7 +21,12 @@ export function noApp(
   };
 }
 
-/** A configured App owned by an organization. */
+/**
+ * A configured App owned by an organization.
+ *
+ * @param overrides - Fields to override on the fixture.
+ * @returns A configured App owned by an organization.
+ */
 export function anApp(
   overrides: Partial<GitHubAppStatus> = {}
 ): GitHubAppStatus {
@@ -36,7 +46,12 @@ export function anApp(
   });
 }
 
-/** One installation on an organization. */
+/**
+ * One installation on an organization.
+ *
+ * @param overrides - Fields to override on the fixture.
+ * @returns One installation on an organization.
+ */
 export function anInstallation(
   overrides: Partial<Installation> = {}
 ): Installation {
