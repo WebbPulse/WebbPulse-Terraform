@@ -73,6 +73,14 @@ A row in the runs table rather than a table of its own, because a single counter
 does not justify a table and the contract pins it here.
 """
 
+SPECULATIVE_LANE_PREFIX: Final = "speculative-lane#"
+"""The prefix of the runs table row naming the pull request plan a workspace is running.
+
+One row per workspace, keyed this prefix plus the workspace id. Like the semaphore
+it carries no `workspace_id` or `collection`, so neither GSI lists it and no
+stream filter delivers it.
+"""
+
 GITHUB_TTL_ATTRIBUTE: Final = "expires_at"
 """The GitHub table's TTL attribute. Terraform enables it; a read checks it too,
 because DynamoDB deletes expired rows up to days late."""

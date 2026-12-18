@@ -606,24 +606,130 @@ def test_a_pull_request_supersedes_only_its_own_number(settings, bind):
     assert runs_service.get_run(push, settings=settings)["status"] == "planning"
     assert runs_service.get_run(other, settings=settings)["status"] == "planning"
     assert runs_service.get_run(older, settings=settings)["status"] == "cancelled"
-    assert runs_service.get_run(newer, settings=settings)["status"] == "planning"
+    waiting = runs_service.get_run(newer, settings=settings)
+    assert waiting["status"] == "pending"
+    assert waiting["queued_behind"] == other
 
 
 NEWER_HEAD = "9" * 40
 
 
+def finish(run_id: str, settings) -> None:
+    """End a plan as the state machine's `MarkPlannedAndFinished` does, then settle it from the stream."""
+    repositories.runs(settings).update(
+        {"run_id": run_id},
+        update_expression="SET #s = :s",
+        expression_names={"#s": "status"},
+        expression_values={":s": "planned_and_finished"},
+    )
+    runs_service.settle_run(run_id, settings=settings)
+
+
+def status_of(run_id: str, settings) -> str:
+    """One run's stored status."""
+    return str(runs_service.get_run(run_id, settings=settings)["status"])
+
+
 @pytest.mark.usefixtures("state_machine")
-def test_pull_request_plans_on_one_workspace_run_side_by_side(settings, bind):
-    """Plans for several pull requests all start at once rather than queueing in a line."""
+def test_pull_request_plans_on_one_workspace_run_one_at_a_time(settings, bind):
+    """Plans for several pull requests queue behind the running one instead of refreshing all at once."""
     workspace = bind()
-    plans = [
+    first, second, third = (
         deliver(upload(settings, pr_claims(number, run_id=str(number)), tarball()), settings)[0] for number in (5, 6, 7)
-    ]
-    for run_id in plans:
-        run = runs_service.get_run(run_id, settings=settings)
-        assert run["status"] == "planning"
-        assert not run.get("queued_behind")
+    )
+    assert status_of(first, settings) == "planning"
+    for waiting in (second, third):
+        run = runs_service.get_run(waiting, settings=settings)
+        assert run["status"] == "pending"
+        assert run["queued_behind"] == first
+        assert not run.get("execution_arn")
     assert len(runs_on(workspace, settings)) == 3
+
+
+@pytest.mark.usefixtures("state_machine")
+def test_the_oldest_waiting_pull_request_plan_starts_when_the_running_one_ends(settings, bind):
+    """The lane is first in, first out, and only one waiting plan starts per ending."""
+    bind()
+    first, second, third = (
+        deliver(upload(settings, pr_claims(number, run_id=str(number)), tarball()), settings)[0] for number in (5, 6, 7)
+    )
+    finish(first, settings)
+    assert status_of(second, settings) == "planning"
+    assert status_of(third, settings) == "pending"
+    finish(second, settings)
+    assert status_of(third, settings) == "planning"
+    assert (
+        runs_service.speculative_lane_holder(
+            runs_service.get_run(third, settings=settings)["workspace_id"], settings=settings
+        )
+        == third
+    )
+
+
+@pytest.mark.usefixtures("state_machine")
+def test_a_newer_commit_on_the_running_plan_hands_the_lane_to_the_next_in_line(settings, bind):
+    """Cancelling the running plan starts the oldest waiting one, and the newer commit waits behind it."""
+    bind()
+    running = deliver(upload(settings, pr_claims(5, run_id="1"), tarball()), settings)[0]
+    waiting = deliver(upload(settings, pr_claims(6, run_id="2"), tarball()), settings)[0]
+    newer = deliver(upload(settings, pr_claims(5, run_id="3", sha="f" * 40), tarball(), sha=NEWER_HEAD), settings)[0]
+    assert status_of(running, settings) == "cancelled"
+    assert status_of(waiting, settings) == "planning"
+    queued = runs_service.get_run(newer, settings=settings)
+    assert queued["status"] == "pending"
+    assert queued["queued_behind"] == waiting
+
+
+@pytest.mark.usefixtures("state_machine")
+def test_a_newer_commit_replaces_its_pull_requests_waiting_plan(settings, bind):
+    """A pull request keeps one plan in the lane, its newest, and the running plan is left alone."""
+    bind()
+    running = deliver(upload(settings, pr_claims(5, run_id="1"), tarball()), settings)[0]
+    older = deliver(upload(settings, pr_claims(6, run_id="2"), tarball()), settings)[0]
+    newer = deliver(upload(settings, pr_claims(6, run_id="3", sha="f" * 40), tarball(), sha=NEWER_HEAD), settings)[0]
+    assert status_of(running, settings) == "planning"
+    cancelled = runs_service.get_run(older, settings=settings)
+    assert cancelled["status"] == "cancelled"
+    assert cancelled["superseded_by"] == {"run_id": newer, "sha": NEWER_HEAD}
+    assert status_of(newer, settings) == "pending"
+    finish(running, settings)
+    assert status_of(older, settings) == "cancelled"
+    assert status_of(newer, settings) == "planning"
+
+
+@pytest.mark.usefixtures("state_machine")
+def test_a_push_run_never_waits_on_the_pull_request_lane(settings, bind):
+    """An apply-capable push run starts beside a running pull request plan and its waiting ones."""
+    bind()
+    running = deliver(upload(settings, pr_claims(5, run_id="1"), tarball()), settings)[0]
+    waiting = deliver(upload(settings, pr_claims(6, run_id="2"), tarball()), settings)[0]
+    push = deliver(upload(settings, claims(run_id="3"), tarball()), settings)[0]
+    assert status_of(push, settings) == "planning"
+    assert not runs_service.get_run(push, settings=settings).get("queued_behind")
+    assert status_of(running, settings) == "planning"
+    assert status_of(waiting, settings) == "pending"
+
+
+@pytest.mark.usefixtures("state_machine")
+def test_a_pull_request_plan_stored_but_never_started_enters_the_lane_on_redelivery(settings, bind, monkeypatch):
+    """The redelivery heal queues a pull request plan behind the running one rather than starting it beside it."""
+    workspace = bind()
+    running = deliver(upload(settings, pr_claims(5, run_id="1"), tarball()), settings)[0]
+    event = upload(settings, pr_claims(6, run_id="2"), tarball())
+    original = runs_service.enter_speculative_lane
+
+    def crash(*_args, **_kwargs):
+        msg = "lost the Lambda"
+        raise RuntimeError(msg)
+
+    monkeypatch.setattr(runs_service, "enter_speculative_lane", crash)
+    with pytest.raises(RuntimeError):
+        deliver(event, settings)
+    monkeypatch.setattr(runs_service, "enter_speculative_lane", original)
+    deliver(event, settings)
+    [_, stored] = runs_on(workspace, settings)
+    assert stored["status"] == "pending"
+    assert stored["queued_behind"] == running
 
 
 @pytest.mark.usefixtures("state_machine")

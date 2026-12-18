@@ -7,7 +7,11 @@ machine execution or, when that workspace already has an applying run in flight,
 stores the new run `pending` with `queued_behind` set and starts nothing. The run
 ahead of it starts it when it finishes, which is the only place a queued run is
 promoted. A plan only run is speculative, as on HCP Terraform: it reads state
-without the lock, never queues and never blocks, so only the semaphore limits it.
+without the lock and never blocks an applying run. A pull request plan still
+runs one at a time per workspace, through the speculative lane: a row per
+workspace naming the plan that holds it, claimed by conditional write, so a wave
+of pushes cannot start every plan's full refresh at once. Other plan only runs
+are limited only by the semaphore.
 A saved plan (`terraform plan -out`) holds the queue only while it plans. Parked
 awaiting its apply it blocks nothing, and it records the state serial and lineage
 it planned against, so an apply after the state moved on is refused as stale.
@@ -44,7 +48,13 @@ from webbpulse.storage import presigned_get, presigned_put
 from app.common.composition.settings import Settings, get_settings
 from app.common.core.auth import revoke_run_key
 from app.common.db import repositories
-from app.common.db.tables import RUNS_BY_RECENCY_INDEX, RUNS_BY_WORKSPACE_INDEX, RUNS_COLLECTION, SEMAPHORE_RUN_ID
+from app.common.db.tables import (
+    RUNS_BY_RECENCY_INDEX,
+    RUNS_BY_WORKSPACE_INDEX,
+    RUNS_COLLECTION,
+    SEMAPHORE_RUN_ID,
+    SPECULATIVE_LANE_PREFIX,
+)
 from app.common.runs import session_policy
 from app.common.runs.workspace_runs import TERMINAL_RUN_STATUSES
 from app.common.workspaces import aws_connect, run_role_check
@@ -124,6 +134,12 @@ AUTO_APPLY_EVENT: Final = "runs.run.auto_applied"
 AUTO_APPLY_OVERRIDE_ATTRIBUTE: Final = "auto_apply_override"
 """Set on a run whose creator chose `auto_apply` itself, so the workspace setting no longer decides."""
 
+PULL_REQUEST_SOURCE: Final = "vcs_pr"
+"""The source of a pull request plan, the one kind of run the speculative lane serialises."""
+
+SPECULATIVE_LANE_CLAIM_ATTEMPTS: Final = 5
+"""How many times a lane claim retries a conditional write another claimer won first."""
+
 AUTO_APPLY_SOURCES: Final = frozenset({"api", "vcs_push"})
 """The sources whose runs may auto-apply. A pull request plan and a Quick setup
 verification are plan only by nature and never apply."""
@@ -172,6 +188,10 @@ MAX_OUTPUTS_BYTES: Final = 10_000_000
 WORKDIR_CONTENT_TYPE: Final = "application/gzip"
 """A phase transcript is text, so fifty megabytes is far past any real run and
 still small enough that a signed URL cannot be used to park a large object."""
+
+
+class SpeculativeLaneContendedError(Exception):
+    """The speculative lane changed hands on every claim attempt, so the caller should retry later."""
 
 
 class RunNotFoundError(Exception):
@@ -280,7 +300,7 @@ def _logs(settings: Settings) -> CloudWatchLogsClient:
 
 
 def _is_run_row(item: dict[str, Any]) -> bool:
-    """Whether a row read from the runs table is a run rather than the semaphore.
+    """Whether a row read from the runs table is a run rather than the semaphore or a speculative lane.
 
     Every query in this module goes through the `by_workspace` GSI, and the
     semaphore row carries no `workspace_id`, so DynamoDB leaves it out of that
@@ -289,7 +309,8 @@ def _is_run_row(item: dict[str, Any]) -> bool:
     would appear in a workspace's list as a run with no status, and this keeps it
     out of every read path regardless.
     """
-    return str(item.get("run_id", "")) != SEMAPHORE_RUN_ID
+    run_id = str(item.get("run_id", ""))
+    return run_id != SEMAPHORE_RUN_ID and not run_id.startswith(SPECULATIVE_LANE_PREFIX)
 
 
 def semaphore_holders(*, settings: Settings | None = None) -> set[str]:
@@ -376,6 +397,167 @@ def is_parked_saved_plan(run: Mapping[str, Any]) -> bool:
     return bool(run.get("save_plan", False)) and str(run.get("status", "")) in CONFIRMABLE_STATUSES
 
 
+def in_speculative_lane(run: Mapping[str, Any]) -> bool:
+    """Whether a run is a pull request plan, which runs one at a time per workspace.
+
+    A full refresh reads every resource through the workspace's providers, so a wave
+    of pull request plans on one workspace multiplies its calls against a rate
+    limited API such as GitHub's. Plans from the CLI and run role checks stay
+    outside the lane and start at once, as before.
+    """
+    return is_plan_only(run) and str(run.get("source", "")) == PULL_REQUEST_SOURCE
+
+
+def _speculative_lane_key(workspace_id: str) -> dict[str, str]:
+    """The key of `workspace_id`'s speculative lane row."""
+    return {"run_id": f"{SPECULATIVE_LANE_PREFIX}{workspace_id}"}
+
+
+def speculative_lane_holder(workspace_id: str, *, settings: Settings | None = None) -> str | None:
+    """The pull request plan holding `workspace_id`'s speculative lane, or `None` when it is free.
+
+    Args:
+        workspace_id: The workspace whose lane to read.
+        settings: Overrides the resolved settings, for the suite.
+
+    Returns:
+        The holding run's id, or `None` when no run holds the lane.
+    """
+    resolved = settings or get_settings()
+    item = _runs(resolved).get(_speculative_lane_key(workspace_id), consistent=True) or {}
+    holder = str(item.get("holder", "") or "")
+    return holder or None
+
+
+def _holds_lane(run_id: str, *, settings: Settings) -> bool:
+    """Whether a lane holder is still a live run, so a finished or vanished one can be replaced."""
+    try:
+        run = get_run(run_id, consistent=True, settings=settings)
+    except RunNotFoundError:
+        return False
+    return str(run.get("status", "")) not in TERMINAL_STATUSES
+
+
+def claim_speculative_lane(workspace_id: str, run_id: str, *, settings: Settings | None = None) -> str | None:
+    """Claim `workspace_id`'s speculative lane for `run_id`.
+
+    The claim is a conditional write on the lane row, so of several concurrent
+    claimers exactly one wins. A holder whose run finished or is gone is replaced,
+    conditional on it still being the holder, so a release that never happened
+    cannot hold the lane for good. Claiming a lane the run already holds succeeds.
+
+    Args:
+        workspace_id: The workspace whose lane to claim.
+        run_id: The pull request plan that wants to run.
+        settings: Overrides the resolved settings, for the suite.
+
+    Returns:
+        `None` once `run_id` holds the lane, otherwise the live run holding it.
+
+    Raises:
+        SpeculativeLaneContendedError: Every attempt lost to a concurrent claimer.
+    """
+    resolved = settings or get_settings()
+    for _ in range(SPECULATIVE_LANE_CLAIM_ATTEMPTS):
+        holder = speculative_lane_holder(workspace_id, settings=resolved)
+        if holder == run_id:
+            return None
+        if holder is not None and _holds_lane(holder, settings=resolved):
+            return holder
+        condition = Attr("holder").not_exists() if holder is None else Attr("holder").eq(holder)
+        try:
+            _runs(resolved).update(
+                _speculative_lane_key(workspace_id),
+                update_expression="SET holder = :run, updated_at = :now",
+                expression_values={":run": run_id, ":now": now_iso()},
+                condition=condition,
+            )
+        except ConditionFailed:
+            continue
+        if holder is not None:
+            _log.info(
+                "Replaced a speculative lane holder that had already finished.",
+                extra={"event": "runs.lane.reclaimed", "workspace_id": workspace_id, "run_id": run_id, "stale": holder},
+            )
+        return None
+    raise SpeculativeLaneContendedError(workspace_id)
+
+
+def release_speculative_lane(workspace_id: str, run_id: str, *, settings: Settings | None = None) -> bool:
+    """Free `workspace_id`'s speculative lane if `run_id` holds it.
+
+    Conditional on the holder, so a run that never held the lane, or lost it to a
+    newer claimer, leaves the lane alone. Idempotent.
+
+    Args:
+        workspace_id: The workspace whose lane to release.
+        run_id: The run that is ending.
+        settings: Overrides the resolved settings, for the suite.
+
+    Returns:
+        Whether this call freed the lane.
+    """
+    resolved = settings or get_settings()
+    try:
+        _runs(resolved).update(
+            _speculative_lane_key(workspace_id),
+            update_expression="REMOVE holder SET updated_at = :now",
+            expression_values={":now": now_iso()},
+            condition=Attr("holder").eq(run_id),
+        )
+    except ConditionFailed:
+        return False
+    return True
+
+
+def enter_speculative_lane(run_id: str, *, settings: Settings | None = None) -> dict[str, Any]:
+    """Start a stored pull request plan if its workspace's lane is free, otherwise queue it.
+
+    A queued plan is `pending` with `queued_behind` naming the lane's holder, and the
+    holder's ending promotes the oldest one. The claim is tried once more after the
+    queue write, because the holder may have ended and promoted between the first
+    claim and that write, which would otherwise leave this plan with nothing left to
+    start it.
+
+    Args:
+        run_id: A stored, unstarted pull request plan.
+        settings: Overrides the resolved settings, for the suite.
+
+    Returns:
+        The run as it stands, `planning` once started or `pending` while queued. A
+        run that already started or ended, such as a plan a newer commit cancelled
+        while it waited, is returned untouched.
+
+    Raises:
+        RunNotFoundError: No such run.
+        SpeculativeLaneContendedError: The lane changed hands on every claim attempt.
+    """
+    resolved = settings or get_settings()
+    run = get_run(run_id, consistent=True, settings=resolved)
+    if str(run.get("status", "")) != "pending" or run.get("execution_arn"):
+        return run
+    workspace_id = str(run["workspace_id"])
+    holder = claim_speculative_lane(workspace_id, run_id, settings=resolved)
+    if holder is None:
+        return start_run(run_id, settings=resolved)
+    try:
+        queued = _update_run(
+            run_id,
+            {"queued_behind": holder},
+            settings=resolved,
+            expected_statuses=frozenset({"pending"}),
+        )
+    except RunNotFoundError:
+        return get_run(run_id, settings=resolved)
+    if claim_speculative_lane(workspace_id, run_id, settings=resolved) is None:
+        return start_run(run_id, settings=resolved)
+    _log.info(
+        "Queued a pull request plan behind the workspace's running one.",
+        extra={"event": "runs.lane.queued", "workspace_id": workspace_id, "run_id": run_id, "behind": holder},
+    )
+    return queued
+
+
 def active_run(
     workspace_id: str,
     *,
@@ -438,7 +620,9 @@ def create_run(  # noqa: PLR0913, C901
 ) -> dict[str, Any]:
     """Create a run, starting it or queueing it behind the workspace's active one.
 
-    A plan only run never queues: it starts at once, limited only by the semaphore.
+    A plan only run never queues behind an applying run. A pull request plan goes
+    through `enter_speculative_lane`, so it runs one at a time per workspace; any
+    other plan only run starts at once, limited only by the semaphore.
 
     Validates the workspace and the config version before writing anything, so a
     run never exists against a config version that was never uploaded.
@@ -546,10 +730,28 @@ def create_run(  # noqa: PLR0913, C901
         item["queued_behind"] = str(blocking["run_id"])
 
     _runs(resolved).put(item, condition=Attr("run_id").not_exists())
+    return _start_created(item, settings=resolved)
 
-    if blocking is not None:
+
+def _start_created(item: dict[str, Any], *, settings: Settings) -> dict[str, Any]:
+    """Start a run `create_run` just stored, unless it waits behind another.
+
+    A run queued behind the workspace's applying run is left for `_promote_queue`,
+    and a pull request plan goes through `enter_speculative_lane`.
+
+    Args:
+        item: The stored run row.
+        settings: The resolved settings.
+
+    Returns:
+        The run as it stands after starting or queueing.
+    """
+    run_id = str(item["run_id"])
+    if item.get("queued_behind"):
         return item
-    return start_run(run_id, settings=resolved)
+    if in_speculative_lane(item):
+        return enter_speculative_lane(run_id, settings=settings)
+    return start_run(run_id, settings=settings)
 
 
 def _vcs_block(config_version: Mapping[str, Any]) -> Mapping[str, Any]:
@@ -1400,6 +1602,8 @@ def _after_ending(run: dict[str, Any], ended: dict[str, Any], *, settings: Setti
     _record_verification(ended, settings=settings)
     if _reached_apply(ended):
         _discard_stale_saved_plans(str(run["workspace_id"]), settings=settings)
+    if in_speculative_lane(run):
+        release_speculative_lane(str(run["workspace_id"]), str(run["run_id"]), settings=settings)
     _promote_queue(str(run["workspace_id"]), settings=settings)
 
 
@@ -1454,12 +1658,14 @@ def _revoke_run_token(run: dict[str, Any], *, settings: Settings) -> None:
 
 
 def _promote_queue(workspace_id: str, *, settings: Settings) -> None:
-    """Start every plan only run queued on this workspace, then its oldest applying one.
+    """Start the workspace's queued runs that may now go: legacy plans, its oldest applying run and pull request plan.
 
-    A plan only run is queued only when it was stored before plan only runs stopped
-    queueing, so each one is started whatever else is going. The oldest applying run
-    starts only when no other applying run is executing, which is what keeps a chain
-    that ran through a plan only run moving.
+    A plan only run outside the speculative lane is queued only when it was stored
+    before plan only runs stopped queueing, so each one is started whatever else is
+    going. The oldest applying run starts only when no other applying run is
+    executing, which is what keeps a chain that ran through a plan only run moving.
+    The oldest queued pull request plan enters the lane, which starts it only when
+    no other pull request plan holds it. The two queues never wait on each other.
 
     Best effort: a failure to start the next run must not fail the transition that
     finished the previous one, which would leave a run stuck non-terminal. It is
@@ -1467,13 +1673,17 @@ def _promote_queue(workspace_id: str, *, settings: Settings) -> None:
     leaves a run `pending` with nothing left to start it.
     """
     queued = _queued_runs(workspace_id, settings=settings)
-    promoted = [str(run["run_id"]) for run in queued if is_plan_only(run)]
+    promoted = [str(run["run_id"]) for run in queued if is_plan_only(run) and not in_speculative_lane(run)]
     applying = [str(run["run_id"]) for run in queued if not is_plan_only(run)]
+    lane = [str(run["run_id"]) for run in queued if in_speculative_lane(run)]
     if applying and active_run(workspace_id, statuses=EXECUTING_STATUSES, settings=settings) is None:
         promoted.append(applying[0])
-    for next_run_id in promoted:
+    starts = [(next_run_id, start_run) for next_run_id in promoted]
+    if lane:
+        starts.append((lane[0], enter_speculative_lane))
+    for next_run_id, start in starts:
         try:
-            start_run(next_run_id, settings=settings)
+            start(next_run_id, settings=settings)
         except Exception as error:  # noqa: BLE001
             _log.exception(
                 "Could not promote the next queued run.",
@@ -2654,9 +2864,11 @@ __all__ = [
     "MAX_LOG_TAIL",
     "MAX_RUN_PAGE_SIZE",
     "NON_TERMINAL_STATUSES",
+    "PULL_REQUEST_SOURCE",
     "RUN_ID_PREFIX",
     "RUN_TOKEN_TTL",
     "SAVED_PLAN_STALE_MESSAGE",
+    "SPECULATIVE_LANE_CLAIM_ATTEMPTS",
     "STALE_PLAN_ACTOR",
     "TERMINAL_STATUSES",
     "VCS_CONFIG_SOURCES",
@@ -2672,6 +2884,7 @@ __all__ = [
     "RunNotDiscardableError",
     "RunNotFoundError",
     "SavedPlanStaleError",
+    "SpeculativeLaneContendedError",
     "StateKmsKeyMissingError",
     "WorkspaceBusyError",
     "active_run",
@@ -2681,16 +2894,19 @@ __all__ = [
     "auto_confirm_run",
     "bare_failure_error",
     "cancel_run",
+    "claim_speculative_lane",
     "confirm_run",
     "create_run",
     "decision",
     "discard_if_stale",
     "discard_run",
+    "enter_speculative_lane",
     "explain_runner_failure",
     "fail_phase_task",
     "failure_line",
     "finish_run",
     "get_run",
+    "in_speculative_lane",
     "is_parked_saved_plan",
     "is_plan_only",
     "list_all_runs",
@@ -2708,6 +2924,7 @@ __all__ = [
     "record_phase_result",
     "record_pull_request",
     "release_semaphore",
+    "release_speculative_lane",
     "render_run",
     "run_bundle",
     "run_logs",
@@ -2715,6 +2932,7 @@ __all__ = [
     "saved_plan_is_stale",
     "semaphore_holders",
     "settle_run",
+    "speculative_lane_holder",
     "start_run",
     "state_identity",
     "state_key",

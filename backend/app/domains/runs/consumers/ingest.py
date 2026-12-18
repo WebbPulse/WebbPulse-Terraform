@@ -489,10 +489,13 @@ def _supersede(workspace_id: str, run_id: str, source: str, upload: Mapping[str,
 
 
 def _resume(run_id: str, *, settings: Settings) -> None:
-    """Start a run a previous delivery stored but never started."""
+    """Start a run a previous delivery stored but never started, a pull request plan through the speculative lane."""
     run = service.get_run(run_id, settings=settings)
     if str(run.get("status", "")) == "pending" and not run.get("execution_arn") and not run.get("queued_behind"):
-        service.start_run(run_id, settings=settings)
+        if service.in_speculative_lane(run):
+            service.enter_speculative_lane(run_id, settings=settings)
+        else:
+            service.start_run(run_id, settings=settings)
 
 
 def _run_for_workspace(
