@@ -21,8 +21,9 @@ from app.common.github import loader
 from app.common.workspaces.reads import config_key
 from app.domains.runs import reporting
 from app.domains.runs import service as runs_service
-from app.domains.runs.consumers import run_triggers
+from app.domains.runs.consumers import confirmations, run_triggers
 from tests.conftest import ARTIFACTS_BUCKET, REGION, STATE_BUCKET, WORKSPACE_PAYLOAD
+from tests.domains.runs.test_auto_apply import RecordingStepFunctions
 from tests.domains.runs.test_webhooks_consumer import APP_ID, FakeGitHub
 
 if TYPE_CHECKING:
@@ -316,3 +317,31 @@ def test_a_failure_is_logged_and_never_raised(auth_client, upstream, downstream,
     assert run_triggers.handle_record(_applied(upstream["workspace_id"], UPSTREAM_RUN, started)) == []
     assert _runs(downstream["workspace_id"]) == []
     assert any(getattr(record, "event", None) == "runs.run_trigger.no_app" for record in caplog.records)
+
+
+def test_a_triggered_run_waits_for_a_person_on_an_auto_apply_workspace(
+    auth_client,
+    upstream,
+    downstream,
+    github,  # noqa: ARG001
+    monkeypatch,
+):
+    """A triggered run plans and stops for confirmation even where the downstream auto-applies."""
+    recorder = RecordingStepFunctions(runs_service._stepfunctions)
+    monkeypatch.setattr(runs_service, "_stepfunctions", recorder.bind)
+    response = auth_client.patch(f"{BASE}/{downstream['workspace_id']}", json={"auto_apply": True})
+    assert response.status_code == 200, response.text
+    _trigger(auth_client, upstream, downstream)
+    started = _apply(upstream["workspace_id"], {"vpc_id": _output("vpc-1")}, {"vpc_id": _output("vpc-2")})
+    [run_id] = run_triggers.handle_record(_applied(upstream["workspace_id"], UPSTREAM_RUN, started))
+    assert runs_service.get_run(run_id)["auto_apply"] is False
+    runs_service.record_phase_result(
+        run_id,
+        {"phase": "plan", "exit_code": 0, "changes": {"add": 1, "change": 0, "destroy": 0}, "error": ""},
+    )
+
+    body = {"kind": confirmations.CONFIRMATION_KIND, "run_id": run_id, "task_token": "trigger-task-token"}
+    confirmations.handle_record({"messageId": f"msg-{run_id}", "body": json.dumps(body)})
+
+    assert runs_service.get_run(run_id)["status"] == "awaiting_confirmation"
+    assert recorder.successes == []

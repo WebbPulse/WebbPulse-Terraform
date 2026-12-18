@@ -145,7 +145,7 @@ AUTO_APPLY_EVENT: Final = "runs.run.auto_applied"
 AUTO_APPLY_OVERRIDE_ATTRIBUTE: Final = "auto_apply_override"
 """Set on a run whose creator chose `auto_apply` itself, so the workspace setting no longer decides."""
 
-AUTO_APPLY_SOURCES: Final = frozenset({"api", "vcs_push", "run_trigger"})
+AUTO_APPLY_SOURCES: Final = frozenset({"api", "vcs_push"})
 """The sources whose runs may auto-apply. A pull request plan and a Quick setup
 verification are plan only by nature and never apply."""
 
