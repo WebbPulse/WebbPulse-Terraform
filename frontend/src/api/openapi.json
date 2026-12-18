@@ -3660,7 +3660,8 @@
               "api",
               "vcs_push",
               "vcs_pr",
-              "aws_connect"
+              "aws_connect",
+              "run_trigger"
             ],
             "title": "Source",
             "type": "string"
@@ -3701,6 +3702,20 @@
                 "type": "null"
               }
             ]
+          },
+          "triggered_by": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/RunTriggeredBy"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Triggered By"
           },
           "updated_at": {
             "anyOf": [
@@ -4170,7 +4185,8 @@
               "api",
               "vcs_push",
               "vcs_pr",
-              "aws_connect"
+              "aws_connect",
+              "run_trigger"
             ],
             "title": "Source",
             "type": "string"
@@ -4211,6 +4227,20 @@
                 "type": "null"
               }
             ]
+          },
+          "triggered_by": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/RunTriggeredBy"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Triggered By"
           },
           "updated_at": {
             "anyOf": [
@@ -4900,6 +4930,37 @@
           "watched_outputs"
         ],
         "title": "RunTriggerUpdate",
+        "type": "object"
+      },
+      "RunTriggeredBy": {
+        "description": "One upstream apply that queued, or folded into, a triggered run.",
+        "properties": {
+          "outputs": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Outputs",
+            "type": "array"
+          },
+          "run_id": {
+            "title": "Run Id",
+            "type": "string"
+          },
+          "trigger_id": {
+            "title": "Trigger Id",
+            "type": "string"
+          },
+          "workspace_id": {
+            "title": "Workspace Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "workspace_id",
+          "run_id",
+          "trigger_id"
+        ],
+        "title": "RunTriggeredBy",
         "type": "object"
       },
       "RunVcs": {

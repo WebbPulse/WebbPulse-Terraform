@@ -43,6 +43,7 @@ from . import (
     ingest,
     notifications,
     reports,
+    run_triggers,
     task_failures,
     webhooks,
 )
@@ -107,7 +108,8 @@ HANDLERS: dict[str, Handler] = {
 def route_record(record: Mapping[str, Any], *, settings: Settings | None = None) -> None:
     """Hand one record to the consumer its `kind` names.
 
-    A stream record goes to reports, and a CloudFormation request to the connect consumer.
+    A stream record goes to reports, endings, notifications and run triggers, and a
+    CloudFormation request to the connect consumer.
 
     Raises:
         UnknownRecordKindError: The body names no consumer, so the record is retried and
@@ -117,6 +119,7 @@ def route_record(record: Mapping[str, Any], *, settings: Settings | None = None)
         reports.handle_record(record, settings=settings)
         endings.handle_record(record, settings=settings)
         notifications.handle_record(record, settings=settings)
+        run_triggers.handle_record(record, settings=settings)
         return
     if aws_connect.is_connect_request(record):
         aws_connect.handle_record(record, settings=settings)

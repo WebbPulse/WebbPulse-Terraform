@@ -3445,7 +3445,7 @@ export interface components {
              * @default api
              * @enum {string}
              */
-            source?: "api" | "vcs_push" | "vcs_pr" | "aws_connect";
+            source?: "api" | "vcs_push" | "vcs_pr" | "aws_connect" | "run_trigger";
             /** Started At */
             started_at?: string | null;
             /**
@@ -3454,6 +3454,10 @@ export interface components {
              */
             status: "pending" | "planning" | "planned" | "awaiting_confirmation" | "applying" | "applied" | "planned_and_finished" | "errored" | "cancelled" | "discarded";
             superseded_by?: components["schemas"]["RunSupersededBy"] | null;
+            /** Triggered By */
+            triggered_by?: {
+                [key: string]: components["schemas"]["RunTriggeredBy"];
+            } | null;
             /** Updated At */
             updated_at?: string | null;
             vcs?: components["schemas"]["RunVcs"] | null;
@@ -3679,7 +3683,7 @@ export interface components {
              * @default api
              * @enum {string}
              */
-            source?: "api" | "vcs_push" | "vcs_pr" | "aws_connect";
+            source?: "api" | "vcs_push" | "vcs_pr" | "aws_connect" | "run_trigger";
             /** Started At */
             started_at?: string | null;
             /**
@@ -3688,6 +3692,10 @@ export interface components {
              */
             status: "pending" | "planning" | "planned" | "awaiting_confirmation" | "applying" | "applied" | "planned_and_finished" | "errored" | "cancelled" | "discarded";
             superseded_by?: components["schemas"]["RunSupersededBy"] | null;
+            /** Triggered By */
+            triggered_by?: {
+                [key: string]: components["schemas"]["RunTriggeredBy"];
+            } | null;
             /** Updated At */
             updated_at?: string | null;
             vcs?: components["schemas"]["RunVcs"] | null;
@@ -3968,6 +3976,20 @@ export interface components {
         RunTriggerUpdate: {
             /** Watched Outputs */
             watched_outputs: string[] | null;
+        };
+        /**
+         * RunTriggeredBy
+         * @description One upstream apply that queued, or folded into, a triggered run.
+         */
+        RunTriggeredBy: {
+            /** Outputs */
+            outputs?: string[];
+            /** Run Id */
+            run_id: string;
+            /** Trigger Id */
+            trigger_id: string;
+            /** Workspace Id */
+            workspace_id: string;
         };
         /**
          * RunVcs

@@ -75,6 +75,11 @@ SPECULATIVE_SLOTS_PREFIX: Final = "speculative-slots#"
 """The key prefix of a workspace's speculative plan slot row in the runs table. The row
 carries no `workspace_id` or `collection`, so no index ever returns it as a run."""
 
+RUN_TRIGGER_SLOT_PREFIX: Final = "run-trigger-slot#"
+"""The key prefix of a downstream workspace's triggered run slot row in the runs table,
+naming the one triggered run that may wait there. Like the speculative slot row it
+carries no `workspace_id` or `collection`."""
+
 SPECULATIVE_CAP_ATTRIBUTE: Final = "max_concurrent_speculative_plans"
 """The workspace attribute capping how many plan only runs execute at once. Absent means no cap."""
 
@@ -140,7 +145,7 @@ AUTO_APPLY_EVENT: Final = "runs.run.auto_applied"
 AUTO_APPLY_OVERRIDE_ATTRIBUTE: Final = "auto_apply_override"
 """Set on a run whose creator chose `auto_apply` itself, so the workspace setting no longer decides."""
 
-AUTO_APPLY_SOURCES: Final = frozenset({"api", "vcs_push"})
+AUTO_APPLY_SOURCES: Final = frozenset({"api", "vcs_push", "run_trigger"})
 """The sources whose runs may auto-apply. A pull request plan and a Quick setup
 verification are plan only by nature and never apply."""
 
@@ -303,10 +308,11 @@ def _is_run_row(item: dict[str, Any]) -> bool:
     index and it cannot be returned by any of them. This is the belt on top of
     that: if anything ever stamps a `workspace_id` onto the semaphore row it
     would appear in a workspace's list as a run with no status, and this keeps it
-    out of every read path regardless. A speculative slot row is kept out the same way.
+    out of every read path regardless. A speculative or triggered run slot row is kept
+    out the same way.
     """
     run_id = str(item.get("run_id", ""))
-    return run_id != SEMAPHORE_RUN_ID and not run_id.startswith(SPECULATIVE_SLOTS_PREFIX)
+    return run_id != SEMAPHORE_RUN_ID and not run_id.startswith((SPECULATIVE_SLOTS_PREFIX, RUN_TRIGGER_SLOT_PREFIX))
 
 
 def semaphore_holders(*, settings: Settings | None = None) -> set[str]:
@@ -536,6 +542,7 @@ def create_run(  # noqa: PLR0913, C901
     run_id: str | None = None,
     source: str = "api",
     vcs: Mapping[str, Any] | None = None,
+    triggered_by: Mapping[str, Any] | None = None,
     settings: Settings | None = None,
 ) -> dict[str, Any]:
     """Create a run, starting it or queueing it behind the workspace's active one.
@@ -566,8 +573,9 @@ def create_run(  # noqa: PLR0913, C901
         run_id: The id to store under, for a caller that needs the create to be
             idempotent. A fresh ULID otherwise. The put is conditional, so a
             second create with the same id raises `ConditionFailed`.
-        source: What started the run, `api`, `vcs_push` or `vcs_pr`.
+        source: What started the run, `api`, `vcs_push`, `vcs_pr` or `run_trigger`.
         vcs: The commit a VCS run came from, stored as the run's `vcs` block.
+        triggered_by: For a `run_trigger` run, the upstream applies that queued it, by upstream run id.
         settings: Overrides the resolved settings, for the suite.
 
     Raises:
@@ -643,8 +651,9 @@ def create_run(  # noqa: PLR0913, C901
         item["save_plan"] = True
     if vcs is not None:
         item["vcs"] = {key: value for key, value in vcs.items() if value is not None}
-    if actor is not None:
-        item["actor"] = dict(actor)
+    item.update(
+        {name: dict(value) for name, value in (("actor", actor), ("triggered_by", triggered_by)) if value is not None}
+    )
     if blocking is not None:
         item["queued_behind"] = str(blocking["run_id"])
 
