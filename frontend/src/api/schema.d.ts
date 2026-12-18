@@ -3716,6 +3716,8 @@ export interface components {
             /** Applied Outputs */
             applied_outputs?: components["schemas"]["AppliedOutput"][] | null;
             changes: components["schemas"]["RunChanges"];
+            /** Drifted Addresses */
+            drifted_addresses?: string[];
             /**
              * Has Changes
              * @default false

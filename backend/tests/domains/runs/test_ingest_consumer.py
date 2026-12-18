@@ -20,7 +20,7 @@ from app.common.composition.wiring import build_domain_app
 from app.common.db import repositories
 from app.common.db.tables import CONFIG_VERSIONS, TABLE_SPECS
 from app.common.workspaces import readme
-from app.domains.runs import reporting, vcs
+from app.domains.runs import reporting, run_options, vcs
 from app.domains.runs import service as runs_service
 from app.domains.runs.consumers import ingest
 from app.domains.workspaces import service as workspaces_service
@@ -170,6 +170,26 @@ def test_a_pull_request_starts_a_plan_only_run(settings, bind):
     assert run["vcs"]["head_sha"] == HEAD_SHA
     assert run["vcs"]["base_sha"] == BASE_SHA
     assert "branch" not in run["vcs"]
+
+
+@pytest.mark.usefixtures("state_machine")
+def test_a_pull_request_plans_without_refreshing(settings, bind):
+    """A pull request's plan skips the refresh, so it never reads a remote object such as a secret value."""
+    bind()
+    [run_id] = deliver(upload(settings, pr_claims(12), tarball(), base_sha=BASE_SHA), settings)
+    run = runs_service.get_run(run_id, settings=settings)
+    assert run["refresh"] is False
+    assert run_options.bundle_fields(run, settings=settings)["refresh"] is False
+
+
+@pytest.mark.usefixtures("state_machine")
+def test_a_push_plans_with_a_refresh(settings, bind):
+    """A push run applies, so its plan still refreshes and can see drift."""
+    bind()
+    [run_id] = deliver(upload(settings, claims(), tarball()), settings)
+    run = runs_service.get_run(run_id, settings=settings)
+    assert "refresh" not in run
+    assert run_options.bundle_fields(run, settings=settings)["refresh"] is True
 
 
 @pytest.mark.usefixtures("state_machine")

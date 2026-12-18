@@ -359,6 +359,9 @@ class RunPlan(BaseModel):
     has_changes: bool = False
     unchanged_omitted: int = 0
     """How many unchanged resources a large plan left out of `resource_changes`."""
+    drifted_addresses: list[str] = Field(default_factory=list)
+    """The resources the plan's refresh found changed outside Terraform, empty for a
+    plan run with `-refresh=false`."""
     applied_outputs: list[AppliedOutput] | None = None
     """The outputs as the apply left them, `None` until the run is applied and
     on an apply that uploaded none."""

@@ -591,3 +591,27 @@ def test_an_applied_run_without_outputs_reports_null(auth_client, awaiting_confi
     body = auth_client.get(f"{BASE}/{run_id}/plan")
     assert body.status_code == 200
     assert body.json()["applied_outputs"] is None
+
+
+def test_drift_names_each_resource_the_refresh_found_changed():
+    """An update or delete under `resource_drift` is drift; a no-op entry and a malformed one are not."""
+    summary = runs_service.summarise_plan(
+        "run-x",
+        {
+            "resource_changes": [],
+            "resource_drift": [
+                resource_change("aws_s3_bucket.edited", ["update"]),
+                resource_change("aws_s3_bucket.gone", ["delete"]),
+                resource_change("aws_s3_bucket.same", ["no-op"]),
+                "not an entry",
+            ],
+        },
+    )
+    assert summary["drifted_addresses"] == ["aws_s3_bucket.edited", "aws_s3_bucket.gone"]
+    assert summary["has_changes"] is False
+
+
+def test_a_plan_without_drift_names_none():
+    """A plan with no `resource_drift`, as one run with `-refresh=false` always is, names no drift."""
+    summary = runs_service.summarise_plan("run-x", {"resource_changes": []})
+    assert summary["drifted_addresses"] == []

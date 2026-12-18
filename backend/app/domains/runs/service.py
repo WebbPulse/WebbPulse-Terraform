@@ -2077,12 +2077,31 @@ def _is_unchanged(entry: dict[str, Any]) -> bool:
     return entry["action"] == "no-op" and not entry["importing"] and not entry["previous_address"]
 
 
+def _drifted_addresses(plan: dict[str, Any]) -> list[str]:
+    """The addresses whose remote object the plan's refresh found changed outside Terraform.
+
+    Terraform lists them under `resource_drift`, each with the update or delete
+    the refresh recorded; an entry whose actions are only `no-op` drifted nothing.
+    """
+    addresses: list[str] = []
+    for raw in plan.get("resource_drift") or []:
+        if not isinstance(raw, dict):
+            continue
+        change = raw.get("change") or {}
+        actions = [str(action) for action in change.get("actions") or []] if isinstance(change, dict) else []
+        if actions and actions != ["no-op"] and raw.get("address"):
+            addresses.append(str(raw["address"]))
+    return addresses
+
+
 def summarise_plan(run_id: str, plan: dict[str, Any]) -> dict[str, Any]:
     """Project a `terraform show -json` document into the viewer's shape.
 
     The counts follow Terraform's own summary line: a create adds, an update
     changes, a delete destroys, and a replacement counts once on each of add and
-    destroy. A read or a no-op counts for nothing.
+    destroy. A read or a no-op counts for nothing. `drifted_addresses` names each
+    resource the plan's refresh found changed outside Terraform; a plan run with
+    `-refresh=false` reads no remote object and so never names one.
     """
     resource_changes = [_resource_change(raw) for raw in plan.get("resource_changes") or [] if isinstance(raw, dict)]
 
@@ -2117,6 +2136,7 @@ def summarise_plan(run_id: str, plan: dict[str, Any]) -> dict[str, Any]:
         "output_changes": output_changes,
         "has_changes": bool(add or change or destroy or changed_outputs),
         "unchanged_omitted": unchanged_omitted,
+        "drifted_addresses": _drifted_addresses(plan),
     }
 
 
