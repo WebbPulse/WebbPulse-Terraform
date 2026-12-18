@@ -4770,6 +4770,138 @@
         "title": "RunSupersededBy",
         "type": "object"
       },
+      "RunTrigger": {
+        "description": "A stored trigger.",
+        "properties": {
+          "created_at": {
+            "title": "Created At",
+            "type": "string"
+          },
+          "downstream_workspace_id": {
+            "title": "Downstream Workspace Id",
+            "type": "string"
+          },
+          "trigger_id": {
+            "title": "Trigger Id",
+            "type": "string"
+          },
+          "updated_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Updated At"
+          },
+          "upstream_workspace_id": {
+            "title": "Upstream Workspace Id",
+            "type": "string"
+          },
+          "watched_outputs": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Watched Outputs"
+          }
+        },
+        "required": [
+          "trigger_id",
+          "upstream_workspace_id",
+          "downstream_workspace_id",
+          "created_at"
+        ],
+        "title": "RunTrigger",
+        "type": "object"
+      },
+      "RunTriggerCreate": {
+        "additionalProperties": false,
+        "description": "A new trigger from the workspace in the path to `downstream_workspace_id`.",
+        "properties": {
+          "downstream_workspace_id": {
+            "pattern": "^ws-[0-9A-HJKMNP-TV-Z]{26}$",
+            "title": "Downstream Workspace Id",
+            "type": "string"
+          },
+          "watched_outputs": {
+            "anyOf": [
+              {
+                "items": {
+                  "pattern": "^[A-Za-z_][A-Za-z0-9_-]{0,127}$",
+                  "type": "string"
+                },
+                "maxItems": 50,
+                "minItems": 1,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Watched Outputs"
+          }
+        },
+        "required": [
+          "downstream_workspace_id"
+        ],
+        "title": "RunTriggerCreate",
+        "type": "object"
+      },
+      "RunTriggerList": {
+        "description": "Every trigger a workspace fires as upstream.",
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/RunTrigger"
+            },
+            "title": "Items",
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "RunTriggerList",
+        "type": "object"
+      },
+      "RunTriggerUpdate": {
+        "additionalProperties": false,
+        "description": "A replacement of a trigger's watched outputs.",
+        "properties": {
+          "watched_outputs": {
+            "anyOf": [
+              {
+                "items": {
+                  "pattern": "^[A-Za-z_][A-Za-z0-9_-]{0,127}$",
+                  "type": "string"
+                },
+                "maxItems": 50,
+                "minItems": 1,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Watched Outputs"
+          }
+        },
+        "required": [
+          "watched_outputs"
+        ],
+        "title": "RunTriggerUpdate",
+        "type": "object"
+      },
       "RunVcs": {
         "description": "The commit a VCS run was started from.\n\nEverything comes from the signed GitHub App delivery. For a pull request the\ncommit is GitHub's merge commit, and `head_sha` and `base_sha` are recorded\nalongside it.",
         "properties": {
@@ -11502,6 +11634,304 @@
           }
         ],
         "summary": "Start Run Role Quick Setup",
+        "tags": [
+          "workspaces"
+        ]
+      }
+    },
+    "/api/v1/workspaces/{workspace_id}/run-triggers": {
+      "get": {
+        "description": "Every trigger the workspace fires as upstream, ordered by trigger id.",
+        "operationId": "list_run_triggers_api_v1_workspaces__workspace_id__run_triggers_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "maxLength": 64,
+              "minLength": 4,
+              "pattern": "^ws-[0-9A-HJKMNP-TV-Z]{26}$",
+              "title": "Workspace Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunTriggerList"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed."
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "List Run Triggers",
+        "tags": [
+          "workspaces"
+        ]
+      },
+      "post": {
+        "description": "Queue a run on `downstream_workspace_id` whenever this workspace applies a change to a watched output.\n\nThe run plans the newest commit of the downstream's tracked branch. While one\ntriggered run is still waiting, later triggers fold into it rather than queue\nanother. A workspace triggers at most 20 others. 422 when the downstream is\nmissing, has no repository and tracked branch, or would close a cycle; 409 when\nthe pair already exists or the cap is reached.",
+        "operationId": "create_run_trigger_api_v1_workspaces__workspace_id__run_triggers_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "maxLength": 64,
+              "minLength": 4,
+              "pattern": "^ws-[0-9A-HJKMNP-TV-Z]{26}$",
+              "title": "Workspace Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RunTriggerCreate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunTrigger"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed."
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Create Run Trigger",
+        "tags": [
+          "workspaces"
+        ]
+      }
+    },
+    "/api/v1/workspaces/{workspace_id}/run-triggers/{trigger_id}": {
+      "delete": {
+        "description": "Delete the trigger. A run it already queued is left to finish.",
+        "operationId": "delete_run_trigger_api_v1_workspaces__workspace_id__run_triggers__trigger_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "maxLength": 64,
+              "minLength": 4,
+              "pattern": "^ws-[0-9A-HJKMNP-TV-Z]{26}$",
+              "title": "Workspace Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "trigger_id",
+            "required": true,
+            "schema": {
+              "maxLength": 64,
+              "minLength": 4,
+              "pattern": "^rt-[0-9A-HJKMNP-TV-Z]{26}$",
+              "title": "Trigger Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed."
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Delete Run Trigger",
+        "tags": [
+          "workspaces"
+        ]
+      },
+      "get": {
+        "description": "One trigger of the workspace.",
+        "operationId": "get_run_trigger_api_v1_workspaces__workspace_id__run_triggers__trigger_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "maxLength": 64,
+              "minLength": 4,
+              "pattern": "^ws-[0-9A-HJKMNP-TV-Z]{26}$",
+              "title": "Workspace Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "trigger_id",
+            "required": true,
+            "schema": {
+              "maxLength": 64,
+              "minLength": 4,
+              "pattern": "^rt-[0-9A-HJKMNP-TV-Z]{26}$",
+              "title": "Trigger Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunTrigger"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed."
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Get Run Trigger",
+        "tags": [
+          "workspaces"
+        ]
+      },
+      "patch": {
+        "description": "Replace the trigger's watched outputs; `null` fires it on any output change.",
+        "operationId": "update_run_trigger_api_v1_workspaces__workspace_id__run_triggers__trigger_id__patch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "maxLength": 64,
+              "minLength": 4,
+              "pattern": "^ws-[0-9A-HJKMNP-TV-Z]{26}$",
+              "title": "Workspace Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "trigger_id",
+            "required": true,
+            "schema": {
+              "maxLength": 64,
+              "minLength": 4,
+              "pattern": "^rt-[0-9A-HJKMNP-TV-Z]{26}$",
+              "title": "Trigger Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RunTriggerUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunTrigger"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed."
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Update Run Trigger",
         "tags": [
           "workspaces"
         ]

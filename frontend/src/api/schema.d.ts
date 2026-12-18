@@ -1769,6 +1769,64 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/workspaces/{workspace_id}/run-triggers": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Run Triggers
+         * @description Every trigger the workspace fires as upstream, ordered by trigger id.
+         */
+        get: operations["list_run_triggers_api_v1_workspaces__workspace_id__run_triggers_get"];
+        put?: never;
+        /**
+         * Create Run Trigger
+         * @description Queue a run on `downstream_workspace_id` whenever this workspace applies a change to a watched output.
+         *
+         *     The run plans the newest commit of the downstream's tracked branch. While one
+         *     triggered run is still waiting, later triggers fold into it rather than queue
+         *     another. A workspace triggers at most 20 others. 422 when the downstream is
+         *     missing, has no repository and tracked branch, or would close a cycle; 409 when
+         *     the pair already exists or the cap is reached.
+         */
+        post: operations["create_run_trigger_api_v1_workspaces__workspace_id__run_triggers_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/workspaces/{workspace_id}/run-triggers/{trigger_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Run Trigger
+         * @description One trigger of the workspace.
+         */
+        get: operations["get_run_trigger_api_v1_workspaces__workspace_id__run_triggers__trigger_id__get"];
+        put?: never;
+        post?: never;
+        /**
+         * Delete Run Trigger
+         * @description Delete the trigger. A run it already queued is left to finish.
+         */
+        delete: operations["delete_run_trigger_api_v1_workspaces__workspace_id__run_triggers__trigger_id__delete"];
+        options?: never;
+        head?: never;
+        /**
+         * Update Run Trigger
+         * @description Replace the trigger's watched outputs; `null` fires it on any output change.
+         */
+        patch: operations["update_run_trigger_api_v1_workspaces__workspace_id__run_triggers__trigger_id__patch"];
+        trace?: never;
+    };
     "/api/v1/workspaces/{workspace_id}/state-versions": {
         parameters: {
             query?: never;
@@ -3866,6 +3924,50 @@ export interface components {
             run_id: string;
             /** Sha */
             sha: string;
+        };
+        /**
+         * RunTrigger
+         * @description A stored trigger.
+         */
+        RunTrigger: {
+            /** Created At */
+            created_at: string;
+            /** Downstream Workspace Id */
+            downstream_workspace_id: string;
+            /** Trigger Id */
+            trigger_id: string;
+            /** Updated At */
+            updated_at?: string | null;
+            /** Upstream Workspace Id */
+            upstream_workspace_id: string;
+            /** Watched Outputs */
+            watched_outputs?: string[] | null;
+        };
+        /**
+         * RunTriggerCreate
+         * @description A new trigger from the workspace in the path to `downstream_workspace_id`.
+         */
+        RunTriggerCreate: {
+            /** Downstream Workspace Id */
+            downstream_workspace_id: string;
+            /** Watched Outputs */
+            watched_outputs?: string[] | null;
+        };
+        /**
+         * RunTriggerList
+         * @description Every trigger a workspace fires as upstream.
+         */
+        RunTriggerList: {
+            /** Items */
+            items: components["schemas"]["RunTrigger"][];
+        };
+        /**
+         * RunTriggerUpdate
+         * @description A replacement of a trigger's watched outputs.
+         */
+        RunTriggerUpdate: {
+            /** Watched Outputs */
+            watched_outputs: string[] | null;
         };
         /**
          * RunVcs
@@ -7998,6 +8100,170 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["RunRoleQuickSetup"];
+                };
+            };
+            /** @description Request validation failed. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    list_run_triggers_api_v1_workspaces__workspace_id__run_triggers_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspace_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RunTriggerList"];
+                };
+            };
+            /** @description Request validation failed. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    create_run_trigger_api_v1_workspaces__workspace_id__run_triggers_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspace_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RunTriggerCreate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RunTrigger"];
+                };
+            };
+            /** @description Request validation failed. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    get_run_trigger_api_v1_workspaces__workspace_id__run_triggers__trigger_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspace_id: string;
+                trigger_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RunTrigger"];
+                };
+            };
+            /** @description Request validation failed. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    delete_run_trigger_api_v1_workspaces__workspace_id__run_triggers__trigger_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspace_id: string;
+                trigger_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Request validation failed. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    update_run_trigger_api_v1_workspaces__workspace_id__run_triggers__trigger_id__patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspace_id: string;
+                trigger_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RunTriggerUpdate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RunTrigger"];
                 };
             };
             /** @description Request validation failed. */
