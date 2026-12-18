@@ -295,6 +295,8 @@ def create_workspace(payload: dict[str, Any], *, settings: Settings | None = Non
         item["project_id"] = project_id
     if payload.get("plan_role_arn"):
         item["plan_role_arn"] = str(payload["plan_role_arn"])
+    if payload.get("max_concurrent_speculative_plans") is not None:
+        item["max_concurrent_speculative_plans"] = int(payload["max_concurrent_speculative_plans"])
     if payload.get("tracked_branch"):
         item["tracked_branch"] = str(payload["tracked_branch"])
     if payload.get("vcs_repo"):

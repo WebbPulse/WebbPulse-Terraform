@@ -4241,6 +4241,8 @@ export interface components {
              * @default false
              */
             global_remote_state?: boolean;
+            /** Max Concurrent Speculative Plans */
+            max_concurrent_speculative_plans?: number | null;
             /** Name */
             name: string;
             /** Pending Run Role Arn */
@@ -4330,6 +4332,8 @@ export interface components {
              * @default true
              */
             file_triggers_enabled?: boolean;
+            /** Max Concurrent Speculative Plans */
+            max_concurrent_speculative_plans?: number | null;
             /** Name */
             name: string;
             /** Plan Assume Role Arns */
@@ -4411,6 +4415,8 @@ export interface components {
             /** Latest Change At */
             latest_change_at: string;
             latest_run?: components["schemas"]["LatestRun"] | null;
+            /** Max Concurrent Speculative Plans */
+            max_concurrent_speculative_plans?: number | null;
             /** Name */
             name: string;
             /** Pending Run Role Arn */
@@ -4533,6 +4539,8 @@ export interface components {
             file_triggers_enabled?: boolean | null;
             /** Global Remote State */
             global_remote_state?: boolean | null;
+            /** Max Concurrent Speculative Plans */
+            max_concurrent_speculative_plans?: number | null;
             /** Pending Run Role Arn */
             pending_run_role_arn?: string | null;
             /** Plan Assume Role Arns */
