@@ -4427,6 +4427,13 @@
           "changes": {
             "$ref": "#/components/schemas/RunChanges"
           },
+          "drifted_addresses": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Drifted Addresses",
+            "type": "array"
+          },
           "has_changes": {
             "default": false,
             "title": "Has Changes",

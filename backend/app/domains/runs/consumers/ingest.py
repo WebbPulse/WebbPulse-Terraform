@@ -555,6 +555,7 @@ def _run_for_workspace(
                 "workspace_id": workspace_id,
                 "config_version_id": config_version_id,
                 "plan_only": is_pr,
+                "refresh": not is_pr,
                 "message": message,
             },
             actor=actor,

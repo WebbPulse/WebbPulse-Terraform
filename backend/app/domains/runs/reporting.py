@@ -46,7 +46,7 @@ from __future__ import annotations
 
 import logging
 import time
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Final, Literal, TypedDict
@@ -99,6 +99,9 @@ RUN_SCAN_LIMIT: Final = 50
 """How many of a workspace's newest runs are looked through for the one on a commit."""
 EARLIER_COMMITS_SHOWN: Final = 10
 """How many earlier commits of a pull request the comment lists under its head commit."""
+
+DRIFT_SHOWN: Final = 20
+"""How many drifted addresses a check's summary names before it counts the rest."""
 COMMENT_CLAIM_PREFIX: Final = "pr-comment#"
 """The runs table key prefix of the row a report claims before creating a pull request comment."""
 COMMENT_CLAIM_SECONDS: Final = 30
@@ -774,6 +777,24 @@ def record_pull_request(reader: GitHubReader, run: Mapping[str, Any], sha: str, 
     service.record_pull_request(str(run["run_id"]), number, url, settings=settings)
 
 
+def finished_plan(run: Mapping[str, Any], *, settings: Settings) -> dict[str, Any]:
+    """A run's finished plan, summarised, or empty before it finished or without its plan JSON.
+
+    Args:
+        run: The run.
+        settings: The settings.
+
+    Returns:
+        The summarised plan, values redacted, or an empty mapping.
+    """
+    if run.get("changes") is None:
+        return {}
+    try:
+        return service.run_plan(str(run["run_id"]), settings=settings)
+    except (service.PlanNotFoundError, ValueError):
+        return {}
+
+
 def planned_changes(run: Mapping[str, Any], *, settings: Settings) -> list[dict[str, Any]]:
     """The resource changes a run's finished plan stored, or none before it finished or without its plan JSON.
 
@@ -784,17 +805,41 @@ def planned_changes(run: Mapping[str, Any], *, settings: Settings) -> list[dict[
     Returns:
         The summarised plan's `resource_changes`, addresses and actions with values redacted.
     """
-    if run.get("changes") is None:
-        return []
-    try:
-        plan = service.run_plan(str(run["run_id"]), settings=settings)
-    except (service.PlanNotFoundError, ValueError):
-        return []
-    return list(plan.get("resource_changes") or [])
+    return list(finished_plan(run, settings=settings).get("resource_changes") or [])
 
 
-def check_summary(run: Mapping[str, Any], *, settings: Settings) -> str:
-    """A workspace check's summary: the counts, the run's error, and what an errored run failed on.
+def refresh_line(run: Mapping[str, Any], drifted: Sequence[str]) -> str | None:
+    """What the plan's refresh says about drift, or `None` when a refreshing plan found none.
+
+    A plan run with `-refresh=false` compared the configuration with the stored
+    state alone, so the line says it could not have seen drift rather than
+    letting its counts read as a clean bill.
+
+    Args:
+        run: The run.
+        drifted: The addresses the plan's refresh found changed outside Terraform.
+
+    Returns:
+        The Markdown line, or `None`.
+    """
+    if not bool(run.get("refresh", True)):
+        return (
+            "Planned with `-refresh=false` against the stored state, so changes made outside "
+            "Terraform are not shown. The apply run's plan refreshes and reports them."
+        )
+    if not drifted:
+        return None
+    shown = drifted[:DRIFT_SHOWN]
+    noun = "resource" if len(drifted) == 1 else "resources"
+    lines = [f"Drift: the refresh found {len(drifted)} {noun} changed outside Terraform."]
+    lines += [f"- {check_text.code(address)}" for address in shown]
+    if len(drifted) > len(shown):
+        lines.append(f"- and {len(drifted) - len(shown)} more")
+    return "\n".join(lines)
+
+
+def check_summary(run: Mapping[str, Any], *, settings: Settings, drifted: Sequence[str] = ()) -> str:
+    """A workspace check's summary: the counts, drift, the run's error, and what an errored run failed on.
 
     An errored run lists the engine's diagnostics the runner parsed, the apply's
     first, and without any falls back to the first error line in its logs.
@@ -802,11 +847,15 @@ def check_summary(run: Mapping[str, Any], *, settings: Settings) -> str:
     Args:
         run: The run.
         settings: The settings.
+        drifted: The addresses the plan's refresh found changed outside Terraform.
 
     Returns:
         The summary Markdown.
     """
     parts = [counts_line(run)]
+    refresh = refresh_line(run, drifted)
+    if refresh:
+        parts.append(refresh)
     if run.get("error"):
         parts.append(str(run["error"]))
     if str(run.get("status")) == "errored":
@@ -844,13 +893,16 @@ def publish(reader: GitHubReader, run: Mapping[str, Any], *, settings: Settings)
     name = f"{CHECK_NAME}/{workspace_name}"
     state = check_state(run)
     url = run_url(settings, run)
-    text = check_text.render(str(run.get("message") or ""), planned_changes(run, settings=settings))
+    plan = finished_plan(run, settings=settings)
+    text = check_text.render(str(run.get("message") or ""), list(plan.get("resource_changes") or []))
+    drifted = [str(address) for address in plan.get("drifted_addresses") or []]
+    summary = check_summary(run, settings=settings, drifted=drifted)
     upsert_check_run(
         reader,
         sha,
         name,
         state,
-        CheckRunOutput(title=state.title, summary=check_summary(run, settings=settings), text=text),
+        CheckRunOutput(title=state.title, summary=summary, text=text),
         details_url=url,
         external_id=str(run["run_id"]),
     )
@@ -1240,6 +1292,7 @@ __all__ = [
     "commit_of",
     "commit_runs",
     "counts_line",
+    "finished_plan",
     "head_commit",
     "http_client",
     "planned_changes",
@@ -1250,6 +1303,7 @@ __all__ = [
     "record_message",
     "record_pull_request",
     "recorded_stack",
+    "refresh_line",
     "report_dropped",
     "report_run",
     "report_upload",
