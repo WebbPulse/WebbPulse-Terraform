@@ -51,4 +51,6 @@ external_run_role_arns = [
   "arn:aws:iam::564612156413:role/Flagvane-staging-Terraform-Plan",
   "arn:aws:iam::488386929690:role/WebbPulse-Platform-GitHub-Terraform",
   "arn:aws:iam::488386929690:role/WebbPulse-Platform-GitHub-Terraform-Plan",
+  "arn:aws:iam::147741822161:role/Standupless-Stripe-Terraform",
+  "arn:aws:iam::212598081999:role/Standupless-Stripe-staging-Terraform",
 ]
