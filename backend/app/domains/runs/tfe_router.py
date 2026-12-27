@@ -161,12 +161,54 @@ def _create_payload(
     return payload
 
 
+def _requested_config_version_id(relationships: Mapping[str, Any], workspace_id: str) -> str:
+    """The configuration version a create names, or the workspace's latest when it names none.
+
+    Only an absent or null relationship asks for the default. One that is present but
+    carries no id is a mistake, and is refused rather than run on another version.
+
+    Args:
+        relationships: The request's relationships.
+        workspace_id: The workspace the run is for.
+
+    Returns:
+        The configuration version's id.
+
+    Raises:
+        HTTPException: A 422 when the relationship is malformed or the workspace has no
+            configuration version to default to.
+        WorkspaceNotFoundError: No workspace with this id, when the default is asked for.
+    """
+    named = related_id(relationships, "configuration-version")
+    if named:
+        return named
+    relationship = relationships.get("configuration-version")
+    if relationship is not None and not (
+        isinstance(relationship, Mapping) and "data" in relationship and relationship["data"] is None
+    ):
+        msg = "The configuration-version relationship names no configuration version."
+        raise unprocessable(msg)
+    latest = tfe_runs.default_config_version_id(workspace_id)
+    if latest is None:
+        msg = (
+            "This run names no configuration version, and the workspace has no uploaded, non-speculative "
+            "configuration version to default to."
+        )
+        raise unprocessable(msg)
+    return latest
+
+
 @router.post("/runs", status_code=201)
 async def create_run(
     request: Request,
     current: Annotated[AuthorizerClaims, Depends(scopes(RUNS_WRITE))],
 ) -> Response:
     """Queue or start a run on an uploaded configuration version.
+
+    A run that names no configuration version uses the workspace's latest uploaded one
+    that may apply, as on HCP: never a speculative or pull request one, and on a
+    workspace bound to a repository only one from its tracked branch. A workspace with
+    none is a 422.
 
     A run on a speculative configuration version is plan only, which is how a
     `terraform plan` without `-out` asks for one. `auto-apply`, which the CLI sends
@@ -181,11 +223,11 @@ async def create_run(
     attributes, relationships = await request_attributes(request)
     held = claims_scopes(current)
     workspace_id = related_id(relationships, "workspace")
-    config_version_id = related_id(relationships, "configuration-version")
-    if not workspace_id or not config_version_id:
-        msg = "A run needs a workspace and a configuration version."
+    if not workspace_id:
+        msg = "A run needs a workspace."
         raise unprocessable(msg)
     try:
+        config_version_id = _requested_config_version_id(relationships, workspace_id)
         config_version = workspace_reads.get_config_version(workspace_id, config_version_id)
         payload = _create_payload(
             attributes, workspace_id, config_version_id, speculative=bool(config_version.get("speculative"))

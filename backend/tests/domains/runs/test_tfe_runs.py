@@ -7,6 +7,7 @@ shape and the status go-tfe reads at one step of that loop.
 from __future__ import annotations
 
 import json
+from typing import TYPE_CHECKING
 from urllib.parse import urlparse
 
 import boto3
@@ -18,8 +19,11 @@ from app.common.db import repositories
 from app.domains.runs import run_options, tfe_runs
 from app.domains.runs import service as runs_service
 from app.domains.workspaces import service as workspaces_service
-from tests.conftest import ARTIFACTS_BUCKET, REGION, STATE_BUCKET
+from tests.conftest import ARTIFACTS_BUCKET, REGION, STATE_BUCKET, WORKSPACE_PAYLOAD
 from tests.domains.runs.test_logs import write_events
+
+if TYPE_CHECKING:
+    from httpx import Response
 
 API = "/api/v2"
 JSON_API = "application/vnd.api+json"
@@ -165,16 +169,125 @@ def test_auto_approve_overrides_the_workspace(auth_client, workspace):
     assert runs_service.auto_apply_eligible(row | {"status": "awaiting_confirmation"}) is True
 
 
-def test_a_missing_configuration_version_is_a_422(auth_client, workspace):
-    """A run names its configuration version, as the CLI always does."""
-    body = {
-        "data": {
-            "type": "runs",
-            "relationships": {"workspace": {"data": {"type": "workspaces", "id": workspace["workspace_id"]}}},
+def _create_with(client, relationships: dict[str, object], **attributes: object) -> Response:
+    """POST a run with exactly these relationships."""
+    body = {"data": {"type": "runs", "attributes": attributes, "relationships": relationships}}
+    return client.post(f"{API}/runs", content=json.dumps(body), headers={"Content-Type": JSON_API})
+
+
+def _to_workspace(workspace_id: str) -> dict[str, object]:
+    """The relationships of a run that names only its workspace."""
+    return {"workspace": {"data": {"type": "workspaces", "id": workspace_id}}}
+
+
+def _stored_config_version(workspace_id: str, suffix: str, created_at: str, **fields: object) -> str:
+    """Store an uploaded config version row created at a given time, and return its id."""
+    config_version_id = f"cv-01M9F5FQWF4RREEHBPSTYANH{suffix}"
+    repositories.config_versions(get_settings()).put(
+        {
+            "config_version_id": config_version_id,
+            "workspace_id": workspace_id,
+            "key": f"configs/{workspace_id}/{config_version_id}.tar.gz",
+            "status": "uploaded",
+            "size_bytes": 1024,
+            "source": "api",
+            "created_at": created_at,
+            **fields,
         }
+    )
+    return config_version_id
+
+
+@pytest.mark.usefixtures("state_machine")
+@pytest.mark.parametrize("extra", [{}, {"configuration-version": {"data": None}}])
+def test_a_run_naming_no_version_uses_the_latest_usable_one(auth_client, workspace, extra):
+    """Newer speculative, still pending and starter versions are passed over for the latest usable upload."""
+    workspace_id = workspace["workspace_id"]
+    _stored_config_version(workspace_id, "V1", "2026-12-10T01:00:00+00:00")
+    latest = _stored_config_version(workspace_id, "V2", "2026-12-10T02:00:00+00:00")
+    _stored_config_version(workspace_id, "V3", "2026-12-10T03:00:00+00:00", speculative=True)
+    _stored_config_version(workspace_id, "V4", "2026-12-10T04:00:00+00:00", status="pending")
+    _stored_config_version(workspace_id, "V5", "2026-12-10T05:00:00+00:00", source="aws_connect")
+    response = _create_with(auth_client, _to_workspace(workspace_id) | extra)
+    assert response.status_code == 201, response.text
+    data = response.json()["data"]
+    assert data["relationships"]["configuration-version"]["data"]["id"] == latest
+    assert data["attributes"]["plan-only"] is False
+
+
+@pytest.mark.usefixtures("state_machine")
+def test_a_run_naming_no_version_on_a_repository_uses_its_tracked_branch(auth_client):
+    """A pull request, another branch, another repository and an upload never become the default."""
+    created = auth_client.post(
+        "/api/v1/workspaces",
+        json={**WORKSPACE_PAYLOAD, "name": "tracked", "vcs_repo": "WebbPulse/Example", "tracked_branch": "main"},
+    )
+    assert created.status_code == 201, created.text
+    workspace_id = created.json()["workspace_id"]
+    push = {"repo": "WebbPulse/Example", "sha": "a" * 40, "branch": "main", "pr_number": None}
+    pull = push | {"pr_number": 7}
+    head = _stored_config_version(workspace_id, "V1", "2026-12-10T01:00:00+00:00", source="vcs_push", vcs=push)
+    _stored_config_version(workspace_id, "V2", "2026-12-10T02:00:00+00:00", source="vcs_pr", speculative=True, vcs=pull)
+    _stored_config_version(workspace_id, "V3", "2026-12-10T03:00:00+00:00", source="vcs", vcs=pull)
+    _stored_config_version(
+        workspace_id, "V4", "2026-12-10T04:00:00+00:00", source="vcs_push", vcs=push | {"branch": "other"}
+    )
+    _stored_config_version(
+        workspace_id, "V5", "2026-12-10T05:00:00+00:00", source="vcs_push", vcs=push | {"repo": "WebbPulse/Other"}
+    )
+    _stored_config_version(workspace_id, "V6", "2026-12-10T06:00:00+00:00")
+    response = _create_with(auth_client, _to_workspace(workspace_id))
+    assert response.status_code == 201, response.text
+    data = response.json()["data"]
+    assert data["relationships"]["configuration-version"]["data"]["id"] == head
+    assert data["attributes"]["plan-only"] is False
+
+
+def test_a_run_naming_no_version_is_a_422_when_the_workspace_has_none_usable(auth_client, workspace):
+    """A speculative version and the Quick setup starter are not something to default to."""
+    workspace_id = workspace["workspace_id"]
+    _stored_config_version(workspace_id, "V1", "2026-12-10T01:00:00+00:00", speculative=True)
+    _stored_config_version(workspace_id, "V2", "2026-12-10T02:00:00+00:00", source="aws_connect")
+    response = _create_with(auth_client, _to_workspace(workspace_id))
+    assert response.status_code == 422, response.text
+    assert "configuration version" in response.json()["errors"][0]["detail"]
+    assert runs_service.list_runs(workspace_id) == []
+
+
+@pytest.mark.usefixtures("uploaded_config_version")
+@pytest.mark.parametrize("malformed", [{"data": {"type": "configuration-versions", "id": ""}}, {}, "cv-1"])
+def test_a_malformed_configuration_version_is_a_422_and_never_the_default(auth_client, workspace, malformed):
+    """A relationship that is present but names nothing is refused, not run on the latest version."""
+    workspace_id = workspace["workspace_id"]
+    response = _create_with(auth_client, _to_workspace(workspace_id) | {"configuration-version": malformed})
+    assert response.status_code == 422, response.text
+    assert runs_service.list_runs(workspace_id) == []
+
+
+@pytest.mark.usefixtures("state_machine")
+def test_a_named_configuration_version_wins_over_a_newer_one(auth_client, workspace):
+    """An explicit relationship is used as given."""
+    workspace_id = workspace["workspace_id"]
+    named = _stored_config_version(workspace_id, "V1", "2026-12-10T01:00:00+00:00")
+    _stored_config_version(workspace_id, "V2", "2026-12-10T02:00:00+00:00")
+    response = _create(auth_client, workspace_id, named)
+    assert response.status_code == 201, response.text
+    assert response.json()["data"]["relationships"]["configuration-version"]["data"]["id"] == named
+
+
+def test_a_run_naming_no_workspace_is_a_422(auth_client, uploaded_config_version):
+    """A configuration version alone does not say where to run."""
+    config_version_id = uploaded_config_version["config_version_id"]
+    relationships: dict[str, object] = {
+        "configuration-version": {"data": {"type": "configuration-versions", "id": config_version_id}}
     }
-    response = auth_client.post(f"{API}/runs", content=json.dumps(body), headers={"Content-Type": JSON_API})
-    assert response.status_code == 422
+    assert _create_with(auth_client, relationships).status_code == 422
+    assert _create_with(auth_client, {}).status_code == 422
+
+
+def test_a_run_naming_only_an_unknown_workspace_is_a_404(auth_client):
+    """An unknown workspace is not reported as one missing its configuration."""
+    assert _create_with(auth_client, _to_workspace("ws-01M9F5FQWF4RREEHBPSTYANHZZ")).status_code == 404
 
 
 def test_a_plan_waiting_on_its_token_still_reads_running(auth_client, planned_with_changes):
