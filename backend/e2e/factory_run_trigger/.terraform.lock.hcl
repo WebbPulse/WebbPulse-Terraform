@@ -5,6 +5,9 @@ provider "staging.terraform.webbpulse.com/webbpulse/webbpulse" {
   version     = "0.5.0"
   constraints = "0.5.0"
   hashes = [
+    "h1:OzxiNqx1ro1Uo0vPR6LFdZSbwzo9cSzdF3iJul/o/aM=",
+    "h1:StyiVKVq2dumkFFLkCtO+FHHRM9q18f+9D9oC9MB6SQ=",
+    "h1:vtXMmG3a+gYX/spi4/9ljxyr39eooMEw6dhdcesFzRo=",
     "zh:1d14a3364c4a3bf1803c32b8687c149796c48f78bac5719f71039d21cf3480f4",
     "zh:2f762cc7d8c49ddcd765128986ebfe5c29c9ca2055f67106dbb0d5edd723afc7",
     "zh:78753fda5ac772896a1a2d552146083de3c471e1b43d9967ea58f9d17f7d4fd1",
