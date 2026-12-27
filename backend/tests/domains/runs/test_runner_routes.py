@@ -19,7 +19,7 @@ from app.common.core.auth import RUNNER_SCOPE
 from app.common.db import repositories
 from app.domains.runs import phase_tasks, run_options, vending
 from app.domains.runs import service as runs_service
-from tests.conftest import ARTIFACTS_BUCKET, REGION, STATE_KMS_KEY_ARN, mint_key, runner_token
+from tests.conftest import ARTIFACTS_BUCKET, PLANNED_SHA256, REGION, STATE_KMS_KEY_ARN, mint_key, runner_token
 
 BASE = "/api/v1/runs"
 TASK_TOKEN = "phase-task-token"  # noqa: S105
@@ -359,8 +359,31 @@ def test_the_bundle_carries_only_the_read_direction(runner_client, created_run):
     """
     artifacts = runner_client.get(f"{BASE}/{created_run['run_id']}/bundle").json()["artifacts"]
     assert artifacts["plan_get_url"].startswith("https://")
-    assert set(artifacts) == {"plan_get_url", "workdir_get_url"}
+    assert set(artifacts) == {"plan_get_url", "plan_sha256", "workdir_get_url"}
     assert artifacts["workdir_get_url"] is None
+    assert artifacts["plan_sha256"] is None
+
+
+def test_an_apply_bundle_carries_the_digest_its_plan_phase_reported(auth_client, runner_client, awaiting_confirmation):
+    """The apply is told which plan file it may apply, by the digest the plan phase reported for it."""
+    run_id = awaiting_confirmation["run_id"]
+    auth_client.post(f"{BASE}/{run_id}/confirm")
+
+    artifacts = runner_client.get(f"{BASE}/{run_id}/bundle").json()["artifacts"]
+
+    assert artifacts["plan_sha256"] == PLANNED_SHA256
+    assert f"runs/{run_id}/plan.tfplan" in artifacts["plan_get_url"]
+
+
+@pytest.mark.parametrize("artifact", ["plan", "plan_json"])
+def test_an_applying_run_cannot_replace_its_saved_plan(auth_client, runner_client, awaiting_confirmation, artifact):
+    """Once a plan awaits its apply, nothing can write over the plan file or its rendering."""
+    run_id = awaiting_confirmation["run_id"]
+    auth_client.post(f"{BASE}/{run_id}/confirm")
+
+    refused = runner_client.post(f"{BASE}/{run_id}/artifact-uploads", json={"artifact": artifact, "size_bytes": 64})
+
+    assert refused.status_code == 422
 
 
 def test_an_apply_bundle_carries_the_planned_working_directory(auth_client, runner_client, awaiting_confirmation):

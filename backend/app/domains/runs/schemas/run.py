@@ -245,6 +245,14 @@ class Run(BaseModel):
     apply_changes: RunChanges | None = None
     """What the apply reported doing, from the engine's closing summary. `None`
     until an apply succeeds, and on runs applied before this was recorded."""
+    apply_matches_plan: bool | None = None
+    """Whether the applied counts equal the planned ones. `False` flags an apply
+    that did something other than the plan it confirmed; `None` until an apply
+    succeeds, and on runs applied before this was recorded."""
+    plan_sha256: str | None = None
+    """The SHA-256 of the saved plan file its plan phase sealed, which the apply
+    must download byte for byte or refuse to run. `None` before a plan with
+    changes, and on runs planned before the digest was recorded."""
     error: str | None = None
     execution_arn: str | None = None
     actor: RunActor | None = None
@@ -441,6 +449,10 @@ class Artifacts(BaseModel):
     """
 
     plan_get_url: str
+    plan_sha256: str | None = None
+    """The digest the apply checks its downloaded plan against, in an apply phase
+    bundle only. `None` there means the run cannot prove its plan, and the runner
+    refuses to apply it."""
     workdir_get_url: str | None = None
     """The working directory the plan archived, in an apply phase bundle only."""
 
@@ -607,6 +619,10 @@ class PhaseResult(BaseModel):
     """Whether the plan changes anything, outputs included. A plan changing only
     root module outputs counts no resources and still has changes. Absent from an
     older runner, in which case the resource counts decide."""
+    plan_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    """The SHA-256 of the plan file a plan phase uploaded, which the run keeps so
+    its apply applies that file or nothing. Absent from an apply and from an older
+    runner, whose apply the new runner then refuses."""
     error: str | None = Field(default="", max_length=32768)
     """The failure text, empty when the phase succeeded. Absent, null and empty
     all mean the same thing and all normalise to the empty string, so the

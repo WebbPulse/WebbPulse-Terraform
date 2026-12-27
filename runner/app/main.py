@@ -7,6 +7,7 @@ stops without posting is failed by the task stop consumer.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shutil
@@ -147,6 +148,48 @@ def seal_plan(source: Path, destination: Path, user: isolation.EngineUser | None
             raise PhaseFailureError(msg, "the plan file is not a regular file the engine wrote")
         destination.write_bytes(handle.read())
     destination.chmod(0o644)
+
+
+def plan_sha256(plan: Path) -> str:
+    """The hex SHA-256 of a plan file's bytes.
+
+    Args:
+        plan: The plan file to hash.
+
+    Returns:
+        The lowercase hex digest.
+    """
+    digest = hashlib.sha256()
+    with plan.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def verify_plan(plan: Path, expected: str | None) -> None:
+    """Refuse to apply a plan file that is not the one the run's plan phase sealed.
+
+    The apply only ever runs the saved plan the reviewer saw. A bundle with no digest
+    cannot prove that, so it is refused rather than applied on trust, and nothing
+    ever falls back to planning again.
+
+    Args:
+        plan: The plan file the apply downloaded.
+        expected: The digest the control plane bound to the run, `None` when it holds none.
+
+    Raises:
+        PhaseFailureError: `PlanUnverified` without a digest, `PlanChanged` when the
+            downloaded file hashes to anything else.
+    """
+    if not expected:
+        msg = "PlanUnverified"
+        raise PhaseFailureError(msg, "the run holds no digest of its saved plan, so the apply cannot prove it")
+    actual = plan_sha256(plan)
+    if actual != expected.lower():
+        msg = "PlanChanged"
+        raise PhaseFailureError(
+            msg, f"the downloaded plan hashes to {actual}, not the {expected.lower()} its plan phase sealed"
+        )
 
 
 def plan_document(plan_json: str) -> str:
@@ -302,17 +345,19 @@ def _run_plan(  # noqa: PLR0913
 def _run_apply(
     runner: engine.EngineRunner,
     sink: CloudWatchLogSink,
+    sealed_plan: Path,
     *,
     init_environment: dict[str, str] | None = None,
     after_init: Callable[[], None] | None = None,
 ) -> tuple[int, Changes]:
     """Init and apply the saved plan, returning the counts the engine says it applied.
 
-    `init_environment` is the registry credential and CLI config, given to `init` alone, and
-    `after_init` runs once `init` succeeded.
+    `sealed_plan` is the verified plan file, kept where only the runner can write, and
+    the engine applies that very file. `init_environment` is the registry credential
+    and CLI config, given to `init` alone, and `after_init` runs once `init` succeeded.
     """
     _initialise(runner, init_environment, after_init)
-    apply_code = runner.apply()
+    apply_code = runner.apply(sealed_plan)
     if apply_code != 0:
         msg = "ApplyFailed"
         raise PhaseFailureError(msg, f"apply exited {apply_code}")
@@ -553,7 +598,7 @@ def _run_engine(  # noqa: PLR0917, PLR0913
     init_environment = {**(init_environment or {}), **mirror_environment}
 
     try:
-        exit_code, changes, has_changes = _run_subcommands(
+        exit_code, changes, has_changes, sealed_digest = _run_subcommands(
             env, api, sink, bundle, runner, directory, engine_directory, user, init_environment, after_init
         )
     except PhaseFailureError as failure:
@@ -574,6 +619,7 @@ def _run_engine(  # noqa: PLR0917, PLR0913
         exit_code=exit_code,
         changes=changes,
         has_changes=has_changes,
+        plan_sha256=sealed_digest,
     )
     try:
         api.post_phase_result(result)
@@ -594,22 +640,28 @@ def _run_subcommands(  # noqa: PLR0917, PLR0913
     user: isolation.EngineUser | None,
     init_environment: dict[str, str],
     after_init: Callable[[], None] | None,
-) -> tuple[int, Changes, bool]:
+) -> tuple[int, Changes, bool, str | None]:
     """Run the phase's engine subcommands and upload what they produced.
 
+    A plan hashes the sealed plan it uploads. An apply downloads the saved plan into
+    the runner's own artifacts directory, checks it against the digest bound to the
+    run and applies that file.
+
     Returns:
-        The exit code, the change counts and whether the plan has changes.
+        The exit code, the change counts, whether the plan has changes and, from a
+        plan, the SHA-256 of the plan file it uploaded.
 
     Raises:
-        PhaseFailureError: A subcommand failed or an artifact could not be moved.
+        PhaseFailureError: A subcommand failed, an artifact could not be moved or the
+            saved plan is not the one the plan phase sealed.
     """
-    plan_path = engine_directory / engine.PLAN_FILE
     artifacts = directory / "artifacts"
     artifacts.mkdir(mode=0o755, exist_ok=True)
     sealed_plan = artifacts / engine.PLAN_FILE
     plan_json_path = artifacts / engine.PLAN_JSON_FILE
     changes = Changes()
     has_changes = False
+    sealed_digest: str | None = None
 
     if env.phase == "plan":
         exit_code, changes, has_changes, plan_json = _run_plan(
@@ -623,6 +675,7 @@ def _run_subcommands(  # noqa: PLR0917, PLR0913
             after_init=after_init,
         )
         plan_json_path.write_text(plan_json)
+        sealed_digest = plan_sha256(sealed_plan)
         try:
             api.upload_file("plan", sealed_plan)
             api.upload_file("plan_json", plan_json_path)
@@ -636,13 +689,18 @@ def _run_subcommands(  # noqa: PLR0917, PLR0913
             msg = "PlanUnavailable"
             raise PhaseFailureError(msg, "the apply phase bundle carries no plan get url")
         try:
-            api.download(bundle.artifacts.plan_get_url, plan_path)
+            api.download(bundle.artifacts.plan_get_url, sealed_plan)
         except ApiError as error:
             msg = "PlanDownloadFailed"
             raise PhaseFailureError(msg, str(error)) from error
-        exit_code, changes = _run_apply(runner, sink, init_environment=init_environment, after_init=after_init)
+        verify_plan(sealed_plan, bundle.artifacts.plan_sha256)
+        sealed_plan.chmod(0o644)
+        sink.write(f"applying the saved plan {bundle.artifacts.plan_sha256} from the plan phase")
+        exit_code, changes = _run_apply(
+            runner, sink, sealed_plan, init_environment=init_environment, after_init=after_init
+        )
         _upload_outputs(runner, api, sink)
-    return exit_code, changes, has_changes
+    return exit_code, changes, has_changes, sealed_digest
 
 
 def report_failure(
