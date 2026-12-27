@@ -3738,6 +3738,16 @@
               }
             ]
           },
+          "waiting_on": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RunWaitingOn"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "workspace_id": {
             "title": "Workspace Id",
             "type": "string"
@@ -4257,6 +4267,16 @@
             "anyOf": [
               {
                 "$ref": "#/components/schemas/RunVcs"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "waiting_on": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RunWaitingOn"
               },
               {
                 "type": "null"
@@ -5055,6 +5075,65 @@
           "ref"
         ],
         "title": "RunVcs",
+        "type": "object"
+      },
+      "RunWaitingOn": {
+        "description": "Why a pending run has not started, worked out when the run is read.",
+        "properties": {
+          "kind": {
+            "enum": [
+              "run",
+              "speculative_slots",
+              "dispatch",
+              "start"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "run_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Run Id"
+          },
+          "run_status": {
+            "anyOf": [
+              {
+                "enum": [
+                  "pending",
+                  "planning",
+                  "planned",
+                  "awaiting_confirmation",
+                  "applying",
+                  "applied",
+                  "planned_and_finished",
+                  "errored",
+                  "cancelled",
+                  "discarded"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Run Status"
+          }
+        },
+        "required": [
+          "kind",
+          "reason"
+        ],
+        "title": "RunWaitingOn",
         "type": "object"
       },
       "RunnerCredentials": {
@@ -9953,7 +10032,7 @@
     },
     "/api/v1/runs/{run_id}": {
       "get": {
-        "description": "One run by id.",
+        "description": "One run by id, with what it is waiting on while it is pending.",
         "operationId": "get_run_api_v1_runs__run_id__get",
         "parameters": [
           {
