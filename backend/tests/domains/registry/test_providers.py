@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import re
 import time
 from pathlib import Path
@@ -25,7 +26,7 @@ from app.domains.registry import protocol_router, providers, service
 from app.domains.registry.consumers import dispatch, tags
 from app.domains.registry.consumers import providers as consumer
 from app.domains.registry.openpgp import SignatureInvalidError, verify_detached
-from tests.domains.registry.conftest import INSTALLATION_ID, drain
+from tests.domains.registry.conftest import BRANCH_HEAD, INSTALLATION_ID, SHA, drain
 from tests.domains.registry.pgp import SigningKey
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -212,6 +213,7 @@ def test_only_a_published_semver_release_is_queued() -> None:
     assert parse_release_message({"body": json.dumps(message)})["repo"] == REPO
     assert release_message("release", delivery, {**payload, "action": "created"}) is None
     assert release_message("release", delivery, {**payload, "release": {"tag_name": "latest"}}) is None
+    assert release_message("release", delivery, {**payload, "release": {"tag_name": VERSION}}) is None
     assert release_message("release", delivery, {**payload, "release": {"tag_name": TAG, "draft": True}}) is None
     with pytest.raises(MalformedDeliveryError):
         parse_release_message({"body": json.dumps({"kind": RELEASE_KIND})})
@@ -359,6 +361,83 @@ def test_an_unconnected_repository_publishes_nothing(settings: Any) -> None:
     assert consumer.handle_release(release_record(), settings=settings) == {}
 
 
+def _release_refusals(caplog: pytest.LogCaptureFixture) -> list[logging.LogRecord]:
+    """The structured release refusals the consumer logged."""
+    return [record for record in caplog.records if getattr(record, "event", "") == consumer.RELEASE_REFUSED_EVENT]
+
+
+@pytest.mark.usefixtures("provider")
+def test_a_bare_release_tag_publishes_nothing(
+    settings: Any, releases: Releases, signing_parameters: SigningKey, caplog: pytest.LogCaptureFixture
+) -> None:
+    """`0.1.0-rc.1` sits outside the protected `v` namespace, so it is refused and logged."""
+    caplog.set_level(logging.WARNING, logger=consumer.__name__)
+    releases.add(VERSION, build_release(signing_parameters))
+
+    assert consumer.handle_release(release_record(tag=VERSION), settings=settings) == {}
+
+    assert _row(settings) == {}
+    assert releases.asset_fetches == 0
+    [refusal] = _release_refusals(caplog)
+    assert getattr(refusal, "reason", "") == "unprefixed_tag"
+    assert getattr(refusal, "tag", "") == VERSION
+
+
+@pytest.mark.usefixtures("provider")
+@pytest.mark.parametrize("comparison", ["ahead", "diverged"])
+def test_a_release_tag_on_an_unmerged_commit_publishes_nothing(
+    settings: Any, releases: Releases, github: Any, caplog: pytest.LogCaptureFixture, comparison: str
+) -> None:
+    """A `v` tag on a commit off the default branch is refused before anything is claimed or fetched."""
+    caplog.set_level(logging.WARNING, logger=consumer.__name__)
+    releases.add(TAG, {"unfetched": b"never read"})
+    github.comparison = comparison
+
+    assert consumer.handle_release(release_record(), settings=settings) == {}
+
+    assert _row(settings) == {}
+    assert releases.asset_fetches == 0
+    assert github.comparisons() == [f"{BRANCH_HEAD}...{SHA}"]
+    assert github.paths("/commits/refs/tags/") == [f"/repos/{REPO}/commits/refs/tags/{TAG}"]
+    [refusal] = _release_refusals(caplog)
+    assert getattr(refusal, "reason", "") == "not_on_default_branch"
+    assert getattr(refusal, "comparison", "") == comparison
+    assert getattr(refusal, "sha", "") == SHA
+    assert getattr(refusal, "default_branch", "") == "main"
+
+
+@pytest.mark.usefixtures("provider")
+def test_a_release_tag_github_does_not_know_publishes_nothing(
+    settings: Any, releases: Releases, signing_parameters: SigningKey, github: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A tag that resolves to no commit is refused as unknown rather than retried."""
+    caplog.set_level(logging.WARNING, logger=consumer.__name__)
+    releases.add(TAG, build_release(signing_parameters))
+    github.tag_commit = None
+
+    assert consumer.handle_release(release_record(), settings=settings) == {}
+
+    assert _row(settings) == {}
+    [refusal] = _release_refusals(caplog)
+    assert getattr(refusal, "reason", "") == "commit_unknown"
+
+
+@pytest.mark.usefixtures("provider")
+@pytest.mark.parametrize("status", [403, 502])
+def test_a_failed_ancestry_check_raises_for_a_retry_with_nothing_claimed(
+    settings: Any, releases: Releases, signing_parameters: SigningKey, github: Any, status: int
+) -> None:
+    """GitHub not answering says nothing about the commit, so the guard fails closed."""
+    releases.add(TAG, build_release(signing_parameters))
+    github.compare_status = status
+
+    with pytest.raises(tags.AncestryUnavailableError):
+        consumer.handle_release(release_record(), settings=settings)
+
+    assert _row(settings) == {}
+    assert releases.asset_fetches == 0
+
+
 def test_a_sync_queues_each_unpublished_release_for_that_provider(
     ingest_queue: str, settings: Any, auth_client: Any, releases: Releases, signing_parameters: SigningKey
 ) -> None:
@@ -367,6 +446,7 @@ def test_a_sync_queues_each_unpublished_release_for_that_provider(
     releases.add("v0.2.0", build_release(signing_parameters, version="0.2.0"))
     releases.add("v0.3.0", build_release(signing_parameters, version="0.3.0"), draft=True)
     releases.add("nightly", {})
+    releases.add("0.4.0", build_release(signing_parameters, version="0.4.0"))
     response = auth_client.post(BASE, json={"vcs_repo": REPO})
     assert response.status_code == 201, response.text
     [sync] = drain(ingest_queue)

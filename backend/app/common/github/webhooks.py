@@ -110,16 +110,12 @@ EVENT_TIME_FIELDS: Final = {
 """Where each acted on event carries the time GitHub recorded it."""
 
 _BRANCH_REF = re.compile(r"^refs/heads/(?P<branch>.+)$")
-_SEMVER_TAG_REF = re.compile(
-    r"^refs/tags/(?P<tag>v?(?P<version>(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)"
-    r"(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?))$"
-)
-_MODULE_TAG_REF = re.compile(
+_VERSION_TAG_REF = re.compile(
     r"^refs/tags/(?P<tag>v(?P<version>(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)"
     r"(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?))\Z"
 )
 _DELIVERY = re.compile(r"^[A-Za-z0-9-]{1,64}$")
-_SHA = re.compile(r"^[0-9a-f]{40}$")
+_SHA = re.compile(r"[0-9a-f]{40}")
 
 
 class MalformedDeliveryError(Exception):
@@ -193,7 +189,7 @@ def delivery_message(event: str, delivery: str, payload: Mapping[str, Any]) -> d
     if event == PUSH:
         ref = str(payload.get("ref") or "")
         sha = str(payload.get("after") or "")
-        if payload.get("deleted") or not _SHA.match(sha) or sha == ZERO_SHA:
+        if payload.get("deleted") or not _SHA.fullmatch(sha) or sha == ZERO_SHA:
             return None
         branch = _BRANCH_REF.match(ref)
         if branch is None:
@@ -220,7 +216,7 @@ def _pull_request_message(delivery: str, base: Mapping[str, Any], payload: Mappi
         return None
     number = pull.get("number") or payload.get("number")
     head_sha = str(head.get("sha") or "")
-    if not isinstance(number, int) or number <= 0 or not _SHA.match(head_sha):
+    if not isinstance(number, int) or number <= 0 or not _SHA.fullmatch(head_sha):
         return None
     return {
         **base,
@@ -314,7 +310,7 @@ def rerun_message(
         return None
     named = _rerun_check(event, check)
     head_sha = str(check.get("head_sha") or "")
-    if named is None or not _SHA.match(head_sha):
+    if named is None or not _SHA.fullmatch(head_sha):
         return None
     pull = _rerun_pull(check, str(base["repository_id"]), head_sha)
     if pull is None:
@@ -385,18 +381,20 @@ def is_stale(event: str, payload: Mapping[str, Any], now: datetime | None = None
 
 
 def semver_version(tag: str) -> str | None:
-    """The version a `vX.Y.Z` or `X.Y.Z` tag name names, or `None` for any other tag.
+    """The provider version a `vX.Y.Z` release tag name publishes, or `None` for any other tag.
 
-    The provider registry's reading of a release tag. A module version publishes only
-    from a `v`-prefixed tag, which `module_tag_version` reads.
+    The provider registry's reading of a release tag. As for modules, a bare `X.Y.Z`
+    names no version, so a tag outside the `v` namespace the tag ruleset protects
+    cannot publish one.
 
     Args:
         tag: The tag name, without `refs/tags/`.
 
     Returns:
-        The version without any `v`, or `None` when the tag is not a semantic version.
+        The version without its `v`, or `None` when the tag is not a `v`-prefixed
+        semantic version.
     """
-    match = _SEMVER_TAG_REF.match(f"refs/tags/{tag}")
+    match = _VERSION_TAG_REF.fullmatch(f"refs/tags/{tag}")
     return match.group("version") if match else None
 
 
@@ -413,7 +411,7 @@ def module_tag_version(tag: str) -> str | None:
         The version without its `v`, or `None` when the tag is not a `v`-prefixed
         semantic version.
     """
-    match = _MODULE_TAG_REF.fullmatch(f"refs/tags/{tag}")
+    match = _VERSION_TAG_REF.fullmatch(f"refs/tags/{tag}")
     return match.group("version") if match else None
 
 
@@ -427,7 +425,7 @@ def tag_message(event: str, delivery: str, payload: Mapping[str, Any]) -> dict[s
     """
     if event != PUSH or not _DELIVERY.match(delivery) or payload.get("deleted"):
         return None
-    match = _MODULE_TAG_REF.fullmatch(str(payload.get("ref") or ""))
+    match = _VERSION_TAG_REF.fullmatch(str(payload.get("ref") or ""))
     if match is None:
         return None
     base = _repository(payload)
@@ -435,9 +433,9 @@ def tag_message(event: str, delivery: str, payload: Mapping[str, Any]) -> dict[s
         return None
     head = payload.get("head_commit") or {}
     sha = str(head.get("id") or "") if isinstance(head, Mapping) else ""
-    if not _SHA.match(sha):
+    if not _SHA.fullmatch(sha):
         sha = str(payload.get("after") or "")
-    if not _SHA.match(sha) or sha == ZERO_SHA:
+    if not _SHA.fullmatch(sha) or sha == ZERO_SHA:
         return None
     return {
         "kind": TAG_KIND,
@@ -452,10 +450,11 @@ def tag_message(event: str, delivery: str, payload: Mapping[str, Any]) -> dict[s
 
 
 def release_message(event: str, delivery: str, payload: Mapping[str, Any]) -> dict[str, Any] | None:
-    """The registry message for a published release with a semantic version tag, or `None`.
+    """The registry message for a published release with a `v`-prefixed semantic version tag, or `None`.
 
     A release goes to the provider registry: `published` fires once when a release,
-    prerelease or not, leaves draft. Every other action and any other tag is ignored.
+    prerelease or not, leaves draft. Every other action and any other tag, a bare
+    `X.Y.Z` included, is ignored.
     """
     if event != RELEASE or not _DELIVERY.match(delivery) or payload.get("action") != "published":
         return None
@@ -517,7 +516,7 @@ def parse_tag_message(record: Mapping[str, Any]) -> dict[str, Any]:
     if missing:
         msg = f"The message lacks {', '.join(missing)}."
         raise MalformedDeliveryError(msg)
-    if not _SHA.match(str(body["sha"])):
+    if not _SHA.fullmatch(str(body["sha"])):
         msg = "The message names no commit."
         raise MalformedDeliveryError(msg)
     return body

@@ -89,6 +89,7 @@ class FakeGitHub:
     compare_headers: dict[str, str] = field(default_factory=dict)
     listing_status: int = 200
     branch_head: str = BRANCH_HEAD
+    tag_commit: str | None = SHA
 
     def handle(self, request: httpx.Request) -> httpx.Response:  # noqa: PLR0911
         """Answer one request as GitHub would."""
@@ -119,6 +120,8 @@ class FakeGitHub:
             return self.compare()
         if re.fullmatch(r"/repos/[^/]+/[^/]+/commits/refs/heads/.+", path):
             return httpx.Response(200, json={"sha": self.branch_head, "commit": {"message": ""}, "parents": []})
+        if re.fullmatch(r"/repos/[^/]+/[^/]+/commits/refs/tags/.+", path) and self.tag_commit is not None:
+            return httpx.Response(200, json={"sha": self.tag_commit, "commit": {"message": ""}, "parents": []})
         if re.fullmatch(r"/repos/[^/]+/[^/]+/tarball/\w+", path):
             return httpx.Response(302, headers={"Location": self.redirect})
         return httpx.Response(404, json={"message": "Not Found"})
