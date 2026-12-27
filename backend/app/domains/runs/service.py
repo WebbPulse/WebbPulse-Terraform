@@ -51,7 +51,9 @@ from app.common.composition.settings import Settings, get_settings
 from app.common.core.auth import revoke_run_key
 from app.common.db import repositories
 from app.common.db.tables import RUNS_BY_RECENCY_INDEX, RUNS_BY_WORKSPACE_INDEX, RUNS_COLLECTION, SEMAPHORE_RUN_ID
+from app.common.policies import results as policy_results
 from app.common.policies.run_policies import bundle_policy_sets
+from app.common.policies.sets import effective_policy_sets
 from app.common.runs import session_policy
 from app.common.runs.workspace_runs import TERMINAL_RUN_STATUSES
 from app.common.workspaces import aws_connect, run_role_check
@@ -2079,6 +2081,51 @@ def record_phase_result(
     return parked
 
 
+def _uploaded_policy_results(run_id: str, *, settings: Settings) -> bytes | None:
+    """The run's uploaded policy results, or None when it uploaded none.
+
+    One byte past the ceiling is read, so an oversized object arrives cut short and
+    fails to parse.
+    """
+    try:
+        response = _s3(settings).get_object(Bucket=settings.ARTIFACTS_BUCKET, Key=policy_results_key(run_id))
+    except ClientError as error:
+        if str(error.response.get("Error", {}).get("Code", "")) in {"NoSuchKey", "404", "NotFound"}:
+            return None
+        raise
+    return response["Body"].read(MAX_POLICY_RESULTS_BYTES + 1)
+
+
+def plan_policy_refusal(
+    run: Mapping[str, Any], *, settings: Settings | None = None
+) -> policy_results.PolicyRefusal | None:
+    """Why a plan reported as successful must be refused, or None when it stands.
+
+    The plan is held to the sets its bundle carried. A run that never asked for its
+    bundle recorded none, so it is held to the sets reaching its workspace now: a report
+    cannot avoid the policies by skipping the bundle.
+
+    Args:
+        run: The stored run row.
+        settings: Settings override, for the suite.
+
+    Returns:
+        The refusal, or None when no set applies or every one lets the plan through.
+
+    Raises:
+        WorkspaceNotFoundError: The run recorded no sets and its workspace is gone.
+    """
+    resolved = settings or get_settings()
+    recorded: list[policy_results.RecordedPolicySet] | None = run.get(policy_results.POLICY_SETS_ATTRIBUTE)
+    if recorded is None:
+        workspace = workspace_reads.get_workspace(str(run["workspace_id"]), settings=resolved)
+        recorded = policy_results.recorded_policy_sets(effective_policy_sets(workspace, settings=resolved))
+    if not recorded:
+        return None
+    run_id = str(run["run_id"])
+    return policy_results.refuse_plan(run_id, recorded, _uploaded_policy_results(run_id, settings=resolved))
+
+
 def store_confirm_task_token(
     run_id: str,
     task_token: str,
@@ -2842,6 +2889,9 @@ def run_bundle(run_id: str, *, settings: Settings | None = None) -> dict[str, An
     creation reads it that way: this function runs under the runs role, which
     holds only a read grant on the config-versions table.
 
+    A plan's bundle records the policy sets it carries on the run, an empty list when
+    there are none, which `plan_policy_refusal` later holds the plan to.
+
     Raises:
         RunNotFoundError: No such run.
         WorkspaceNotFoundError: The workspace was deleted under the run.
@@ -2869,6 +2919,13 @@ def run_bundle(run_id: str, *, settings: Settings | None = None) -> dict[str, An
     )
 
     phase = _phase_for_status(str(run.get("status", "")))
+    policy_sets = bundle_policy_sets(workspace, phase=phase, settings=resolved)
+    if phase == "plan":
+        _update_run(
+            run_id,
+            {policy_results.POLICY_SETS_ATTRIBUTE: policy_results.recorded_policy_sets(policy_sets)},
+            settings=resolved,
+        )
     resolved_variables = workspace_reads.resolve_variables(workspace_id, settings=resolved)
     variables = resolved_variables.values
     region = resolved.AWS_REGION_NAME
@@ -2922,7 +2979,7 @@ def run_bundle(run_id: str, *, settings: Settings | None = None) -> dict[str, An
         "environment_variables": variables["env"],
         "sensitive_variables": resolved_variables.sensitive,
         "artifacts": _artifacts(run_id, phase, settings=resolved),
-        "policy_sets": bundle_policy_sets(workspace, phase=phase, settings=resolved),
+        "policy_sets": policy_sets,
         "registry": registry_credentials.issue(run, settings=resolved),
         "api": api_credentials.issue(run, workspace, settings=resolved),
         "workload_identity": identity,
@@ -3233,6 +3290,7 @@ def render_run(item: dict[str, Any]) -> dict[str, Any]:
         registry_credentials.HASH_ATTRIBUTE,
         api_credentials.HASH_ATTRIBUTE,
         run_options.SEALED_ATTRIBUTE,
+        policy_results.POLICY_SETS_ATTRIBUTE,
         "collection",
         REPORTED_STATUS_ATTRIBUTE,
         RECONCILE_ATTEMPTS_ATTRIBUTE,

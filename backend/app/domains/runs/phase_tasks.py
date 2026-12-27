@@ -127,6 +127,10 @@ def report(run_id: str, result: dict[str, Any], *, settings: Settings | None = N
     other result is recorded as before and then sent as the task's success, or as
     `PhaseFailed` when its exit code says the phase failed.
 
+    A plan reported as successful is refused when the policy sets its run was given do
+    not let it stand (see `service.plan_policy_refusal`). It is then a failure under the
+    refusal's own name, exactly as if the runner had reported it.
+
     The token is resolved before anything is written, so a report from a task that
     cannot be matched to the phase changes nothing. Diagnostics the result carries
     are stored before the token is resolved as failed, so the run is errored only
@@ -149,17 +153,22 @@ def report(run_id: str, result: dict[str, Any], *, settings: Settings | None = N
     if diagnostics:
         service.record_diagnostics(run, cast("Phase", phase), diagnostics, settings=resolved)
 
+    exit_code = int(result.get("exit_code", 0))
+    failed = exit_code != 0 and not (phase == "plan" and exit_code == service.PLAN_CHANGES_EXIT)
     error_name = str(result.get("error_name") or "")
+    cause = str(result.get("error") or "")
+    if phase == "plan" and not failed and not error_name:
+        refusal = service.plan_policy_refusal(run, settings=resolved)
+        if refusal is not None:
+            error_name, cause = refusal.error_name, refusal.cause
     if error_name:
-        cause = str(result.get("error") or "")
         if fail(run_id, token, error_name, cause, settings=resolved):
             service.explain_runner_failure(run_id, error_name, cause, settings=resolved)
         return run
 
     updated = service.record_phase_result(run_id, result, settings=resolved)
-    exit_code = int(result.get("exit_code", 0))
-    if exit_code != 0 and not (phase == "plan" and exit_code == service.PLAN_CHANGES_EXIT):
-        fail(run_id, token, REPORTED_FAILURE_ERROR, str(result.get("error") or ""), settings=resolved)
+    if failed:
+        fail(run_id, token, REPORTED_FAILURE_ERROR, cause, settings=resolved)
     else:
         succeed(
             token,

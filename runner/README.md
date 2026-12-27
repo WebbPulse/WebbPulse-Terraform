@@ -123,8 +123,10 @@ the phase, and a `RUN_TOKEN` in the environment is ignored. The runner then:
    as a failure at the policy's level. The results go to the log and the
    `policy_results` artifact. A failed `hard-mandatory` policy fails the phase as
    `PolicyCheckFailed` and a failed `soft-mandatory` one as
-   `PolicyOverrideRequired`. An `advisory` one changes nothing. Without
-   `policy_sets` none of this runs.
+   `PolicyOverrideRequired`. An `advisory` one changes nothing. A results
+   upload that fails is a `PolicyCheckFailed` too, and the control plane refuses a
+   successful plan whose results are missing, unreadable, incomplete or failing.
+   Without `policy_sets` none of this runs.
 6. Streams the engine's combined output line by line to the `<run_id>/<phase>`
    stream in `RUNNER_LOG_GROUP` and to stdout.
 7. Uploads `plan.tfplan` and `plan.json` on a plan phase and the redacted log on
