@@ -75,7 +75,8 @@ jobs:
       deploy-workflows: "Deploy Backend, Deploy Frontend, Deploy Runner"
       working-directory: backend
       install-command: uv sync --locked --group e2e
-      pytest-args: "--no-cov"
+      pre-suite-command: echo "E2E_BROWSER_ARTIFACTS_DIR=$RUNNER_TEMP/e2e-browser-artifacts" >> "$GITHUB_ENV"
+      pytest-args: "--no-cov --tb=short --assert=plain --junitxml="
       codeartifact-domain: webbpulse
       terraform-workspaces: WebbPulse-Terraform
       live-alias-targets: '{"webbpulse-terraform-prod-api":["live"],"webbpulse-terraform-prod-worker":["live","run-confirmations","run-task-failures","vcs-ingest","github-webhooks","workspace-cleanup","aws-connect","run-notifications","vcs-run-reports","vcs-run-reconcile","registry-ingest"]}'
