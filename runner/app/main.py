@@ -529,29 +529,34 @@ def _check_policies(  # noqa: PLR0917, PLR0913
 ) -> None:
     """Judge the plan against the attached policy sets, doing nothing when there are none.
 
-    The results are uploaded before the outcome is acted on. An upload the control
-    plane refuses is reported rather than fatal, since the log carries the same results
-    and the outcome does not depend on it. A failed soft-mandatory policy stops the run
-    too, since nothing can record an override yet.
+    The results are uploaded before the outcome is acted on. The control plane holds the
+    plan to them, so a plan whose results cannot be uploaded fails its policy check. A
+    mandatory policy that did not pass is still what the failure names first. A failed
+    soft-mandatory policy stops the run too, since nothing can record an override yet.
 
     Raises:
-        PhaseFailureError: A mandatory policy did not pass.
+        PhaseFailureError: A mandatory policy did not pass or the results were not uploaded.
     """
     if not prepared:
         return
     report = policies.evaluate(prepared, plan_json, bundle, directory, interrupt=interrupt, user=user, scrub=sink.scrub)
     for line in policies.describe(report):
         sink.write(line)
+    upload_problem = ""
     try:
         api.upload_text("policy_results", report.model_dump_json())
     except ApiError as error:
-        sink.write(f"policy results not uploaded: {error}")
+        upload_problem = f"policy results not uploaded: {error}"
+        sink.write(upload_problem)
     if report.outcome == "hard_failed":
         msg = "PolicyCheckFailed"
         raise PhaseFailureError(msg, policies.blocking_summary(report))
     if report.outcome == "soft_failed":
         msg = "PolicyOverrideRequired"
         raise PhaseFailureError(msg, policies.blocking_summary(report))
+    if upload_problem:
+        msg = "PolicyCheckFailed"
+        raise PhaseFailureError(msg, upload_problem)
 
 
 def _run_engine(  # noqa: PLR0917, PLR0913

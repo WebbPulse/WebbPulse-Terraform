@@ -24,8 +24,9 @@ if TYPE_CHECKING:
 
     from mypy_boto3_s3.client import S3Client
 
-POLICY_BUNDLE_URL_TTL: Final = 3600
-"""How long a bundle's download URL lives, in seconds. The runner spends it before the plan starts."""
+POLICY_BUNDLE_URL_TTL: Final = 900
+"""How long a bundle's download URL lives, in seconds. The runner spends it before the plan
+starts, once it has fetched the configuration and installed the engine."""
 
 NO_USABLE_VERSION: Final = "the set has no usable uploaded version, so upload a new one"
 REPOSITORY_NOT_SUPPORTED: Final = "sets read from a repository cannot be evaluated yet"

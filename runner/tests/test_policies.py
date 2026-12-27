@@ -308,12 +308,23 @@ def test_sensitive_values_are_masked_in_the_results(run_plan: RunPlan) -> None:
     assert all(SECRET_ENVVAR.encode() not in body for body in recorder.uploads.values())
 
 
-def test_a_refused_results_upload_does_not_change_the_outcome(run_plan: RunPlan) -> None:
-    """A control plane without the artifact kind still gets its verdict."""
+@pytest.mark.parametrize(
+    ("query", "level", "error_name"),
+    [
+        ("data.pass", "hard-mandatory", "PolicyCheckFailed"),
+        ("data.fail", "advisory", "PolicyCheckFailed"),
+        ("data.fail", "soft-mandatory", "PolicyOverrideRequired"),
+        ("data.fail", "hard-mandatory", "PolicyCheckFailed"),
+    ],
+)
+def test_a_refused_results_upload_fails_the_plan(
+    run_plan: RunPlan, query: str, level: EnforcementLevel, error_name: str
+) -> None:
+    """The control plane judges the results, so a plan it never got them for cannot succeed."""
     refused = frozenset({"policy_results"})
-    exit_code, recorder = run_plan(policy_set(("data.fail", "hard-mandatory")), refused_uploads=refused)
+    exit_code, recorder = run_plan(policy_set((query, level)), refused_uploads=refused)
     assert exit_code == 1
-    assert recorder.failure_names() == ["PolicyCheckFailed"]
+    assert recorder.failure_names() == [error_name]
 
 
 @pytest.mark.parametrize(
