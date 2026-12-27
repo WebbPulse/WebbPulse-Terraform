@@ -17,7 +17,11 @@ import {
   type VcsSettings,
 } from '../vcs/vcsSettings';
 
-/** The version control settings page. */
+/**
+ * The version control settings page.
+ *
+ * @returns The version control settings page.
+ */
 export function VersionControlSettings(): React.ReactElement {
   const { workspace, keys } = useWorkspace();
   return (
@@ -36,7 +40,11 @@ export function VersionControlSettings(): React.ReactElement {
   );
 }
 
-/** The connect, change and disconnect form. */
+/**
+ * The connect, change and disconnect form.
+ *
+ * @returns The connect, change and disconnect form.
+ */
 function VersionControlForm({
   workspace,
   queryKey,

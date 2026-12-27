@@ -11,6 +11,8 @@ export interface BrandMarkProps {
  * The layers stand for the infrastructure a workspace manages and the line for
  * the run passing through it. It is drawn in `currentColor` and one accent, so
  * it sits on either theme without a second file.
+ *
+ * @returns The mark: a pulse crossing three stacked layers.
  */
 export function BrandMark({
   className = 'size-5',
@@ -63,6 +65,8 @@ export interface WordmarkProps {
  *
  * "WebbPulse" is set in the muted weight and "Terraform" in the strong one, so
  * the product reads first and the owner second.
+ *
+ * @returns The mark beside the product name.
  */
 export function Wordmark({
   short = false,

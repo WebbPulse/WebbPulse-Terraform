@@ -46,10 +46,10 @@ from __future__ import annotations
 
 import logging
 import time
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import Any, Final, Literal, TypedDict
+from typing import TYPE_CHECKING, Any, Final, Literal, TypedDict
 
 import httpx
 from boto3.dynamodb.conditions import Attr, Key
@@ -63,6 +63,7 @@ from webbpulse.integrations.github import (
     GitHubNotConfigured,
     IssueComment,
 )
+from webbpulse.pagination import iter_all
 
 from app.common.composition.settings import Settings, get_settings
 from app.common.db import repositories
@@ -71,8 +72,11 @@ from app.common.github.loader import github_app_settings
 from app.common.workspaces import reads as workspace_reads
 from app.common.workspaces import vcs as workspace_vcs
 
-from . import service
+from . import check_text, service
 from .vcs import PULL_REQUEST_EVENT
+
+if TYPE_CHECKING:
+    from .schemas.run import Phase
 
 MERGE_COMMIT_PARENTS: Final = 2
 """The parents a merge commit has at least."""
@@ -95,6 +99,9 @@ RUN_SCAN_LIMIT: Final = 50
 """How many of a workspace's newest runs are looked through for the one on a commit."""
 EARLIER_COMMITS_SHOWN: Final = 10
 """How many earlier commits of a pull request the comment lists under its head commit."""
+
+DRIFT_SHOWN: Final = 20
+"""How many drifted addresses a check's summary names before it counts the rest."""
 COMMENT_CLAIM_PREFIX: Final = "pr-comment#"
 """The runs table key prefix of the row a report claims before creating a pull request comment."""
 COMMENT_CLAIM_SECONDS: Final = 30
@@ -103,6 +110,9 @@ COMMENT_POLL_SECONDS: Final = 1.0
 COMMENT_ROUNDS: Final = 3
 """How many times one report reads the runs and writes the comment before leaving it to the next."""
 SUPERSEDED_TITLE: Final = "Superseded by a newer commit"
+
+FAILURE_PHASES: Final[tuple[Phase, ...]] = ("apply", "plan")
+"""The phases an errored run's log is searched in, the later first, since an apply only runs once its plan succeeded."""
 
 ACTIVE: Final = frozenset({"planning", "planned", "applying"})
 TITLES: Final = {
@@ -187,7 +197,9 @@ def counts_line(run: Mapping[str, Any]) -> str:
         return f"Apply: {applied[0]} added, {applied[1]} changed, {applied[2]} destroyed."
     planned = _counts(run.get("changes"))
     if planned is None:
-        return "Plan not finished yet."
+        return (
+            "Plan did not finish." if str(run.get("status")) in service.TERMINAL_STATUSES else "Plan not finished yet."
+        )
     if planned == (0, 0, 0):
         return "Terraform plan: no changes."
     return f"Terraform plan: {planned[0]} to add, {planned[1]} to change, {planned[2]} to destroy."
@@ -597,10 +609,13 @@ def _bound_runs(
     ):
         name = str(workspace.get("name", workspace["workspace_id"]))
         for index, item in enumerate(
-            table.iter_query(
-                Key("workspace_id").eq(str(workspace["workspace_id"])),
-                index_name=RUNS_BY_WORKSPACE_INDEX,
-                ascending=False,
+            iter_all(
+                table.query_pages(
+                    Key("workspace_id").eq(str(workspace["workspace_id"])),
+                    index_name=RUNS_BY_WORKSPACE_INDEX,
+                    ascending=False,
+                ),
+                reason="lookup-without-index",
             )
         ):
             if index >= RUN_SCAN_LIMIT:
@@ -662,7 +677,8 @@ def commit_runs(
     The commit is the one the checks land on: a pull request's head, or the pushed
     commit. A pull request whose head was planned again, against a newer merge
     commit, counts only the newer run of each workspace, so an older run of the
-    same head can never stand in for one still planning.
+    same head can never stand in for one still planning. A run the pull request's
+    base change retired is left out, so the aggregate counts only the current base.
 
     Args:
         run: The run being reported.
@@ -678,7 +694,13 @@ def commit_runs(
         """Whether a run came from the same commit."""
         return _same_stream(run, item) and commit_of(item) == commit
 
-    return _newest_per_workspace(_bound_runs(run, match, settings=settings, workspace_name=workspace_name))
+    found = _bound_runs(run, match, settings=settings, workspace_name=workspace_name)
+    return _newest_per_workspace([item for item in found if not base_retired(item)])
+
+
+def base_retired(run: Mapping[str, Any]) -> bool:
+    """Whether the pull request moved to a base the run's workspace no longer plans, retiring the run."""
+    return isinstance(run.get(service.BASE_RETIRED_ATTRIBUTE), Mapping)
 
 
 def superseded_on_commit(run: Mapping[str, Any]) -> bool:
@@ -755,12 +777,115 @@ def record_pull_request(reader: GitHubReader, run: Mapping[str, Any], sha: str, 
     service.record_pull_request(str(run["run_id"]), number, url, settings=settings)
 
 
+def finished_plan(run: Mapping[str, Any], *, settings: Settings) -> dict[str, Any]:
+    """A run's finished plan, summarised, or empty before it finished or without its plan JSON.
+
+    Args:
+        run: The run.
+        settings: The settings.
+
+    Returns:
+        The summarised plan, values redacted, or an empty mapping.
+    """
+    if run.get("changes") is None:
+        return {}
+    try:
+        return service.run_plan(str(run["run_id"]), settings=settings)
+    except (service.PlanNotFoundError, ValueError):
+        return {}
+
+
+def planned_changes(run: Mapping[str, Any], *, settings: Settings) -> list[dict[str, Any]]:
+    """The resource changes a run's finished plan stored, or none before it finished or without its plan JSON.
+
+    Args:
+        run: The run.
+        settings: The settings.
+
+    Returns:
+        The summarised plan's `resource_changes`, addresses and actions with values redacted.
+    """
+    return list(finished_plan(run, settings=settings).get("resource_changes") or [])
+
+
+def refresh_line(run: Mapping[str, Any], drifted: Sequence[str]) -> str | None:
+    """What the plan's refresh says about drift, or `None` when a refreshing plan found none.
+
+    A plan run with `-refresh=false` compared the configuration with the stored
+    state alone, so the line says it could not have seen drift rather than
+    letting its counts read as a clean bill.
+
+    Args:
+        run: The run.
+        drifted: The addresses the plan's refresh found changed outside Terraform.
+
+    Returns:
+        The Markdown line, or `None`.
+    """
+    if not bool(run.get("refresh", True)):
+        return (
+            "Planned with `-refresh=false` against the stored state, so changes made outside "
+            "Terraform are not shown. The apply run's plan refreshes and reports them."
+        )
+    if not drifted:
+        return None
+    shown = drifted[:DRIFT_SHOWN]
+    noun = "resource" if len(drifted) == 1 else "resources"
+    lines = [f"Drift: the refresh found {len(drifted)} {noun} changed outside Terraform."]
+    lines += [f"- {check_text.code(address)}" for address in shown]
+    if len(drifted) > len(shown):
+        lines.append(f"- and {len(drifted) - len(shown)} more")
+    return "\n".join(lines)
+
+
+def check_summary(run: Mapping[str, Any], *, settings: Settings, drifted: Sequence[str] = ()) -> str:
+    """A workspace check's summary: the counts, drift, the run's error, and what an errored run failed on.
+
+    An errored run lists the engine's diagnostics the runner parsed, the apply's
+    first, and without any falls back to the first error line in its logs.
+
+    Args:
+        run: The run.
+        settings: The settings.
+        drifted: The addresses the plan's refresh found changed outside Terraform.
+
+    Returns:
+        The summary Markdown.
+    """
+    parts = [counts_line(run)]
+    refresh = refresh_line(run, drifted)
+    if refresh:
+        parts.append(refresh)
+    if run.get("error"):
+        parts.append(str(run["error"]))
+    if str(run.get("status")) == "errored":
+        diagnostics = sorted(
+            run.get("diagnostics") or [], key=lambda entry: FAILURE_PHASES.index(str(entry.get("phase")))
+        )
+        if diagnostics:
+            parts.append(check_text.diagnostics_text(diagnostics))
+            return "\n\n".join(parts)
+        run_id = str(run["run_id"])
+        for phase in FAILURE_PHASES:
+            line = service.failure_line(run_id, phase, settings=settings)
+            if line:
+                parts.append(f"First error in the {phase} log: {check_text.code(line)}")
+                break
+    return "\n\n".join(parts)
+
+
 def publish(reader: GitHubReader, run: Mapping[str, Any], *, settings: Settings) -> str:
     """Report one run: its own check, the commit's aggregate and the pull request comment.
+
+    A run the pull request's base change retired posts neither its check nor the
+    aggregate, which belong to the new base's runs, and only brings the comment up to date.
 
     Returns the commit the reports landed on.
     """
     sha = verified_commit(reader, run)
+    if base_retired(run):
+        publish_comment(reader, run, settings=settings)
+        return sha
     record_message(reader, run, sha, settings=settings)
     record_pull_request(reader, run, sha, settings=settings)
     workspace = workspace_reads.get_workspace(str(run["workspace_id"]), settings=settings)
@@ -768,15 +893,16 @@ def publish(reader: GitHubReader, run: Mapping[str, Any], *, settings: Settings)
     name = f"{CHECK_NAME}/{workspace_name}"
     state = check_state(run)
     url = run_url(settings, run)
-    summary = counts_line(run)
-    if run.get("error"):
-        summary = f"{summary}\n\n{run['error']}"
+    plan = finished_plan(run, settings=settings)
+    text = check_text.render(str(run.get("message") or ""), list(plan.get("resource_changes") or []))
+    drifted = [str(address) for address in plan.get("drifted_addresses") or []]
+    summary = check_summary(run, settings=settings, drifted=drifted)
     upsert_check_run(
         reader,
         sha,
         name,
         state,
-        CheckRunOutput(title=state.title, summary=summary, text=str(run.get("message") or "") or None),
+        CheckRunOutput(title=state.title, summary=summary, text=text),
         details_url=url,
         external_id=str(run["run_id"]),
     )
@@ -1148,6 +1274,7 @@ def report_run(run_id: str, *, image: Mapping[str, Any] | None = None, settings:
 __all__ = [
     "CHECK_NAME",
     "COMMENT_MARKER",
+    "FAILURE_PHASES",
     "STACKED_TITLE",
     "STACKED_UNKNOWN_TITLE",
     "CheckState",
@@ -1158,13 +1285,17 @@ __all__ = [
     "UnverifiedCommitError",
     "aggregate_state",
     "app_reader",
+    "base_retired",
     "check_state",
+    "check_summary",
     "comment_body",
     "commit_of",
     "commit_runs",
     "counts_line",
+    "finished_plan",
     "head_commit",
     "http_client",
+    "planned_changes",
     "publish",
     "publish_comment",
     "publish_upload",
@@ -1172,6 +1303,7 @@ __all__ = [
     "record_message",
     "record_pull_request",
     "recorded_stack",
+    "refresh_line",
     "report_dropped",
     "report_run",
     "report_upload",

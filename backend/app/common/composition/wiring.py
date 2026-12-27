@@ -56,6 +56,7 @@ def _workspaces_routers() -> list[APIRouter]:
     from app.domains.workspaces.outputs_router import router as outputs_router  # noqa: PLC0415
     from app.domains.workspaces.projects_router import router as projects_router  # noqa: PLC0415
     from app.domains.workspaces.router import router  # noqa: PLC0415
+    from app.domains.workspaces.run_triggers_router import router as run_triggers_router  # noqa: PLC0415
     from app.domains.workspaces.terraform_login_router import router as login_router  # noqa: PLC0415
 
     return [
@@ -65,6 +66,7 @@ def _workspaces_routers() -> list[APIRouter]:
         api_keys_router,
         login_router,
         notifications_router,
+        run_triggers_router,
         audit_router,
         legal_router,
     ]

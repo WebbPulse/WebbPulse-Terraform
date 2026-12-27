@@ -43,7 +43,13 @@ export interface AuditFilters {
   days: number;
 }
 
-/** The API query for the filters, the range anchored at `now`. */
+/**
+ * The API query for the filters, the range anchored at `now`.
+ *
+ * @param filters - The filters.
+ * @param now - The current time.
+ * @returns The API query for the filters, the range anchored at `now`.
+ */
 export function auditQuery(
   filters: AuditFilters,
   now: number = Date.now()
@@ -64,7 +70,12 @@ export function auditQuery(
   return query;
 }
 
-/** A recorded value as one short line of text. */
+/**
+ * A recorded value as one short line of text.
+ *
+ * @param value - The value to check.
+ * @returns A recorded value as one short line of text.
+ */
 export function formatValue(value: unknown): string {
   if (value === null || value === undefined || value === '') {
     return 'none';
@@ -87,12 +98,23 @@ export type FieldChange =
   | { kind: 'edit'; field: string; before: unknown; after: unknown }
   | { kind: 'value'; field: string; value: unknown };
 
-/** Whether two recorded values are the same. */
+/**
+ * Whether two recorded values are the same.
+ *
+ * @param a - The first value to compare.
+ * @param b - The second value to compare.
+ * @returns Whether two recorded values are the same.
+ */
 function sameValue(a: unknown, b: unknown): boolean {
   return JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
 }
 
-/** What an event changed: an edit's fields whose value moved, the payload otherwise. */
+/**
+ * What an event changed: an edit's fields whose value moved, the payload otherwise.
+ *
+ * @param event - The event.
+ * @returns What an event changed: an edit's fields whose value moved, the payload otherwise.
+ */
 export function changedFields(event: AuditEvent): FieldChange[] {
   const before = event.before ?? null;
   const after = event.after ?? null;
@@ -113,14 +135,24 @@ export function changedFields(event: AuditEvent): FieldChange[] {
   }));
 }
 
-/** A change as one short line: `field: before -> after`, or `field: value`. */
+/**
+ * A change as one short line: `field: before -> after`, or `field: value`.
+ *
+ * @param change - The change.
+ * @returns A change as one short line: `field: before -> after`, or `field: value`.
+ */
 export function describeChange(change: FieldChange): string {
   return change.kind === 'edit'
     ? `${change.field}: ${formatValue(change.before)} -> ${formatValue(change.after)}`
     : `${change.field}: ${formatValue(change.value)}`;
 }
 
-/** A recorded value in full, objects pretty printed, for the detail view. */
+/**
+ * A recorded value in full, objects pretty printed, for the detail view.
+ *
+ * @param value - The value to check.
+ * @returns A recorded value in full, objects pretty printed, for the detail view.
+ */
 export function formatDetail(value: unknown): string {
   if (
     value !== null &&
@@ -132,7 +164,12 @@ export function formatDetail(value: unknown): string {
   return formatValue(value);
 }
 
-/** Who made a change, as a row names them. */
+/**
+ * Who made a change, as a row names them.
+ *
+ * @param event - The event.
+ * @returns Who made a change, as a row names them.
+ */
 export function actorLabel(event: AuditEvent): string {
   if (event.actor_kind === 'run_token') {
     return 'A run';
@@ -140,7 +177,12 @@ export function actorLabel(event: AuditEvent): string {
   return event.actor_name ?? event.actor_id;
 }
 
-/** An action label lowered to sit mid sentence, an acronym such as API kept. */
+/**
+ * An action label lowered to sit mid sentence, an acronym such as API kept.
+ *
+ * @param label - The label.
+ * @returns An action label lowered to sit mid sentence, an acronym such as API kept.
+ */
 export function verbPhrase(label: string): string {
   if (/^[A-Z]{2}/.test(label)) {
     return label;
@@ -148,7 +190,13 @@ export function verbPhrase(label: string): string {
   return label.charAt(0).toLowerCase() + label.slice(1);
 }
 
-/** What an event acted on, by name where one is known. */
+/**
+ * What an event acted on, by name where one is known.
+ *
+ * @param event - The event.
+ * @param workspaceNames - The workspace names.
+ * @returns What an event acted on, by name where one is known.
+ */
 export function targetLabel(
   event: AuditEvent,
   workspaceNames: Map<string, string>
@@ -165,7 +213,13 @@ export interface ActorOption {
   label: string;
 }
 
-/** The actors held so far merged with those on the shown events, runs left out, sorted by name. */
+/**
+ * The actors held so far merged with those on the shown events, runs left out, sorted by name.
+ *
+ * @param held - The events already held.
+ * @param events - The events.
+ * @returns The actors held so far merged with those on the shown events, runs left out, sorted by name.
+ */
 export function mergeActors(
   held: readonly ActorOption[],
   events: readonly AuditEvent[]
@@ -196,7 +250,13 @@ const SOURCE_LABELS: Record<string, string> = {
   cli: 'CLI',
 };
 
-/** Merges a later page under the held events, dropping any the earlier page already showed. */
+/**
+ * Merges a later page under the held events, dropping any the earlier page already showed.
+ *
+ * @param held - The events already held.
+ * @param page - The page.
+ * @returns The held events followed by the new ones.
+ */
 export function appendPage(
   held: AuditEvent[],
   page: AuditEvent[]
@@ -205,7 +265,12 @@ export function appendPage(
   return [...held, ...page.filter((event) => !seen.has(event.event_id))];
 }
 
-/** Hands the browser a CSV file to save. */
+/**
+ * Hands the browser a CSV file to save.
+ *
+ * @param body - The request body.
+ * @param filename - The filename.
+ */
 function download(body: string, filename: string): void {
   const url = URL.createObjectURL(
     new Blob([body], { type: 'text/csv;charset=utf-8' })
@@ -219,7 +284,11 @@ function download(body: string, filename: string): void {
   URL.revokeObjectURL(url);
 }
 
-/** The audit log page. */
+/**
+ * The audit log page.
+ *
+ * @returns The audit log page.
+ */
 export function Audit(): React.ReactElement {
   const auth = useQueryAuth();
   const [filters, setFilters] = useState<AuditFilters>({
@@ -431,7 +500,11 @@ export function Audit(): React.ReactElement {
   );
 }
 
-/** One labelled filter dropdown. */
+/**
+ * One labelled filter dropdown.
+ *
+ * @returns One labelled filter dropdown.
+ */
 function FilterSelect({
   label,
   value,
@@ -463,7 +536,11 @@ function FilterSelect({
   );
 }
 
-/** The events newest first, one line each, a click away from their detail. */
+/**
+ * The events newest first, one line each, a click away from their detail.
+ *
+ * @returns The events newest first, one line each, a click away from their detail.
+ */
 function EventList({
   events,
   workspaceNames,
@@ -503,7 +580,11 @@ function EventList({
   );
 }
 
-/** One event as a sentence, actor, action, target and when, with its detail below while open. */
+/**
+ * One event as a sentence, actor, action, target and when, with its detail below while open.
+ *
+ * @returns One event as a sentence, actor, action, target and when, with its detail below while open.
+ */
 function EventRow({
   event,
   target,
@@ -571,7 +652,11 @@ function EventRow({
   );
 }
 
-/** Everything an event recorded: what changed, in full, then who, from where and the ids. */
+/**
+ * Everything an event recorded: what changed, in full, then who, from where and the ids.
+ *
+ * @returns Everything an event recorded: what changed, in full, then who, from where and the ids.
+ */
 function EventDetail({
   id,
   event,
@@ -652,7 +737,11 @@ function EventDetail({
   );
 }
 
-/** One recorded value in a box that wraps at word boundaries. */
+/**
+ * One recorded value in a box that wraps at word boundaries.
+ *
+ * @returns One recorded value in a box that wraps at word boundaries.
+ */
 function DetailValue({
   label,
   value,

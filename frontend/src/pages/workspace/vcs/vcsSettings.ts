@@ -20,6 +20,9 @@ export interface VcsSettings {
  * The branch starts empty, with the stored branch shown as its placeholder, so
  * typing never appends to a prefilled value and an empty field keeps the
  * branch the workspace already tracks.
+ *
+ * @param workspace - The workspace.
+ * @returns The settings a workspace holds, as the form edits them.
  */
 export function vcsSettingsOf(workspace: Workspace): VcsSettings {
   return {
@@ -40,7 +43,12 @@ export const EMPTY_VCS_SETTINGS: VcsSettings = {
   speculativePlans: true,
 };
 
-/** The trigger patterns typed one per line, blanks dropped. */
+/**
+ * The trigger patterns typed one per line, blanks dropped.
+ *
+ * @param text - The text.
+ * @returns The trigger patterns typed one per line, blanks dropped.
+ */
 export function patternsOf(text: string): string[] {
   return text
     .split('\n')
@@ -48,7 +56,12 @@ export function patternsOf(text: string): string[] {
     .filter((line) => line !== '');
 }
 
-/** The request fields the settings map to, leaving the branch to the caller. */
+/**
+ * The request fields the settings map to, leaving the branch to the caller.
+ *
+ * @param settings - The settings.
+ * @returns The request fields the settings map to, leaving the branch to the caller.
+ */
 export function vcsFieldsBody(settings: VcsSettings): {
   working_directory: string;
   file_triggers_enabled: boolean;
@@ -64,12 +77,25 @@ export function vcsFieldsBody(settings: VcsSettings): {
   };
 }
 
-/** Whether two repository names are the same, the way GitHub compares them. */
+/**
+ * Whether two repository names are the same, the way GitHub compares them.
+ *
+ * @param a - The first value to compare.
+ * @param b - The second value to compare.
+ * @returns Whether two repository names are the same, the way GitHub compares them.
+ */
 export function sameRepository(a: string | null, b: string | null): boolean {
   return a !== null && b !== null && a.toLowerCase() === b.toLowerCase();
 }
 
-/** The request that saves the form, sending the repository only when it changed. */
+/**
+ * The request that saves the form, sending the repository only when it changed.
+ *
+ * @param workspace - The workspace.
+ * @param repository - The repository.
+ * @param settings - The settings.
+ * @returns The request that saves the form, sending the repository only when it changed.
+ */
 export function versionControlBody(
   workspace: Workspace,
   repository: string,
@@ -115,7 +141,15 @@ export const WORKFLOWS: readonly {
   },
 ];
 
-/** The create request for a workflow, adding the repository fields for version control. */
+/**
+ * The create request for a workflow, adding the repository fields for version control.
+ *
+ * @param base - The base.
+ * @param workflow - The workflow.
+ * @param repository - The repository.
+ * @param settings - The settings.
+ * @returns The create request for a workflow, adding the repository fields for version control.
+ */
 export function createBody(
   base: WorkspaceCreate,
   workflow: Workflow,

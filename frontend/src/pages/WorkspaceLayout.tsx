@@ -28,7 +28,11 @@ import { isSetupComplete, setupSteps } from './workspace/setup';
 import { workspaceKeys, type WorkspaceContext } from './workspaceContext';
 import { contract } from '../api/contract';
 
-/** The workspace frame: header above, the routed section below. */
+/**
+ * The workspace frame: header above, the routed section below.
+ *
+ * @returns The workspace frame: header above, the routed section below.
+ */
 export function WorkspaceLayout(): React.ReactElement {
   const { workspaceId = '' } = useParams<{ workspaceId: string }>();
   const auth = useQueryAuth();
@@ -164,7 +168,11 @@ export function WorkspaceLayout(): React.ReactElement {
   );
 }
 
-/** The header every workspace page opens with. */
+/**
+ * The header every workspace page opens with.
+ *
+ * @returns The header every workspace page opens with.
+ */
 function WorkspaceHeader({
   workspace,
   runRoleCheck,
@@ -251,7 +259,11 @@ function WorkspaceHeader({
   );
 }
 
-/** One fact in the header's meta line. */
+/**
+ * One fact in the header's meta line.
+ *
+ * @returns One fact in the header's meta line.
+ */
 function Fact({
   label,
   children,

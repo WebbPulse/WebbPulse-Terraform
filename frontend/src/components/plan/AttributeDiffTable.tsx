@@ -21,6 +21,8 @@ export interface AttributeDiffTableProps {
  * Terraform's own output hides unchanged attributes behind a count, and a plan
  * with a hundred untouched fields is unreadable without that, so the same fold
  * is the default here and the count opens it.
+ *
+ * @returns The resource's attributes, the unchanged ones folded away.
  */
 export function AttributeDiffTable({
   change,
@@ -81,7 +83,11 @@ const KIND_CLASSES: Record<
   unchanged: { glyph: ' ', tone: 'text-text-faint' },
 };
 
-/** One attribute: its name, and its value before and after. */
+/**
+ * One attribute: its name, and its value before and after.
+ *
+ * @returns One attribute: its name, and its value before and after.
+ */
 function AttributeRow({
   attribute,
 }: {
@@ -116,7 +122,11 @@ function AttributeRow({
   );
 }
 
-/** The value cell: one value, or the old one arrowed to the new. */
+/**
+ * The value cell: one value, or the old one arrowed to the new.
+ *
+ * @returns The value cell: one value, or the old one arrowed to the new.
+ */
 function AttributeValue({
   attribute,
 }: {
@@ -163,7 +173,11 @@ function AttributeValue({
   return <span>{formatPlanValue(attribute.after)}</span>;
 }
 
-/** The mark between an old value and a new one. */
+/**
+ * The mark between an old value and a new one.
+ *
+ * @returns The mark between an old value and a new one.
+ */
 function Arrow(): React.ReactElement {
   return (
     <span aria-label="becomes" className="text-text-faint">

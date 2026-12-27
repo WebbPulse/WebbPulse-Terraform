@@ -2,7 +2,12 @@
 
 import type { Installation } from '../../api';
 
-/** An installation's repository access: all of them, or how many were selected. */
+/**
+ * An installation's repository access: all of them, or how many were selected.
+ *
+ * @param installation - The installation.
+ * @returns An installation's repository access: all of them, or how many were selected.
+ */
 export function repositoryAccess(installation: Installation): string {
   if (installation.repository_selection === 'all') {
     return 'All repositories';

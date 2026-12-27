@@ -18,12 +18,21 @@ import { ProjectSettings } from './ProjectSettings';
 import { RemoteStateSettings } from './RemoteStateSettings';
 import { RunApiAccessSettings } from './RunApiAccessSettings';
 
-/** The engine to edit, defaulted the way the backend defaults an absent one. */
+/**
+ * The engine to edit, defaulted the way the backend defaults an absent one.
+ *
+ * @param workspace - The workspace.
+ * @returns The engine to edit, defaulted the way the backend defaults an absent one.
+ */
 function engineOf(workspace: Workspace): Engine {
   return workspace.engine ?? 'terraform';
 }
 
-/** The general settings page. */
+/**
+ * The general settings page.
+ *
+ * @returns The general settings page.
+ */
 export function GeneralSettings(): React.ReactElement {
   const { workspace, keys } = useWorkspace();
   return (
@@ -39,7 +48,11 @@ export function GeneralSettings(): React.ReactElement {
   );
 }
 
-/** The workspace settings form. The run role lives with the AWS account page. */
+/**
+ * The workspace settings form. The run role lives with the AWS account page.
+ *
+ * @returns The workspace settings form.
+ */
 function SettingsForm({
   workspace,
   queryKey,

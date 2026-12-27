@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+import logging
 import tarfile
 
 import boto3
@@ -16,7 +17,7 @@ from app.common.github.archive import TarballUnavailableError
 from app.common.github.webhooks import MalformedDeliveryError
 from app.domains.registry import service
 from app.domains.registry.consumers import dispatch, tags
-from tests.domains.registry.conftest import SHA, github_tarball, tag_record
+from tests.domains.registry.conftest import BRANCH_HEAD, REPO, REPOSITORY_ID, SHA, github_tarball, tag_record
 
 ADDRESS = "WebbPulse/example/aws"
 
@@ -25,6 +26,11 @@ def _row(settings, version: str) -> dict:
     """The stored version row."""
     key = {"pk": service.module_pk("WebbPulse", "example", "aws"), "sk": service.version_sk(version)}
     return repositories.registry(settings).get(key) or {}
+
+
+def _refusals(caplog: pytest.LogCaptureFixture) -> list[logging.LogRecord]:
+    """The structured refusals the consumer logged."""
+    return [record for record in caplog.records if getattr(record, "event", "") == tags.REFUSED_EVENT]
 
 
 def _members(settings, version: str) -> list[str]:
@@ -51,10 +57,180 @@ def test_a_tag_publishes_the_module_at_its_root(publish, github, settings):
 
 
 @pytest.mark.usefixtures("module")
-def test_a_bare_version_tag_publishes_too(publish, settings):
-    """`1.2.3` is as good a tag as `v1.2.3`."""
-    assert publish("1.2.3", prefix="") == {ADDRESS: "published"}
-    assert _row(settings, "1.2.3")["tag"] == "1.2.3"
+def test_a_bare_version_tag_publishes_nothing(publish, github, settings, caplog):
+    """`2.99.0` sits outside the protected `v` namespace, so it is refused and logged."""
+    caplog.set_level(logging.WARNING, logger=tags.__name__)
+
+    assert publish("2.99.0", prefix="") == {}
+
+    assert _row(settings, "2.99.0") == {}
+    assert github.tarball_fetches() == 0
+    [refusal] = _refusals(caplog)
+    assert getattr(refusal, "reason", "") == "unprefixed_tag"
+    assert getattr(refusal, "tag", "") == "2.99.0"
+
+
+@pytest.mark.usefixtures("module")
+@pytest.mark.parametrize("comparison", ["ahead", "diverged"])
+def test_a_tag_on_a_commit_off_the_default_branch_publishes_nothing(publish, github, settings, caplog, comparison):
+    """A `v` tag pushed on an unmerged commit is refused before anything is claimed or fetched."""
+    caplog.set_level(logging.WARNING, logger=tags.__name__)
+    github.comparison = comparison
+
+    assert publish("2.99.0") == {}
+
+    assert _row(settings, "2.99.0") == {}
+    assert github.tarball_fetches() == 0
+    [refusal] = _refusals(caplog)
+    assert getattr(refusal, "reason", "") == "not_on_default_branch"
+    assert getattr(refusal, "comparison", "") == comparison
+    assert getattr(refusal, "default_branch", "") == "main"
+
+
+@pytest.mark.usefixtures("module")
+@pytest.mark.parametrize("comparison", ["behind", "identical"])
+def test_a_tag_on_the_default_branch_publishes(publish, github, settings, comparison):
+    """The commit is compared against the default branch, and one on it publishes."""
+    github.comparison = comparison
+
+    assert publish("1.2.3") == {ADDRESS: "published"}
+
+    assert github.comparisons() == [f"{BRANCH_HEAD}...{SHA}"]
+    assert _row(settings, "1.2.3")["status"] == "published"
+
+
+@pytest.mark.usefixtures("module")
+def test_the_default_branch_is_compared_by_its_resolved_head(publish, github):
+    """The base is the sha `refs/heads/main` resolves to, never the bare name a tag could shadow."""
+    publish("1.2.3")
+
+    assert github.paths("/commits/") == [f"/repos/{REPO}/commits/refs/heads/main"]
+    assert github.comparisons() == [f"{BRANCH_HEAD}...{SHA}"]
+    assert not any(spec.startswith("main") for spec in github.comparisons())
+
+
+@pytest.mark.usefixtures("module")
+def test_the_listed_repository_name_is_used_for_every_call(publish, github, settings):
+    """A message naming the repository by a stale name still reads the one its id lists as."""
+    renamed = "WebbPulse/terraform-aws-renamed"
+    github.repositories = [{"id": REPOSITORY_ID, "full_name": renamed, "default_branch": "trunk"}]
+
+    assert publish("1.2.3") == {ADDRESS: "published"}
+
+    assert github.paths("/commits/") == [f"/repos/{renamed}/commits/refs/heads/trunk"]
+    assert github.paths("/compare/") == [f"/repos/{renamed}/compare/{BRANCH_HEAD}...{SHA}"]
+    assert github.paths("/tarball/") == [f"/repos/{renamed}/tarball/{SHA}"]
+    assert _row(settings, "1.2.3")["status"] == "published"
+
+
+@pytest.mark.usefixtures("module")
+def test_the_tarball_is_fetched_at_the_compared_commit(publish, github):
+    """The archive read is the commit the guard placed on the default branch."""
+    other = "a" * 40
+
+    publish("1.2.3", sha=other)
+
+    [compared] = github.comparisons()
+    [tarball] = github.paths("/tarball/")
+    assert compared.split("...", 1)[1] == other
+    assert tarball.rsplit("/", 1)[1] == other
+
+
+@pytest.mark.usefixtures("module")
+@pytest.mark.parametrize("comparison", ["", "unknown"])
+def test_an_unrecognised_comparison_publishes_nothing(publish, github, settings, caplog, comparison):
+    """Only a status known to place the commit on the default branch publishes."""
+    caplog.set_level(logging.WARNING, logger=tags.__name__)
+    github.comparison = comparison
+
+    assert publish("1.2.3") == {}
+
+    assert _row(settings, "1.2.3") == {}
+    assert github.tarball_fetches() == 0
+    [refusal] = _refusals(caplog)
+    assert getattr(refusal, "reason", "") == tags.NOT_ON_DEFAULT_BRANCH
+
+
+@pytest.mark.usefixtures("module")
+@pytest.mark.parametrize("status", [404, 422])
+def test_a_commit_github_does_not_know_is_refused_and_acknowledged(publish, github, settings, caplog, status):
+    """A missing commit cannot appear on a retry, so it is refused rather than raised."""
+    caplog.set_level(logging.WARNING, logger=tags.__name__)
+    github.compare_status = status
+
+    assert publish("1.2.3") == {}
+
+    assert _row(settings, "1.2.3") == {}
+    assert github.tarball_fetches() == 0
+    [refusal] = _refusals(caplog)
+    assert getattr(refusal, "reason", "") == tags.COMMIT_UNKNOWN
+    assert getattr(refusal, "default_branch_sha", "") == BRANCH_HEAD
+
+
+@pytest.mark.usefixtures("module")
+@pytest.mark.parametrize(
+    ("status", "headers"),
+    [(429, {"retry-after": "1"}), (403, {"x-ratelimit-remaining": "0"}), (403, {"retry-after": "1"})],
+)
+def test_a_rate_limited_comparison_raises_for_a_retry(publish, github, settings, status, headers):
+    """A rate limit says nothing about the commit, so the guard fails closed."""
+    github.compare_status = status
+    github.compare_headers = headers
+
+    with pytest.raises(tags.AncestryUnavailableError):
+        publish("1.2.3")
+
+    assert _row(settings, "1.2.3") == {}
+    assert github.tarball_fetches() == 0
+
+
+@pytest.mark.usefixtures("module")
+def test_a_forbidden_comparison_raises_for_a_retry(publish, github, settings):
+    """A 403 that is not a rate limit is not taken as an unknown commit."""
+    github.compare_status = 403
+
+    with pytest.raises(tags.AncestryUnavailableError):
+        publish("1.2.3")
+
+    assert _row(settings, "1.2.3") == {}
+
+
+@pytest.mark.usefixtures("module")
+@pytest.mark.parametrize("status", [403, 404, 502])
+def test_a_failed_installation_listing_raises_for_a_retry(publish, github, settings, status):
+    """Without the listing there is no default branch to compare against, so nothing publishes."""
+    github.listing_status = status
+
+    with pytest.raises(tags.AncestryUnavailableError):
+        publish("1.2.3")
+
+    assert _row(settings, "1.2.3") == {}
+    assert github.comparisons() == []
+    assert github.tarball_fetches() == 0
+
+
+@pytest.mark.usefixtures("module")
+def test_github_refusing_the_comparison_raises_for_a_retry(publish, github, settings):
+    """Unable to place the commit, the consumer publishes nothing and leaves the message on the queue."""
+    github.compare_status = 500
+
+    with pytest.raises(tags.AncestryUnavailableError):
+        publish("1.2.3")
+
+    assert _row(settings, "1.2.3") == {}
+    assert github.tarball_fetches() == 0
+
+
+@pytest.mark.usefixtures("module")
+def test_a_repository_the_installation_no_longer_lists_publishes_nothing(publish, github, settings, caplog):
+    """With no default branch to compare against, the tag is refused."""
+    caplog.set_level(logging.WARNING, logger=tags.__name__)
+    github.repositories = []
+
+    assert publish("1.2.3") == {}
+
+    assert _row(settings, "1.2.3") == {}
+    assert getattr(_refusals(caplog)[0], "reason", "") == "not_on_default_branch"
 
 
 @pytest.mark.usefixtures("module")

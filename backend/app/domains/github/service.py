@@ -36,6 +36,7 @@ from webbpulse.integrations.github import (
     convert_manifest_code,
 )
 from webbpulse.ops.config import SecretStore
+from webbpulse.pagination import iter_all
 
 from app.common.composition.settings import Settings, get_settings
 from app.common.db import repositories
@@ -558,7 +559,7 @@ def render_installation(row: dict[str, Any]) -> dict[str, Any]:
 def list_installations(settings: Settings | None = None) -> list[dict[str, Any]]:
     """Every stored installation, oldest id first."""
     resolved = settings or get_settings()
-    rows = _table(resolved).iter_query(Key("pk").eq(INSTALLATION_PK))
+    rows = iter_all(_table(resolved).query_pages(Key("pk").eq(INSTALLATION_PK)), reason="operator-listing")
     return [render_installation(row) for row in rows]
 
 

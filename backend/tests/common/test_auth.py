@@ -253,7 +253,7 @@ def test_a_claims_guarded_operation_declares_the_bearer_requirement(app, method,
     against the gateway's identity routes, so an unmarked guarded operation fails staging.
     """
     operation = app.openapi()["paths"][path][method]
-    assert operation.get("security") == [{"IdentityBearer": []}]
+    assert operation.get("security") == [{"HTTPBearer": []}]
 
 
 @pytest.mark.parametrize(("method", "path"), RUNNER_TOKEN_OPERATIONS)
@@ -264,5 +264,5 @@ def test_a_runner_token_operation_declares_no_bearer_requirement(app, method, pa
 
 def test_the_bearer_scheme_is_published_as_http_bearer(app):
     """The requirement names a scheme the document defines as an HTTP bearer credential."""
-    scheme = app.openapi()["components"]["securitySchemes"]["IdentityBearer"]
+    scheme = app.openapi()["components"]["securitySchemes"]["HTTPBearer"]
     assert (scheme["type"], scheme["scheme"]) == ("http", "bearer")

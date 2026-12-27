@@ -48,6 +48,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Coroutine, Mapping
 
     from starlette.responses import Response
+    from webbpulse.identity import ClaimsDependency, ClaimsSource
 
 WORKSPACES_READ: Final = "workspaces:read"
 WORKSPACES_WRITE: Final = "workspaces:write"
@@ -404,15 +405,13 @@ def reset_device_grant_liveness() -> None:
 
 IDENTITY_BEARER: Final = HTTPBearer(
     auto_error=False,
-    scheme_name="IdentityBearer",
-    description="An identity access token or a `wpk_` API key, presented as a Bearer credential.",
+    description="An identity access token or a `wpk_` API key, sent as `Authorization: Bearer`.",
 )
-"""The security scheme the claims dependency declares.
+"""The bearer scheme every guarded operation declares in the OpenAPI document.
 
-It reads nothing and refuses nothing: `claims_or_api_key` stays the only place a credential
-is judged. It exists so the OpenAPI document marks each protected operation with a security
-requirement, which is what clients and the shared e2e coverage group read to tell a
-protected operation from a public one."""
+It never refuses a request: `claims_or_api_key` reads and verifies the header itself.
+Declaring it is what tells a client, and the shared e2e suite's authorizer check, which
+operations need a token."""
 
 
 def _claims_dependency() -> Callable[..., Coroutine[Any, Any, AuthorizerClaims]]:
@@ -427,19 +426,17 @@ def _claims_dependency() -> Callable[..., Coroutine[Any, Any, AuthorizerClaims]]
 
     async def dependency(
         request: Request,
-        credentials: HTTPAuthorizationCredentials | None = Security(IDENTITY_BEARER),  # noqa: B008
+        _declared: HTTPAuthorizationCredentials | None = Security(IDENTITY_BEARER),  # noqa: B008
     ) -> AuthorizerClaims:
         """Return this request's verified claims, or raise a 401.
 
         Args:
-            request: The request whose credential is verified.
-            credentials: The declared bearer credential, unused: it only marks the operation
-                as protected in the OpenAPI document.
+            request: The incoming request, whose header or authorizer context is verified.
+            _declared: The parsed bearer header, unused; the parameter declares the scheme.
 
         Returns:
-            The verified claims of the caller.
+            The verified claims for this request.
         """
-        del credentials
         inner = claims_or_api_key(
             store=api_key_store(), live_scopes=key_owner_scopes, device_grants=device_grant_liveness()
         )
@@ -455,7 +452,7 @@ claims = _claims_dependency()
 """The dependency every guarded route resolves its claims through."""
 
 
-def scopes(*required: str) -> Any:  # noqa: ANN401
+def scopes(*required: str) -> ClaimsDependency:
     """A dependency refusing any caller missing one of `required`.
 
     Thin wrapper over `require_scopes`, bound to this project's claims
@@ -490,7 +487,7 @@ def refuse_run_token_step_up(current: Mapping[str, Any]) -> None:
         )
 
 
-def _step_up(claims_dependency: object) -> Any:  # noqa: ANN401
+def _step_up(claims_dependency: ClaimsSource) -> ClaimsDependency:
     """The package step-up gate over `claims_dependency`, refusing run tokens without the factory grant."""
     gate = require_recent_auth(STEP_UP_MAX_AGE_SECONDS, claims_dependency=claims_dependency)
 
@@ -510,7 +507,7 @@ recent_auth = _step_up(claims)
 """The step-up gate on its own, for a route that already checks its caller another way."""
 
 
-def sudo(*required: str) -> Any:  # noqa: ANN401
+def sudo(*required: str) -> ClaimsDependency:
     """A dependency requiring `required` and then a login within `STEP_UP_MAX_AGE_SECONDS`.
 
     The scope check runs first, so a caller who could never make the change gets a 403

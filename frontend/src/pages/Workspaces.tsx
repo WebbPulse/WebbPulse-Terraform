@@ -36,7 +36,11 @@ export const PROJECTS_KEY = 'projects';
 
 type Grouping = 'none' | 'project';
 
-/** The workspaces list. */
+/**
+ * The workspaces list.
+ *
+ * @returns The workspaces list.
+ */
 export function Workspaces(): React.ReactElement {
   const auth = useQueryAuth();
   const [params, setParams] = useSearchParams();
@@ -127,7 +131,11 @@ export function Workspaces(): React.ReactElement {
   );
 }
 
-/** The controls over the list, then the list flat or by project, or an invitation to create the first one. */
+/**
+ * The controls over the list, then the list flat or by project, or an invitation to create the first one.
+ *
+ * @returns The controls over the list, then the list flat or by project, or an invitation to create the first one.
+ */
 function WorkspaceListing({
   workspaces,
   projects,
@@ -208,7 +216,11 @@ function WorkspaceListing({
   );
 }
 
-/** The list grouped by project, each project with its workspaces and their latest runs. */
+/**
+ * The list grouped by project, each project with its workspaces and their latest runs.
+ *
+ * @returns The list grouped by project, each project with its workspaces and their latest runs.
+ */
 function ProjectGroups({
   workspaces,
   projects,

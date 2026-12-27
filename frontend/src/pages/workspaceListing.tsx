@@ -24,7 +24,11 @@ import {
 import { useRunRoleCheck } from './useRunRoleCheck';
 import { readSort, WORKSPACE_SORTS } from './workspaceListingRules';
 
-/** The sort control. */
+/**
+ * The sort control.
+ *
+ * @returns The sort control.
+ */
 export function SortSelect({
   value,
   onChange,
@@ -53,7 +57,11 @@ export function SortSelect({
   );
 }
 
-/** The name search box. */
+/**
+ * The name search box.
+ *
+ * @returns The name search box.
+ */
 export function NameSearch({
   value,
   onChange,
@@ -75,7 +83,11 @@ export function NameSearch({
   );
 }
 
-/** A table of workspaces in the order given, each with its latest run. */
+/**
+ * A table of workspaces in the order given, each with its latest run.
+ *
+ * @returns A table of workspaces in the order given, each with its latest run.
+ */
 export function WorkspaceRows({
   workspaces,
   label = 'Workspaces',
@@ -147,6 +159,8 @@ export function WorkspaceRows({
 /**
  * The newest run's state as a badge linking to that run, as HCP Terraform's
  * list shows it, or the words for a workspace that never ran.
+ *
+ * @returns The newest run's state as a badge linking to that run, as HCP Terraform's list shows it, or the words for a workspace that never ran.
  */
 export function RunStatusCell({
   workspace,
@@ -187,6 +201,8 @@ export function RunStatusCell({
  *
  * Each row with a role reads the same check the workspace header does, so the
  * list never disagrees with the page it links to.
+ *
+ * @returns The account id with a green dot, or the words for a missing connection.
  */
 function ConnectionCell({
   workspace,

@@ -35,7 +35,11 @@ const RUN_TYPES: readonly { id: 'apply' | 'plan'; label: string }[] = [
   { id: 'plan', label: 'Plan only' },
 ];
 
-/** The new run dialog. Renders nothing while closed. */
+/**
+ * The new run dialog. Renders nothing while closed.
+ *
+ * @returns The new run dialog.
+ */
 export function NewRunDialog({
   open,
   onClose,
@@ -68,7 +72,11 @@ export function NewRunDialog({
   );
 }
 
-/** The form inside the dialog. Mounted fresh each time the dialog opens. */
+/**
+ * The form inside the dialog. Mounted fresh each time the dialog opens.
+ *
+ * @returns The form inside the dialog.
+ */
 function NewRunForm({
   workspace,
   versions,
@@ -135,7 +143,7 @@ function NewRunForm({
             autoFocus
             value={runType}
             onChange={(event) => {
-              setRunType(event.target.value as 'apply' | 'plan');
+              setRunType(event.target.value === 'plan' ? 'plan' : 'apply');
             }}
             className={INPUT_CLASS}
           >

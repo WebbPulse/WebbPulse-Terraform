@@ -7,7 +7,11 @@ export interface DestroyBadgeProps {
   className?: string;
 }
 
-/** A small destructive-toned "Destroy" tag. */
+/**
+ * A small destructive-toned "Destroy" tag.
+ *
+ * @returns A small destructive-toned "Destroy" tag.
+ */
 export function DestroyBadge({
   className = '',
 }: DestroyBadgeProps): React.ReactElement {

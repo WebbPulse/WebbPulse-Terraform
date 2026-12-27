@@ -18,7 +18,11 @@ export interface SegmentedControlProps<TId extends string> {
   className?: string;
 }
 
-/** A segmented control implemented as a tab list, with arrow key movement. */
+/**
+ * A segmented control implemented as a tab list, with arrow key movement.
+ *
+ * @returns A segmented control implemented as a tab list, with arrow key movement.
+ */
 export function SegmentedControl<TId extends string>({
   segments,
   value,

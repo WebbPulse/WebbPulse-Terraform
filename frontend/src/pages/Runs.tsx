@@ -1,67 +1,72 @@
-/** Every run across every workspace, newest first. */
+/** Every run across every workspace, newest first, a page at a time. */
 
-import { Spinner } from '@webbpulse/ui';
-import { usePolledQuery } from '@webbpulse/api-client/react';
+import { Button, Spinner } from '@webbpulse/ui';
+import { usePagedList, usePolledQuery } from '@webbpulse/api-client/react';
 import { useQueryAuth } from '@webbpulse/auth/react';
 
-import { api, type Run } from '../api';
-import { contract, isRecord } from '../api/contract';
-import { listRunHistory } from '../api/runHistory';
+import { api } from '../api';
+import { readRunHistoryPage } from '../api/runHistory';
 import { ErrorNotice, PageHeader, RunList } from '../components';
 
-/** The runs and the names of the workspaces they belong to. */
-interface EveryRun {
-  items: Run[];
-  workspaceNames: Map<string, string>;
-}
+/** How often page one of the run list is read again, in milliseconds. */
+const RUNS_REFRESH_MS = 10_000;
 
 /**
- * Checks the value the runs query holds.
+ * Checks the value the workspace names query holds.
  *
- * @param value - The value `listEveryRun` produced.
- * @returns The runs and workspace names, typed.
- * @throws TypeError when it is not that shape.
+ * @param value - The value `listWorkspaceNames` produced.
+ * @returns Workspace names by id.
+ * @throws TypeError when it is not a map.
  */
-function parseEveryRun(value: unknown): EveryRun {
-  if (
-    !isRecord(value) ||
-    !Array.isArray(value['items']) ||
-    !(value['workspaceNames'] instanceof Map)
-  ) {
-    throw new TypeError('Expected runs and their workspace names.');
+function parseWorkspaceNames(value: unknown): Map<string, string> {
+  if (!(value instanceof Map)) {
+    throw new TypeError('Expected workspace names by id.');
   }
   const workspaceNames = new Map<string, string>();
-  for (const [id, name] of value['workspaceNames']) {
+  for (const [id, name] of value) {
     if (typeof id === 'string' && typeof name === 'string') {
       workspaceNames.set(id, name);
     }
   }
-  return { items: value['items'].map(contract('Run')), workspaceNames };
+  return workspaceNames;
 }
 
-/** Every run in the environment, newest first, with its workspace's name. */
-async function listEveryRun(signal: AbortSignal): Promise<EveryRun> {
-  const [workspaces, items] = await Promise.all([
-    api.listWorkspaces({ signal }),
-    listRunHistory(signal),
-  ]);
-  const workspaceNames = new Map(
+/**
+ * The name of every workspace, by id, for labelling runs.
+ *
+ * @param signal - Cancels the request.
+ * @returns Workspace names by id.
+ */
+async function listWorkspaceNames(
+  signal: AbortSignal
+): Promise<Map<string, string>> {
+  const workspaces = await api.listWorkspaces({ signal });
+  return new Map(
     workspaces.items.map((workspace) => [
       workspace.workspace_id,
       workspace.name,
     ])
   );
-  return { items, workspaceNames };
 }
 
-/** The runs page. */
+/**
+ * The runs page: the newest page of runs first, and more on request. Page one
+ * is read again every ten seconds so new runs and state changes show up.
+ *
+ * @returns The runs page.
+ */
 export function Runs(): React.ReactElement {
   const auth = useQueryAuth();
-  const query = usePolledQuery(({ signal }) => listEveryRun(signal), {
-    parse: parseEveryRun,
-    intervalMs: 10_000,
-    queryKey: 'runs',
+  const names = usePolledQuery(({ signal }) => listWorkspaceNames(signal), {
+    parse: parseWorkspaceNames,
+    queryKey: 'runs-workspace-names',
     auth,
+  });
+  const runs = usePagedList({
+    queryKey: ['runs'],
+    fetchPage: readRunHistoryPage,
+    refetchInterval: RUNS_REFRESH_MS,
+    getKey: (run) => run.run_id,
   });
 
   return (
@@ -70,17 +75,32 @@ export function Runs(): React.ReactElement {
         title="Runs"
         description="Every plan and apply across your workspaces, newest first."
       />
-      <ErrorNotice error={query.error} />
-      {query.isLoading ? (
+      <ErrorNotice error={runs.error ?? names.error} />
+      {runs.isLoading ? (
         <div className="flex items-center gap-2 text-sm text-text-faint">
           <Spinner label="Loading runs" size="sm" />
           Loading runs
         </div>
       ) : (
-        <RunList
-          runs={query.data?.items ?? []}
-          workspaceNames={query.data?.workspaceNames ?? new Map()}
-        />
+        <div className="space-y-3">
+          <RunList
+            runs={runs.items ?? []}
+            workspaceNames={names.data ?? new Map<string, string>()}
+          />
+          {runs.hasMore ? (
+            <div className="flex justify-center">
+              <Button
+                variant="ghost"
+                size="sm"
+                loading={runs.isFetchingNext}
+                busyLabel="Loading"
+                onClick={runs.fetchNext}
+              >
+                Load more
+              </Button>
+            </div>
+          ) : null}
+        </div>
       )}
     </div>
   );

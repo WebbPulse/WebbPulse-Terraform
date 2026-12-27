@@ -47,6 +47,8 @@ const STATUS_CLASSES: Record<
  *
  * An ordered list rather than a row of icons, so a screen reader reads the
  * stages in order with each one's state named beside it.
+ *
+ * @returns The run's stages, the one it is in picked out.
  */
 export function RunTimeline({
   run,
@@ -118,7 +120,11 @@ export function RunTimeline({
 /** The system actor the control plane confirms an auto-applied run as. */
 const AUTO_APPLY_ACTOR_ID = 'auto-apply';
 
-/** Who confirmed or discarded the plan, when, and the comment they left. */
+/**
+ * Who confirmed or discarded the plan, when, and the comment they left.
+ *
+ * @returns Who confirmed or discarded the plan, when, and the comment they left.
+ */
 function DecisionNote({
   decision,
 }: {
@@ -164,7 +170,12 @@ function DecisionNote({
   );
 }
 
-/** The words a screen reader hears for a stage's status. */
+/**
+ * The words a screen reader hears for a stage's status.
+ *
+ * @param status - The status.
+ * @returns The words a screen reader hears for a stage's status.
+ */
 function statusWords(status: StageStatus): string {
   switch (status) {
     case 'done':
@@ -180,7 +191,11 @@ function statusWords(status: StageStatus): string {
   }
 }
 
-/** The tick inside a finished stage's marker. */
+/**
+ * The tick inside a finished stage's marker.
+ *
+ * @returns The tick inside a finished stage's marker.
+ */
 function Tick(): React.ReactElement {
   return (
     <svg viewBox="0 0 12 12" aria-hidden="true" className="size-3" fill="none">

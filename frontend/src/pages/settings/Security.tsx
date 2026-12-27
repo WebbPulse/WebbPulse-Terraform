@@ -1,7 +1,7 @@
 /** Account security: manage passkeys, turn an authenticator app on or off and replace its recovery codes. */
 
 import { Button, Field } from '@webbpulse/ui';
-import { useMemo, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import type { AuthClient } from '@webbpulse/auth';
 import { useTotpPanel } from '@webbpulse/auth/panels';
 import { useAuthClient } from '@webbpulse/auth/react';
@@ -21,6 +21,7 @@ export const REASON_FALLBACKS: Readonly<Record<string, string>> = {
   'no-pending-enrolment':
     'That setup is no longer pending. Start again for a new key.',
   'rate-limited': 'Too many attempts. Wait a few minutes and try again.',
+  'request-failed': 'That request could not be completed. Try again.',
   unavailable: 'Authenticator apps are not available on this deployment.',
 };
 
@@ -32,7 +33,12 @@ interface Refusal {
   retryAfter?: number | undefined;
 }
 
-/** The sentence for a refusal, preferring the server's own. */
+/**
+ * The sentence for a refusal, preferring the server's own.
+ *
+ * @param refusal - The refusal.
+ * @returns The sentence for a refusal, preferring the server's own.
+ */
 export function refusalMessage(refusal: Omit<Refusal, 'ok'>): string {
   const base =
     refusal.message.trim() !== ''
@@ -43,27 +49,100 @@ export function refusalMessage(refusal: Omit<Refusal, 'ok'>): string {
     : base;
 }
 
-/** Runs one MFA call, giving a refusal or a thrown error a sentence to show. */
+/**
+ * Whether an MFA outcome is a refusal carrying a reason and a message.
+ *
+ * @param outcome - The outcome an MFA call resolved to.
+ * @returns Whether the outcome is a refusal.
+ */
+function isRefusal(outcome: { ok: boolean }): outcome is Refusal {
+  return (
+    !outcome.ok &&
+    'reason' in outcome &&
+    typeof outcome.reason === 'string' &&
+    'message' in outcome &&
+    typeof outcome.message === 'string'
+  );
+}
+
+/**
+ * Runs one MFA call, giving any refusal a sentence to show. A failed request
+ * resolves to a `request-failed` refusal; only an ended session throws.
+ *
+ * @param call - The MFA call to run.
+ * @returns The call's outcome, with a sentence on any refusal.
+ */
 async function described<T extends { ok: boolean }>(
   call: () => Promise<T>
 ): Promise<T> {
-  try {
-    const outcome = await call();
-    if (outcome.ok) {
-      return outcome;
-    }
-    const refusal = outcome as unknown as Refusal;
-    return { ...outcome, message: refusalMessage(refusal) };
-  } catch {
-    return {
-      ok: false,
-      reason: 'failed',
-      message: 'That request could not be completed. Try again.',
-    } as unknown as T;
-  }
+  const outcome = await call();
+  return isRefusal(outcome)
+    ? { ...outcome, message: refusalMessage(outcome) }
+    : outcome;
 }
 
-/** The client with every MFA refusal carrying a sentence. */
+/** The sentence shown when an MFA call throws because the session is over. */
+const SESSION_ENDED_MESSAGE =
+  'Your session has ended. Sign in again to continue.';
+
+/**
+ * Runs MFA panel actions so one that throws, which only an ended session or a
+ * rejected token does now, shows a sentence instead of rejecting unhandled.
+ *
+ * @returns The sentence from the last action that threw, or null, and `settle`,
+ * which runs an action and records that sentence if it throws.
+ */
+function useSettledActions(): {
+  thrown: string | null;
+  settle: (action: () => Promise<void>) => void;
+} {
+  const [thrown, setThrown] = useState<string | null>(null);
+  const settle = useCallback((action: () => Promise<void>): void => {
+    setThrown(null);
+    action().catch(() => {
+      setThrown(SESSION_ENDED_MESSAGE);
+    });
+  }, []);
+  return { thrown, settle };
+}
+
+/**
+ * The client seen through a proxy that answers the named methods from
+ * `overrides` and everything else from the client itself, bound to it so the
+ * class's private state stays reachable.
+ *
+ * @param client - The auth client.
+ * @param overrides - The methods to answer in its place.
+ * @returns The client with those methods replaced.
+ */
+function withOverrides(
+  client: AuthClient<unknown>,
+  overrides: Partial<AuthClient<unknown>>
+): AuthClient<unknown> {
+  return new Proxy(client, {
+    get(target, property): unknown {
+      const override: unknown = Reflect.get(overrides, property);
+      if (override !== undefined) {
+        return override;
+      }
+      const value: unknown = Reflect.get(target, property, target);
+      if (typeof value !== 'function') {
+        return value;
+      }
+      return (...args: unknown[]): unknown => {
+        const result: unknown = Reflect.apply(value, target, args);
+        return result;
+      };
+    },
+  });
+}
+
+/**
+ * The client with every MFA refusal carrying a sentence.
+ *
+ * @param client - The auth client.
+ * @returns The client with every MFA refusal carrying a sentence.
+ */
 function useDescribedClient(client: AuthClient<unknown>): AuthClient<unknown> {
   return useMemo(() => {
     const overrides: Partial<AuthClient<unknown>> = {
@@ -73,14 +152,15 @@ function useDescribedClient(client: AuthClient<unknown>): AuthClient<unknown> {
       regenerateRecoveryCodes: (input) =>
         described(() => client.regenerateRecoveryCodes(input)),
     };
-    return Object.assign(
-      Object.create(client) as AuthClient<unknown>,
-      overrides
-    );
+    return withOverrides(client, overrides);
   }, [client]);
 }
 
-/** The provisioning URI as a QR code, with the setup key under it. */
+/**
+ * The provisioning URI as a QR code, with the setup key under it.
+ *
+ * @returns The provisioning URI as a QR code, with the setup key under it.
+ */
 function ProvisioningQr({
   uri,
   secret,
@@ -132,7 +212,11 @@ function ProvisioningQr({
   );
 }
 
-/** The one time recovery codes, behind an explicit confirmation. */
+/**
+ * The one time recovery codes, behind an explicit confirmation.
+ *
+ * @returns The one time recovery codes, behind an explicit confirmation.
+ */
 function RecoveryCodes({
   codes,
   onConfirm,
@@ -194,7 +278,11 @@ interface CodePromptProps {
   onCancel: () => void;
 }
 
-/** A small form that takes one code and runs an action with it. */
+/**
+ * A small form that takes one code and runs an action with it.
+ *
+ * @returns A small form that takes one code and runs an action with it.
+ */
 function CodePrompt({
   title,
   hint,
@@ -248,7 +336,11 @@ function CodePrompt({
   );
 }
 
-/** The account security page. */
+/**
+ * The account security page.
+ *
+ * @returns The account security page.
+ */
 export function Security(): React.ReactElement {
   const authClient = useAuthClient();
   const client = useDescribedClient(authClient);
@@ -259,7 +351,9 @@ export function Security(): React.ReactElement {
       saved: 'The authenticator app is on. Sign-in now asks for a code.',
     },
   });
-  const { factor, step, prompt, code, busy, error, notice, setCode } = totp;
+  const { factor, step, prompt, code, busy, notice, setCode } = totp;
+  const { thrown, settle } = useSettledActions();
+  const error = totp.error ?? thrown;
 
   const status =
     factor === 'enabled'
@@ -310,7 +404,9 @@ export function Security(): React.ReactElement {
             busy={busy}
             code={code}
             onCodeChange={setCode}
-            onSubmit={() => void totp.activate()}
+            onSubmit={() => {
+              settle(totp.activate);
+            }}
             onCancel={totp.reset}
           />
         </div>
@@ -322,7 +418,9 @@ export function Security(): React.ReactElement {
           busy={busy}
           code={code}
           onCodeChange={setCode}
-          onSubmit={() => void totp.disable()}
+          onSubmit={() => {
+            settle(totp.disable);
+          }}
           onCancel={totp.reset}
         />
       ) : prompt === 'regenerate' ? (
@@ -333,7 +431,9 @@ export function Security(): React.ReactElement {
           busy={busy}
           code={code}
           onCodeChange={setCode}
-          onSubmit={() => void totp.regenerate()}
+          onSubmit={() => {
+            settle(totp.regenerate);
+          }}
           onCancel={totp.reset}
         />
       ) : (
@@ -342,7 +442,9 @@ export function Security(): React.ReactElement {
             busyLabel="Working"
             variant="primary"
             loading={busy}
-            onClick={() => void totp.enrol()}
+            onClick={() => {
+              settle(totp.enrol);
+            }}
           >
             Set up an authenticator app
           </Button>

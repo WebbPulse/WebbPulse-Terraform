@@ -10,7 +10,11 @@ export interface RunSourceLineProps {
   raised?: boolean;
 }
 
-/** The trigger sentence, the short sha and the pull request, or nothing for a run started by hand. */
+/**
+ * The trigger sentence, the short sha and the pull request, or nothing for a run started by hand.
+ *
+ * @returns The trigger sentence, the short sha and the pull request, or nothing for a run started by hand.
+ */
 export function RunSourceLine({
   run,
   raised = false,

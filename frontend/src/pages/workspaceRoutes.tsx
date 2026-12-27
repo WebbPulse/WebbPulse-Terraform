@@ -14,7 +14,11 @@ import { NotificationsSettings } from './workspace/settings/NotificationsSetting
 import { RunRoleSettings } from './workspace/settings/RunRoleSettings';
 import { VersionControlSettings } from './workspace/settings/VersionControlSettings';
 
-/** The workspace pages, nested under the workspace shell. */
+/**
+ * The workspace pages, nested under the workspace shell.
+ *
+ * @returns The workspace pages, nested under the workspace shell.
+ */
 export function workspaceRoutes(): React.ReactElement {
   return (
     <Route path="/workspaces/:workspaceId" element={<WorkspaceLayout />}>

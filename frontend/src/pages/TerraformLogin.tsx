@@ -17,7 +17,12 @@ import { ErrorNotice, Mark } from '../components';
 import { isLoopback, loginRequest } from './terraformLoginRequest';
 import { LegalFooter } from '../components/LegalFooter';
 
-/** The listener's `host:port`, shown so the person can match it to their terminal. */
+/**
+ * The listener's `host:port`, shown so the person can match it to their terminal.
+ *
+ * @param redirectUri - The redirect URI.
+ * @returns The listener's `host:port`, shown so the person can match it to their terminal.
+ */
 function listener(redirectUri: string): string {
   try {
     return new URL(redirectUri).host;
@@ -26,7 +31,11 @@ function listener(redirectUri: string): string {
   }
 }
 
-/** The approve page. */
+/**
+ * The approve page.
+ *
+ * @returns The approve page.
+ */
 export function TerraformLogin(): React.ReactElement {
   const [search] = useSearchParams();
   const request = loginRequest(search);

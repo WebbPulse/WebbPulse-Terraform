@@ -61,7 +61,7 @@ so its signature fails rather than smuggling a header through."""
 PHASE_STATUS: Final = {"plan": "planning", "apply": "applying"}
 """The run status each phase's task is started in."""
 
-RUNNER_TASK_ATTRIBUTE: Final = "runner_task_id"
+RUNNER_TASK_ATTRIBUTE: Final = service.RUNNER_TASK_ATTRIBUTE
 """Where the exchange records the task it minted for, so the phase result can
 resolve that task's token without the runner calling Step Functions."""
 

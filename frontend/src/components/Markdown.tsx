@@ -11,10 +11,21 @@ import remarkGfm from 'remark-gfm';
  */
 export type UrlResolver = (url: string) => string | null;
 
-/** Leaves every URL as written. */
+/**
+ * Leaves every URL as written.
+ *
+ * @param url - The URL.
+ * @returns The URL, unchanged.
+ */
 const keep: UrlResolver = (url) => url;
 
-/** The element map, closed over how links and images resolve. */
+/**
+ * The element map, closed over how links and images resolve.
+ *
+ * @param resolveHref - Resolves a link target.
+ * @param resolveSrc - Resolves an image source.
+ * @returns The element map, closed over how links and images resolve.
+ */
 function components(
   resolveHref: UrlResolver,
   resolveSrc: UrlResolver
@@ -127,7 +138,11 @@ export interface MarkdownProps {
   resolveSrc?: UrlResolver;
 }
 
-/** The rendered README. Raw HTML in the source is skipped rather than injected. */
+/**
+ * The rendered README. Raw HTML in the source is skipped rather than injected.
+ *
+ * @returns The rendered README.
+ */
 export function Markdown({
   source,
   testId = 'module-readme',
