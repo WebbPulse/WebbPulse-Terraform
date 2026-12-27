@@ -1,4 +1,4 @@
-"""The workspaces function's share of `tfe.v2`: ping, workspaces, their locks and config versions.
+"""The workspaces function's share of `tfe.v2`: ping, workspaces, variables, locks and config versions.
 
 These are the calls `terraform init` makes through a `cloud {}` block before any run
 exists: go-tfe's ping, the organization's entitlements, the workspace by name and,
@@ -16,10 +16,12 @@ import json
 from collections.abc import Iterable, Mapping
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, Path, Request, Response
+from fastapi import APIRouter, Depends, Path, Query, Request, Response
+from pydantic import BaseModel, ConfigDict, Field
 from webbpulse.identity.claims import AuthorizerClaims
 from webbpulse.identity.scopes import claims_scopes
 
+from app.common import provenance
 from app.common.core.auth import (
     CONFIGS_READ,
     CONFIGS_WRITE,
@@ -195,14 +197,33 @@ def read_workspace_by_id(
     return document(_render(item, claims_scopes(current)))
 
 
-@router.get("/workspaces/{workspace_id}/all-vars")
-def list_all_variables(
-    request: Request,
-    *,
-    workspace_id: str = WorkspaceId,
-    _: Annotated[AuthorizerClaims, Depends(scopes(WORKSPACES_READ, VARIABLES_READ))],
-) -> Response:
-    """The workspace's variables, sensitive values null, as local operations read them."""
+class VariableFilter(BaseModel):
+    """The two filters HCP's `GET /vars` requires, naming one workspace by its names.
+
+    Attributes:
+        organization: `filter[organization][name]`, the organization the workspace is in.
+        workspace: `filter[workspace][name]`, the workspace's name.
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    organization: str = Field(alias="filter[organization][name]", min_length=1, max_length=90)
+    workspace: str = Field(alias="filter[workspace][name]", min_length=1, max_length=90)
+
+
+def _variables_document(workspace_id: str, request: Request) -> Response:
+    """One page of a workspace's variables as HCP `vars` resources, sensitive values null.
+
+    Args:
+        workspace_id: The workspace whose variables are listed.
+        request: The request, read for its `page[number]` and `page[size]`.
+
+    Returns:
+        The JSON:API document with `meta.pagination`.
+
+    Raises:
+        HTTPException: The JSON:API 404 when the workspace does not exist.
+    """
     try:
         rows = list_variables(workspace_id)
     except WorkspaceNotFoundError as error:
@@ -213,12 +234,107 @@ def list_all_variables(
     return document(page, meta=meta)
 
 
+@router.get("/workspaces/{workspace_id}/all-vars")
+def list_all_variables(
+    request: Request,
+    *,
+    workspace_id: str = WorkspaceId,
+    _: Annotated[AuthorizerClaims, Depends(scopes(WORKSPACES_READ, VARIABLES_READ))],
+) -> Response:
+    """The workspace's variables, sensitive values null, as local operations read them."""
+    return _variables_document(workspace_id, request)
+
+
+@router.get("/workspaces/{workspace_id}/vars")
+def list_workspace_variables(
+    request: Request,
+    *,
+    workspace_id: str = WorkspaceId,
+    _: Annotated[AuthorizerClaims, Depends(scopes(WORKSPACES_READ, VARIABLES_READ))],
+) -> Response:
+    """The workspace's own variables, as go-tfe's `Variables.List` reads them.
+
+    The plane has no variable sets, so a workspace's own variables are all it has and
+    this answers what `all-vars` does. A sensitive variable's value is always null. A
+    run's API token is refused any workspace but its own by the router's binding.
+
+    Args:
+        request: The request, read for its pagination parameters.
+        workspace_id: The workspace whose variables are listed.
+        _: The caller's claims, holding `workspaces:read` and `variables:read`.
+
+    Returns:
+        The JSON:API document of `vars` resources.
+    """
+    return _variables_document(workspace_id, request)
+
+
+@router.get("/vars")
+def list_variables_by_name(
+    request: Request,
+    names: Annotated[VariableFilter, Query()],
+    _: Annotated[AuthorizerClaims, Depends(scopes(WORKSPACES_READ, VARIABLES_READ))],
+) -> Response:
+    """A workspace's variables named by organization and workspace name, HCP's older listing.
+
+    Both filters are required, as HCP requires them. A run's API token finds only its
+    own workspace; any other name is not found, as the workspace read by name answers.
+
+    Args:
+        request: The request, read for its pagination parameters and the token binding.
+        names: The organization and workspace filters.
+        _: The caller's claims, holding `workspaces:read` and `variables:read`.
+
+    Returns:
+        The JSON:API document of `vars` resources.
+
+    Raises:
+        HTTPException: The JSON:API 404 for an unknown organization or workspace, or a
+            workspace a run's API token is not bound to.
+    """
+    require_organization(names.organization)
+    item = find_by_name(names.workspace)
+    bound = bound_workspace_id(request)
+    if item is None or (bound is not None and str(item.get("workspace_id", "")) != bound):
+        msg = "workspace"
+        raise not_found(msg)
+    return _variables_document(str(item["workspace_id"]), request)
+
+
+@router.get("/organizations/{organization}/varsets")
+def list_organization_varsets(
+    organization: str,
+    request: Request,
+    _: Annotated[AuthorizerClaims, Depends(scopes(WORKSPACES_READ, VARIABLES_READ))],
+) -> Response:
+    """The organization's variable sets, which the plane does not have, so always none.
+
+    Answering an empty page rather than a 404 lets go-tfe's `VariableSets.List` and
+    audits that walk every set read the organization as having none.
+
+    Args:
+        organization: The organization named in the path.
+        request: The request, read for its pagination parameters.
+        _: The caller's claims, holding `workspaces:read` and `variables:read`.
+
+    Returns:
+        The empty JSON:API document with `meta.pagination`.
+
+    Raises:
+        HTTPException: The JSON:API 404 for any organization but `WebbPulse`.
+    """
+    require_organization(organization)
+    empty: list[dict[str, Any]] = []
+    page, meta = paginate(empty, request)
+    return document(page, meta=meta)
+
+
 @router.post("/workspaces/{workspace_id}/configuration-versions", status_code=201)
 async def create_configuration_version(
     request: Request,
     *,
     workspace_id: str = WorkspaceId,
-    _: Annotated[AuthorizerClaims, Depends(scopes(CONFIGS_WRITE))],
+    current: Annotated[AuthorizerClaims, Depends(scopes(CONFIGS_WRITE))],
 ) -> Response:
     """Store a pending config version and answer its `upload-url`, as `terraform plan` asks.
 
@@ -234,6 +350,7 @@ async def create_configuration_version(
             speculative=bool(attributes.get("speculative", False)),
             auto_queue_runs=bool(attributes.get("auto-queue-runs", True)),
             provisional=attributes.get("provisional") is True,
+            created_by=provenance.from_request(request, current),
         )
     except WorkspaceNotFoundError as error:
         msg = "workspace"

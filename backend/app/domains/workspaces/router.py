@@ -16,7 +16,7 @@ from webbpulse.identity.scopes import FORBIDDEN_ERROR_CODE, missing_scopes
 from webbpulse.integrations.github import GitHubError, GitHubRateLimited
 from webbpulse.messages import forbidden
 
-from app.common import audit
+from app.common import audit, provenance
 from app.common.composition.settings import get_settings
 from app.common.core.auth import (
     ADMIN,
@@ -908,10 +908,11 @@ def delete_variable(
     "/workspaces/{workspace_id}/config-versions",
     response_model=ConfigVersionUpload,
     status_code=status.HTTP_201_CREATED,
-    dependencies=[Depends(scopes(CONFIGS_WRITE))],
 )
 def create_config_version(
     payload: ConfigVersionCreate,
+    request: Request,
+    current: Annotated[AuthorizerClaims, Depends(scopes(CONFIGS_WRITE))],
     workspace_id: str = WorkspaceId,
 ) -> dict[str, Any]:
     """Create a config version and return the presigned PUT for its tarball.
@@ -920,7 +921,9 @@ def create_config_version(
     speculative, and that workspace applies only what its tracked branch holds.
     """
     try:
-        item, upload = service.create_config_version(workspace_id, payload.size_bytes)
+        item, upload = service.create_config_version(
+            workspace_id, payload.size_bytes, created_by=provenance.from_request(request, current)
+        )
     except service.WorkspaceNotFoundError as error:
         msg = "No such workspace."
         raise _not_found(msg) from error

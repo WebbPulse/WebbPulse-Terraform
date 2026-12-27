@@ -40,10 +40,17 @@ def _bodies(records: list[dict]) -> list[dict]:
 
 @pytest.mark.parametrize(
     ("tag", "version"),
-    [("v1.2.3", "1.2.3"), ("1.2.3", "1.2.3"), ("v1.0.0-rc.1", "1.0.0-rc.1"), ("release-1", None), ("v1.2", None)],
+    [
+        ("v1.2.3", "1.2.3"),
+        ("1.2.3", None),
+        ("v1.0.0-rc.1", "1.0.0-rc.1"),
+        ("release-1", None),
+        ("v1.2", None),
+        ("v1.2.3\n", None),
+    ],
 )
-def test_only_semantic_version_tags_name_a_version(tag, version):
-    """`vX.Y.Z` and `X.Y.Z`, prerelease allowed; anything else is ignored."""
+def test_only_v_prefixed_tags_name_a_provider_version(tag, version):
+    """`vX.Y.Z`, prerelease allowed; a bare `X.Y.Z` and anything else are ignored."""
     assert semver_version(tag) == version
 
 

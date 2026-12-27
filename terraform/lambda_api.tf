@@ -12,8 +12,6 @@ locals {
 
   lambda_api_routes_enabled = local.lambda_api_enabled && var.lambda_api_routes_enabled
 
-  lambda_domain_consumers_enabled = !local.lambda_api_consumers_enabled
-
   lambda_worker_timeout = local.registry_timeout
 
   lambda_api_worker_aliases = sort(keys(local.lambda_worker_event_sources))
@@ -29,14 +27,9 @@ locals {
     registry-ingest   = { maximum_concurrency = 2, queue_visibility_timeout_seconds = local.registry_timeout * 6, minimum_visibility_multiplier = 6 }
   }
 
-  lambda_domain_queue_sources = merge(
-    local.lambda_domains_declared["runs"].sqs_event_sources,
-    local.lambda_domains_declared["registry"].sqs_event_sources,
-  )
-
   lambda_worker_event_sources = merge(
     {
-      for key, source in local.lambda_domain_queue_sources : replace(key, "_", "-") => {
+      for key, source in local.lambda_worker_queue_sources : replace(key, "_", "-") => {
         source_arn                         = source.queue_arn
         enabled                            = local.lambda_api_consumers_enabled
         batch_size                         = source.batch_size
@@ -49,7 +42,7 @@ locals {
       }
     },
     {
-      for key, source in local.lambda_domains_declared["runs"].stream_sources : replace(key, "_", "-") => {
+      for key, source in local.lambda_worker_stream_sources : replace(key, "_", "-") => {
         source_arn                         = source.stream_arn
         enabled                            = local.lambda_api_consumers_enabled
         batch_size                         = source.batch_size
@@ -63,12 +56,8 @@ locals {
     },
   )
 
-  lambda_api_write_tables = sort(distinct(flatten([
-    for domain in values(local.lambda_domains_declared) : concat(domain.tables, domain.read_tables)
-  ])))
-
   lambda_api_write_arns = flatten([
-    for table in local.lambda_api_write_tables : [
+    for table in local.lambda_api_tables : [
       module.dynamodb.table_arns[table],
       "${module.dynamodb.table_arns[table]}/index/*",
     ]
@@ -76,13 +65,12 @@ locals {
 
   lambda_api_domain_statements_by_sid = {
     for statement in flatten([
-      for domain in sort(keys(local.lambda_domain_extra_statements)) : local.lambda_domain_extra_statements[domain]
+      for domain in sort(keys(local.lambda_api_statements_by_domain)) : local.lambda_api_statements_by_domain[domain]
     ]) : statement.Sid => statement...
   }
 
   lambda_api_domain_statements = [
     for sid in sort(keys(local.lambda_api_domain_statements_by_sid)) : local.lambda_api_domain_statements_by_sid[sid][0]
-    if !startswith(sid, "ArtifactsBucket") && !startswith(sid, "StateBucket")
   ]
 
   lambda_api_policies = {
@@ -140,7 +128,7 @@ module "lambda_api" {
   timeout     = 29
   description = "The ${local.prefix} HTTP API, Root A behind the Lambda Web Adapter"
 
-  environment_variables = local.lambda_domain_environment["api"]
+  environment_variables = local.lambda_api_environment
 
   workers = {
     worker = {

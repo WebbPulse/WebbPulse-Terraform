@@ -30,6 +30,7 @@ from app.common.core.auth import (
 from app.common.db import repositories
 from app.common.db.tables import CONFIG_VERSIONS_BY_WORKSPACE_INDEX, WORKSPACES_BY_NAME_INDEX
 from app.common.notifications import store as notification_store
+from app.common.provenance import PROVENANCE_FIELD
 from app.common.runs.workspace_runs import (
     RunStillActiveError,
     delete_workspace_runs,
@@ -43,6 +44,7 @@ from app.common.workspaces import readme as config_readme
 from app.common.workspaces import vcs as workspace_vcs
 from app.common.workspaces.projects import DEFAULT_PROJECT_ID, project_of
 from app.common.workspaces.reads import (
+    CONFIG_SOURCE_API,
     CONFIG_VERSION_ID_PREFIX,
     WORKSPACE_ID_PREFIX,
     ConfigVersionNotFoundError,
@@ -67,6 +69,8 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
     from boto3.dynamodb.conditions import ConditionBase
+
+    from app.common.provenance import Provenance
 
 _log = logging.getLogger(__name__)
 
@@ -762,6 +766,7 @@ def create_config_version(
     workspace_id: str,
     size_bytes: int,
     *,
+    created_by: Provenance,
     settings: Settings | None = None,
 ) -> tuple[dict[str, Any], Any]:
     """Store a pending config version and mint the presigned PUT for its tarball.
@@ -770,7 +775,8 @@ def create_config_version(
     leaves a `pending` row a person can see rather than a signed URL nothing
     recorded. Nothing tells the control plane when the client's PUT lands, so the
     row stays `pending` until a read reconciles it against the object: see
-    `reconcile_config_version`.
+    `reconcile_config_version`. The row is `source: api` and carries `created_by`, the
+    principal and credential that asked for it.
 
     Raises:
         WorkspaceNotFoundError: No such workspace.
@@ -788,6 +794,8 @@ def create_config_version(
         "key": key,
         "status": "pending",
         "size_bytes": int(size_bytes),
+        "source": CONFIG_SOURCE_API,
+        PROVENANCE_FIELD: dict(created_by),
         "created_at": now_iso(),
     }
     repositories.config_versions(resolved).put(item)
@@ -804,11 +812,12 @@ def create_config_version(
     return item, upload
 
 
-def create_tfe_config_version(
+def create_tfe_config_version(  # noqa: PLR0913
     workspace_id: str,
     *,
     speculative: bool,
     auto_queue_runs: bool,
+    created_by: Provenance,
     provisional: bool = False,
     settings: Settings | None = None,
 ) -> tuple[dict[str, Any], str]:
@@ -839,7 +848,8 @@ def create_tfe_config_version(
         "status": "pending",
         "size_bytes": TFE_CONFIG_MAX_BYTES,
         "max_bytes": TFE_CONFIG_MAX_BYTES,
-        "source": "api",
+        "source": CONFIG_SOURCE_API,
+        PROVENANCE_FIELD: dict(created_by),
         "speculative": bool(speculative),
         "auto_queue_runs": bool(auto_queue_runs),
         "created_at": now_iso(),

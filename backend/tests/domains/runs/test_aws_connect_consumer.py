@@ -263,6 +263,12 @@ def test_create_with_no_config_uses_a_starter(auth_client):
     )
     assert config is not None
     assert config["source"] == "aws_connect"
+    assert config["created_by"] == {
+        "principal": "aws-connect",
+        "token_type": "aws_connect",
+        "token_id": "req-1",
+        "surface": "system",
+    }
 
 
 @pytest.mark.usefixtures("answers", "state_machine")

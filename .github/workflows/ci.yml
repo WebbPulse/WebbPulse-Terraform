@@ -390,7 +390,7 @@ jobs:
       contents: read
     uses: WebbPulse/.github/.github/workflows/terraform-lint.yml@v3
     with:
-      working-directories: terraform
+      working-directories: terraform terraform/stripe
       terraform-version: "1.16.4"
 
   dependency-pins:
@@ -424,6 +424,7 @@ jobs:
       - runner
       - runner-image
       - terraform-fmt
+      - terraform-lint
       - e2e-local
       - path-case
       - dependency-pins
@@ -443,4 +444,5 @@ jobs:
             runner: runner
             runner-image: runner
             terraform-fmt: terraform
+            terraform-lint: terraform
             e2e-local: backend, frontend

@@ -31,7 +31,7 @@ from app.common.core.auth import (
 from app.common.workspaces import reads as workspace_reads
 from app.common.workspaces.projects import PROJECT_ID_PATTERN
 
-from . import phase_tasks, runner_tokens, service, vending
+from . import phase_tasks, runner_tokens, service, vending, waiting
 from .actor import actor_from_claims
 from .schemas.run import (
     ArtifactUpload,
@@ -230,12 +230,17 @@ def list_runs(
     dependencies=[Depends(scopes(RUNS_READ))],
 )
 def get_run(run_id: str = RunId) -> dict[str, Any]:
-    """One run by id."""
+    """One run by id, with what it is waiting on while it is pending."""
     try:
-        return service.render_run(service.get_run(run_id))
+        run = service.get_run(run_id)
     except service.RunNotFoundError as error:
         msg = "No such run."
         raise _not_found(msg) from error
+    rendered = service.render_run(run)
+    reason = waiting.waiting_on(run, service.get_run)
+    if reason is not None:
+        rendered["waiting_on"] = reason.model_dump()
+    return rendered
 
 
 @router.post(
