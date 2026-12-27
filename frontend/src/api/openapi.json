@@ -862,6 +862,11 @@
             "maximum": 250000000.0,
             "title": "Size Bytes",
             "type": "integer"
+          },
+          "speculative": {
+            "default": false,
+            "title": "Speculative",
+            "type": "boolean"
           }
         },
         "title": "ConfigVersionCreate",
@@ -11084,7 +11089,7 @@
         ]
       },
       "post": {
-        "description": "Create a config version and return the presigned PUT for its tarball.\n\nA workspace bound to a repository takes no upload here: a v1 upload is never\nspeculative, and that workspace applies only what its tracked branch holds.",
+        "description": "Create a config version and return the presigned PUT for its tarball.\n\nA workspace bound to a repository applies only what its tracked branch holds, so\nit takes only a `speculative` upload here, which only a plan may use.",
         "operationId": "create_config_version_api_v1_workspaces__workspace_id__config_versions_post",
         "parameters": [
           {
