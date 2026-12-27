@@ -149,7 +149,7 @@ module "lambda_api" {
       description             = "The ${local.prefix} queue and stream consumer, dispatching by the alias it was invoked through"
       inherit_api_environment = true
       environment_variables   = { SERVICE_NAME = "${local.project}-worker" }
-      extra_aliases           = local.lambda_api_worker_aliases
+      extra_aliases           = concat(local.lambda_api_worker_aliases, [local.vcs_reconcile_alias])
     }
   }
 
