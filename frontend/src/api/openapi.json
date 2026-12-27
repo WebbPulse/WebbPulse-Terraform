@@ -312,7 +312,8 @@
               "plan_json",
               "log",
               "outputs_json",
-              "workdir"
+              "workdir",
+              "policy_results"
             ],
             "title": "Artifact",
             "type": "string"
@@ -754,6 +755,65 @@
           "credentials"
         ],
         "title": "BackendConfig",
+        "type": "object"
+      },
+      "BundlePolicySet": {
+        "description": "One policy set as the runner reads it from its bundle.\n\nAttributes:\n    policy_set_id: The set's id.\n    name: The set's name.\n    overridable: Whether a failed mandatory policy can be overridden.\n    policies: Each policy with its resolved enforcement level.\n    policies_path: The directory within the bundle holding the policies, empty for its root.\n    policy_tool_version: The OPA version the set asks for, empty for the runner's own.\n    source_url: The presigned GET of the pinned bundle version, or `None` when there is none to fetch.\n    unavailable_reason: Why there is no `source_url`, empty when there is one.",
+        "properties": {
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "overridable": {
+            "title": "Overridable",
+            "type": "boolean"
+          },
+          "policies": {
+            "items": {
+              "$ref": "#/components/schemas/ResolvedPolicy"
+            },
+            "title": "Policies",
+            "type": "array"
+          },
+          "policies_path": {
+            "title": "Policies Path",
+            "type": "string"
+          },
+          "policy_set_id": {
+            "title": "Policy Set Id",
+            "type": "string"
+          },
+          "policy_tool_version": {
+            "title": "Policy Tool Version",
+            "type": "string"
+          },
+          "source_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Url"
+          },
+          "unavailable_reason": {
+            "title": "Unavailable Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "policy_set_id",
+          "name",
+          "overridable",
+          "policies",
+          "policies_path",
+          "policy_tool_version",
+          "source_url",
+          "unavailable_reason"
+        ],
+        "title": "BundlePolicySet",
         "type": "object"
       },
       "ConfigReadme": {
@@ -3646,6 +3706,29 @@
         "title": "RepositoryList",
         "type": "object"
       },
+      "ResolvedPolicy": {
+        "description": "One policy as the runner evaluates it.\n\nAttributes:\n    name: The policy's name.\n    query: The OPA query.\n    enforcement_level: The level resolved against the set's `overridable`.",
+        "properties": {
+          "enforcement_level": {
+            "$ref": "#/components/schemas/EnforcementLevel"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "query": {
+            "title": "Query",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "query",
+          "enforcement_level"
+        ],
+        "title": "ResolvedPolicy",
+        "type": "object"
+      },
       "Run": {
         "description": "A stored run as the API renders it.\n\nThe task tokens and the run token hash are stored on the row and never in\nthis model: a caller who could read a confirm task token could confirm a run\nit was not allowed to confirm.",
         "properties": {
@@ -4013,6 +4096,13 @@
           "plan_only": {
             "title": "Plan Only",
             "type": "boolean"
+          },
+          "policy_sets": {
+            "items": {
+              "$ref": "#/components/schemas/BundlePolicySet"
+            },
+            "title": "Policy Sets",
+            "type": "array"
           },
           "refresh": {
             "default": true,

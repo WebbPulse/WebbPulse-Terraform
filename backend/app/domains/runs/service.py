@@ -51,6 +51,7 @@ from app.common.composition.settings import Settings, get_settings
 from app.common.core.auth import revoke_run_key
 from app.common.db import repositories
 from app.common.db.tables import RUNS_BY_RECENCY_INDEX, RUNS_BY_WORKSPACE_INDEX, RUNS_COLLECTION, SEMAPHORE_RUN_ID
+from app.common.policies.run_policies import bundle_policy_sets
 from app.common.runs import session_policy
 from app.common.runs.workspace_runs import TERMINAL_RUN_STATUSES
 from app.common.workspaces import aws_connect, run_role_check
@@ -195,6 +196,7 @@ rather than failing the call that was meant to fail the run."""
 LOG_CONTENT_TYPE: Final = "text/plain"
 MAX_LOG_BYTES: Final = 50_000_000
 MAX_OUTPUTS_BYTES: Final = 10_000_000
+MAX_POLICY_RESULTS_BYTES: Final = 10_000_000
 WORKDIR_CONTENT_TYPE: Final = "application/gzip"
 """A phase transcript is text, so fifty megabytes is far past any real run and
 still small enough that a signed URL cannot be used to park a large object."""
@@ -282,6 +284,11 @@ def plan_json_key(run_id: str) -> str:
 def outputs_key(run_id: str) -> str:
     """The applied outputs key for one run, written once its apply succeeds."""
     return f"runs/{run_id}/outputs.json"
+
+
+def policy_results_key(run_id: str) -> str:
+    """The key of what the attached policy sets made of one run's plan."""
+    return f"runs/{run_id}/policy-results.json"
 
 
 def log_key(run_id: str, phase: Phase) -> str:
@@ -2185,6 +2192,8 @@ EXPLAINED_FAILURES: Final = frozenset(
         "BundleFetchFailed",
         "ConfigUnpackFailed",
         "InitFailed",
+        "PolicyCheckFailed",
+        "PolicyOverrideRequired",
         "RunnerStopped",
         "TaskFailedToStart",
         "WorkloadIdentityMisconfigured",
@@ -2194,7 +2203,8 @@ EXPLAINED_FAILURES: Final = frozenset(
 not say what to fix and the cause carries no secret or file content. An `init`
 failure's cause is the runner's own line naming the exit code and any upstream
 registry outage, never the engine's output. A refused bundle's cause is the API's
-own refusal, which names the role and the STS error code. A stopped task's cause is
+own refusal, which names the role and the STS error code. A policy failure's cause
+names the mandatory policies that did not pass, never their messages. A stopped task's cause is
 the ECS stopped reason and the container exit codes, which is the only account of a
 runner killed for memory, stopped, or never started."""
 
@@ -2912,6 +2922,7 @@ def run_bundle(run_id: str, *, settings: Settings | None = None) -> dict[str, An
         "environment_variables": variables["env"],
         "sensitive_variables": resolved_variables.sensitive,
         "artifacts": _artifacts(run_id, phase, settings=resolved),
+        "policy_sets": bundle_policy_sets(workspace, phase=phase, settings=resolved),
         "registry": registry_credentials.issue(run, settings=resolved),
         "api": api_credentials.issue(run, workspace, settings=resolved),
         "workload_identity": identity,
@@ -2981,7 +2992,8 @@ def artifact_upload(
         RunNotFoundError: No such run.
         ArtifactTooLargeError: `size_bytes` is above the artifact's ceiling.
         ValueError: `artifact` is not a kind this run uploads, including
-            `outputs_json` outside the apply phase and `workdir` outside the plan.
+            `outputs_json` outside the apply phase, and `workdir` or
+            `policy_results` outside the plan.
     """
     resolved = settings or get_settings()
     run = get_run(run_id, settings=resolved)
@@ -2997,6 +3009,8 @@ def artifact_upload(
         key, content_type, ceiling = outputs_key(run_id), PLAN_JSON_CONTENT_TYPE, MAX_OUTPUTS_BYTES
     elif artifact == "workdir" and phase == "plan":
         key, content_type, ceiling = workdir_key(run_id), WORKDIR_CONTENT_TYPE, MAX_PLAN_BYTES
+    elif artifact == "policy_results" and phase == "plan":
+        key, content_type, ceiling = policy_results_key(run_id), PLAN_JSON_CONTENT_TYPE, MAX_POLICY_RESULTS_BYTES
     else:
         msg = f"{artifact} is not an artifact this run uploads"
         raise ValueError(msg)
