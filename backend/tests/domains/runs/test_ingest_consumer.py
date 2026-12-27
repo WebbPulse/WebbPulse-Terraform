@@ -22,8 +22,9 @@ from app.common.db.tables import CONFIG_VERSIONS, TABLE_SPECS
 from app.common.workspaces import readme
 from app.domains.runs import reporting, run_options, vcs
 from app.domains.runs import service as runs_service
-from app.domains.runs.consumers import ingest
+from app.domains.runs.consumers import confirmations, ingest
 from app.domains.workspaces import service as workspaces_service
+from tests.domains.runs.test_auto_apply import RecordingStepFunctions
 
 ROLE = "arn:aws:iam::870550636948:role/webbpulse-terraform-test-run"
 
@@ -125,6 +126,25 @@ def test_a_push_to_the_tracked_branch_starts_a_normal_run(settings, bind):
     assert run["vcs"]["sha"] == HEAD_SHA
     assert run["vcs"]["branch"] == "main"
     assert run["actor"] == {"kind": "vcs", "id": "github:octocat", "display_name": "octocat"}
+
+
+@pytest.mark.usefixtures("state_machine")
+def test_a_merge_to_the_tracked_branch_auto_applies(settings, bind, monkeypatch):
+    """A push on an auto-apply workspace is confirmed by the system once its plan lands."""
+    recorder = RecordingStepFunctions(runs_service._stepfunctions)
+    monkeypatch.setattr(runs_service, "_stepfunctions", recorder.bind)
+    bind(auto_apply=True)
+    [run_id] = deliver(upload(settings, claims(), tarball()), settings)
+    runs_service.record_phase_result(
+        run_id,
+        {"phase": "plan", "exit_code": 0, "changes": {"add": 1, "change": 0, "destroy": 0}, "error": ""},
+    )
+
+    body = {"kind": confirmations.CONFIRMATION_KIND, "run_id": run_id, "task_token": "push-task-token"}
+    confirmations.handle_record({"messageId": f"msg-{run_id}", "body": json.dumps(body)})
+
+    assert runs_service.get_run(run_id)["status"] == "applying"
+    assert [call["taskToken"] for call in recorder.successes] == ["push-task-token"]
 
 
 @pytest.mark.usefixtures("state_machine")

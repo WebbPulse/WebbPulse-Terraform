@@ -578,6 +578,7 @@ def _run_for_workspace(
             source=source,
             vcs=vcs,
             created_by=_upload_provenance(upload),
+            may_apply=not is_pr,
             settings=settings,
         )
     except ConditionFailed:

@@ -213,6 +213,8 @@ async def create_run(
     A run on a speculative configuration version is plan only, which is how a
     `terraform plan` without `-out` asks for one. `auto-apply`, which the CLI sends
     for `-auto-approve`, needs `runs:apply`, since it is a confirmation made up front.
+    A caller without that scope who leaves it out on a workspace that auto-applies gets a
+    run that waits for a confirmation.
     `save-plan`, which `terraform plan -out` sends, keeps the plan waiting for the
     `terraform apply <planfile>` that confirms it, and never applies on its own.
     A run that is not plan only on a configuration version from a pull request or an
@@ -224,9 +226,6 @@ async def create_run(
     if not workspace_id:
         msg = "A run needs a workspace."
         raise unprocessable(msg)
-    if attributes.get("auto-apply") is True and RUNS_APPLY not in held:
-        msg = "Auto-approving a run needs the runs:apply scope."
-        raise unprocessable(msg)
     try:
         config_version_id = _requested_config_version_id(relationships, workspace_id)
         config_version = workspace_reads.get_config_version(workspace_id, config_version_id)
@@ -237,6 +236,7 @@ async def create_run(
             payload,
             actor=actor_from_claims(current),
             created_by=provenance.from_request(request, current),
+            may_apply=RUNS_APPLY in held,
         )
     except workspace_reads.WorkspaceNotFoundError as error:
         msg = "workspace"
@@ -244,6 +244,8 @@ async def create_run(
     except workspace_reads.ConfigVersionNotFoundError as error:
         msg = "configuration version"
         raise not_found(msg) from error
+    except service.AutoApplyNotPermittedError as error:
+        raise unprocessable(str(error)) from error
     except service.ConfigVersionNotReadyError as error:
         msg = "That configuration version has no uploaded configuration."
         raise unprocessable(msg) from error

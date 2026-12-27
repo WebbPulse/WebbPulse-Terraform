@@ -98,21 +98,52 @@ def test_every_alias_names_its_consumer() -> None:
     assert {worker.ROUTES[alias].source for alias in batch_aliases} == {"aws:sqs"}
 
 
-def test_a_scheduled_event_runs_the_reconcile_sweep(monkeypatch: pytest.MonkeyPatch, settings: Settings) -> None:
-    """The reconcile alias hands a scheduled event to the sweep and answers its counts."""
-    swept: list[Settings] = []
+DISPATCHED = {"found": 1, "waiting": 0, "started": 1, "errored": 0, "failed": 0}
+RECONCILED = {"found": 1, "reported": 1, "failed": 0}
 
-    def fake_sweep(*, settings: Settings) -> dict[str, int]:
-        """Record the sweep and answer fixed counts."""
-        swept.append(settings)
-        return {"found": 1, "reported": 1, "failed": 0}
 
-    monkeypatch.setattr(worker.reconcile, "sweep", fake_sweep)
+def test_a_scheduled_event_runs_both_sweeps(monkeypatch: pytest.MonkeyPatch, settings: Settings) -> None:
+    """The reconcile alias hands a scheduled event to both sweeps and answers their counts."""
+    swept: list[tuple[str, Settings]] = []
+
+    def fake_dispatch(*, settings: Settings) -> dict[str, int]:
+        """Record the dispatch sweep and answer fixed counts."""
+        swept.append(("dispatch", settings))
+        return DISPATCHED
+
+    def fake_reconcile(*, settings: Settings) -> dict[str, int]:
+        """Record the reconcile sweep and answer fixed counts."""
+        swept.append(("reconcile", settings))
+        return RECONCILED
+
+    monkeypatch.setattr(worker.dispatch_sweep, "sweep", fake_dispatch)
+    monkeypatch.setattr(worker.reconcile, "sweep", fake_reconcile)
 
     result = worker.dispatch(SCHEDULED_EVENT, f"{FUNCTION_ARN}:vcs-run-reconcile", settings=settings)
 
-    assert result == {"found": 1, "reported": 1, "failed": 0}
-    assert swept == [settings]
+    assert result == {**RECONCILED, "dispatch": DISPATCHED}
+    assert swept == [("dispatch", settings), ("reconcile", settings)]
+
+
+def test_a_failed_dispatch_sweep_still_reconciles(monkeypatch: pytest.MonkeyPatch, settings: Settings) -> None:
+    """The VCS sweep runs and the invocation still fails when the dispatch sweep raises."""
+    reconciled: list[Settings] = []
+
+    def failing(*, settings: Settings) -> dict[str, int]:
+        """Raise as a throttled table read would."""
+        raise RuntimeError(settings.ENVIRONMENT)
+
+    def fake_reconcile(*, settings: Settings) -> dict[str, int]:
+        """Record the reconcile sweep and answer fixed counts."""
+        reconciled.append(settings)
+        return RECONCILED
+
+    monkeypatch.setattr(worker.dispatch_sweep, "sweep", failing)
+    monkeypatch.setattr(worker.reconcile, "sweep", fake_reconcile)
+
+    with pytest.raises(RuntimeError):
+        worker.dispatch(SCHEDULED_EVENT, f"{FUNCTION_ARN}:vcs-run-reconcile", settings=settings)
+    assert reconciled == [settings]
 
 
 def test_the_schedule_and_the_batches_never_cross(monkeypatch: pytest.MonkeyPatch) -> None:

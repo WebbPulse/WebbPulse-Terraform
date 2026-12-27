@@ -22,6 +22,7 @@ REGISTRY: Final = "registry"
 NOTIFICATION_CONFIGURATIONS: Final = "notification-configurations"
 PROJECTS: Final = "projects"
 AUDIT: Final = "audit"
+POLICY_SETS: Final = "policy-sets"
 
 WORKSPACES_BY_NAME_INDEX: Final = "by_name"
 """The GSI enforcing one workspace per name, and resolving a name to a workspace."""
@@ -65,6 +66,9 @@ AUDIT_TARGET_INDEX: Final = "target_key-event_id-index"
 
 AUDIT_TTL_ATTRIBUTE: Final = "expires_at"
 """The epoch seconds attribute DynamoDB expires an audit event on. Terraform enables it."""
+
+POLICY_SETS_BY_VERSION_INDEX: Final = "by_version"
+"""The GSI resolving a policy set version id to its row, which only version rows carry."""
 
 SEMAPHORE_RUN_ID: Final = "run-semaphore"
 """The runs table row holding the environment-wide concurrency count.
@@ -153,6 +157,12 @@ TABLE_SPECS: Final[dict[str, TableSpec]] = {
         gsis=(IndexSpec(AUDIT_TARGET_INDEX, KeyAttribute("target_key"), KeyAttribute("event_id")),),
         ttl_attribute=AUDIT_TTL_ATTRIBUTE,
     ),
+    POLICY_SETS: TableSpec(
+        logical_name=POLICY_SETS,
+        partition_key=KeyAttribute("pk"),
+        sort_key=KeyAttribute("sk"),
+        gsis=(IndexSpec(POLICY_SETS_BY_VERSION_INDEX, KeyAttribute("policy_set_version_id")),),
+    ),
 }
 """Every table's keys, indexes and TTL, keyed by logical name.
 
@@ -171,6 +181,7 @@ ALL_TABLES: Final = (
     NOTIFICATION_CONFIGURATIONS,
     PROJECTS,
     AUDIT,
+    POLICY_SETS,
 )
 """Every logical table, in creation order. The suite and the local script walk it."""
 

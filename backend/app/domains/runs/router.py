@@ -16,6 +16,7 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Path, Query, Request, status
 from webbpulse.identity.claims import AuthorizerClaims
+from webbpulse.identity.scopes import claims_scopes
 
 from app.common import audit, provenance
 from app.common.core.auth import (
@@ -148,6 +149,7 @@ def create_run(
             payload.model_dump(),
             actor=actor_from_claims(current),
             created_by=provenance.from_request(request, current),
+            may_apply=RUNS_APPLY in claims_scopes(current),
         )
     except workspace_reads.WorkspaceNotFoundError as error:
         msg = "No such workspace."
