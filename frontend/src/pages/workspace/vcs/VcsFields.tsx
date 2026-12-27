@@ -1,8 +1,9 @@
 /** The branch, working directory and trigger settings of a connected repository. */
 
+import { Field } from '@webbpulse/ui';
 import { useId } from 'react';
 
-import { Field, INPUT_CLASS } from '../../../components';
+import { INPUT_CLASS } from '../../../components';
 import type { VcsSettings } from './vcsSettings';
 
 /** Props for {@link VcsFields}. */
@@ -15,7 +16,13 @@ export interface VcsFieldsProps {
   currentBranch?: string | null;
 }
 
-/** What an empty branch field means, said beside it. */
+/**
+ * What an empty branch field means, said beside it.
+ *
+ * @param defaultBranch - The default branch.
+ * @param currentBranch - The current branch.
+ * @returns What an empty branch field means, said beside it.
+ */
 function branchHint(
   defaultBranch: string | null,
   currentBranch: string | null
@@ -30,7 +37,11 @@ function branchHint(
   return `${lead} Leave empty for the repository's default branch.`;
 }
 
-/** The fields under a picked repository. */
+/**
+ * The fields under a picked repository.
+ *
+ * @returns The fields under a picked repository.
+ */
 export function VcsFields({
   value,
   onChange,

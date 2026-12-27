@@ -1,8 +1,9 @@
 """Revoked run-scoped keys carry the TTL that removes them, and agent keys never do."""
 
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 import boto3
+import pytest
 from webbpulse.identity.api_keys import mint
 
 from app.common.core.auth import (
@@ -17,6 +18,7 @@ from app.common.db.tables import RUNS, local_table_name
 from app.domains.runs import service as runs_service
 from scripts.backfill_run_key_ttl import backfill
 from tests.conftest import ENVIRONMENT, REGION, TABLE_PREFIX
+from tests.domains.runs.aws_calls import recorded_operations, writes
 
 
 def api_keys_table():
@@ -40,12 +42,13 @@ def mint_hash(user_id: str, *, expires_at: datetime | None = None) -> str:
     ).record.key_hash
 
 
-def test_a_terminal_transition_stamps_the_run_token_ttl(runner_client, created_run):
+@pytest.mark.usefixtures("runner_client")
+def test_a_terminal_transition_stamps_the_run_token_ttl(created_run):
     """The token a finished run held is revoked and scheduled for deletion a day later."""
     run_id = created_run["run_id"]
     runs_table = boto3.resource("dynamodb", region_name=REGION).Table(local_table_name(RUNS, ENVIRONMENT))
     key_hash = str(runs_table.get_item(Key={"run_id": run_id}).get("Item", {})["run_token_hash"])
-    before = datetime.now(timezone.utc)
+    before = datetime.now(UTC)
 
     runs_service.finish_run(run_id, "applied")
 
@@ -53,7 +56,7 @@ def test_a_terminal_transition_stamps_the_run_token_ttl(runner_client, created_r
     assert row["revoked_at"]
     purge_at = int(row[RUN_KEY_TTL_ATTRIBUTE])
     assert int((before + RUN_KEY_RETENTION).timestamp()) <= purge_at
-    assert purge_at <= int((datetime.now(timezone.utc) + RUN_KEY_RETENTION).timestamp())
+    assert purge_at <= int((datetime.now(UTC) + RUN_KEY_RETENTION).timestamp())
 
 
 def test_revoke_run_key_leaves_agent_keys_without_a_ttl():
@@ -78,7 +81,7 @@ def test_revoke_run_key_stamps_an_already_revoked_key_and_creates_nothing():
 
 def test_backfill_stamps_dead_run_keys_only():
     """Revoked and expired run keys get a TTL from when they died; live and agent keys do not."""
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     revoked = mint_hash("run-01J00000000000000000000001")
     revoked_at = now - timedelta(days=10)
     api_key_store().revoke(revoked, revoked_at=revoked_at.isoformat())
@@ -89,19 +92,24 @@ def test_backfill_stamps_dead_run_keys_only():
     api_key_store().revoke(agent)
     table = api_keys_table()
 
-    dry = backfill(table, now=now)
+    with recorded_operations(table.meta.client) as operations:
+        dry = backfill(table, now=now)
+    assert "Scan" in operations
+    assert writes(operations) == []
     assert dry["eligible"] == 2
     assert dry["updated"] == 0
     assert RUN_KEY_TTL_ATTRIBUTE not in stored_key(revoked)
 
     after = None
     updated = 0
-    for _ in range(10):
-        result = backfill(table, write=True, page_size=1, max_pages=1, after=after, now=now)
-        updated += result["updated"]
-        after = result["next_after"]
-        if after is None:
-            break
+    with recorded_operations(table.meta.client) as operations:
+        for _ in range(10):
+            result = backfill(table, write=True, page_size=1, max_pages=1, after=after, now=now)
+            updated += result["updated"]
+            after = result["next_after"]
+            if after is None:
+                break
+    assert writes(operations) == ["UpdateItem", "UpdateItem"]
     assert after is None
     assert updated == 2
     assert int(stored_key(revoked)[RUN_KEY_TTL_ATTRIBUTE]) == int((revoked_at + RUN_KEY_RETENTION).timestamp())

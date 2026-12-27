@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 import boto3
 import pytest
@@ -25,7 +25,7 @@ BASE = "/api/v1/workspaces"
 
 
 @pytest.fixture(autouse=True)
-def _versioned_state_bucket(aws_environment) -> None:
+def _versioned_state_bucket(aws_environment) -> None:  # noqa: ARG001
     """Turn on object versioning for the state bucket, as the stack does."""
     boto3.client("s3", region_name=REGION).put_bucket_versioning(
         Bucket=STATE_BUCKET,
@@ -63,7 +63,7 @@ def _run_token(auth_client, workspace_id: str, grant: list[str]) -> str:
         tenant_id=RUN_TOKEN_TENANT,
         scopes=effective_run_api_scopes({"run_api_token_scopes": grant}),
         name="api token",
-        expires_at=datetime.now(timezone.utc) + timedelta(hours=1),
+        expires_at=datetime.now(UTC) + timedelta(hours=1),
         store=api_key_store(),
         kind=RUN_API_TOKEN_KIND,
         metadata={"workspace_id": workspace_id},

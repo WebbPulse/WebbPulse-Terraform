@@ -8,8 +8,7 @@ import shutil
 import stat
 import subprocess
 import threading
-from pathlib import Path
-from typing import Any, Callable
+from typing import TYPE_CHECKING, Any
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -33,19 +32,23 @@ from tests.conftest import (
     make_transport,
 )
 
+if TYPE_CHECKING:
+    from collections.abc import Callable
+    from pathlib import Path
+
 KMS_KEY = "arn:aws:kms:us-west-2:870550636948:key/11111111-2222-3333-4444-555555555555"
 
 STATE_KEYS = VendedCredentials(
     access_key_id="ASIASTATEKEY00000001",
-    secret_access_key="state-secret",
-    session_token="state-token",
+    secret_access_key="state-secret",  # noqa: S106
+    session_token="state-token",  # noqa: S106
     expiration="2026-09-27T13:00:00+00:00",
 )
 
 RUN_KEYS = VendedCredentials(
     access_key_id="ASIARUNROLEKEY000001",
-    secret_access_key="run-secret",
-    session_token="run-token",
+    secret_access_key="run-secret",  # noqa: S106
+    session_token="run-token",  # noqa: S106
     expiration="2026-09-27T12:30:00.123456+00:00",
 )
 
@@ -147,11 +150,11 @@ def test_the_engine_environment_carries_no_other_credential_source() -> None:
     assert TASK_CREDENTIAL_KEYS | VENDED_CREDENTIAL_KEYS <= RUNNER_ONLY_KEYS
     assert environment["AWS_PROFILE"] == RUN_PROFILE
     assert environment["AWS_SHARED_CREDENTIALS_FILE"] == "/aws/credentials"
-    assert environment["PROVIDER_TOKEN"] == "p"
+    assert environment["PROVIDER_TOKEN"] == "p"  # noqa: S105
 
 
+@pytest.mark.usefixtures("aws")
 def test_a_phase_gives_the_engine_the_vended_keys_and_the_state_profile(
-    aws: None,
     run_role_arn: str,
     config_tarball: bytes,
     fake_engine: Callable[..., Path],
@@ -212,9 +215,9 @@ def test_terraform_sends_state_requests_with_the_state_keys_under_the_workspace_
             self.send_header("Content-Length", "0")
             self.end_headers()
 
-        do_GET = do_HEAD = do_PUT = do_DELETE = do_POST = handle_one
+        do_GET = do_HEAD = do_PUT = do_DELETE = do_POST = handle_one  # noqa: N815
 
-        def log_message(self, format: str, *args: Any) -> None:
+        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
             """Stay quiet."""
 
     server = http.server.HTTPServer(("127.0.0.1", 0), S3)

@@ -22,12 +22,16 @@ never reached this consumer.
 from __future__ import annotations
 
 import logging
-from typing import Any, Final, Literal, Mapping
+from typing import TYPE_CHECKING, Any, Final, Literal
 
 from webbpulse.events import deserialize_image
 
-from ....common.composition.settings import Settings
-from .. import reporting
+from app.domains.runs import reporting
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
+
+    from app.common.composition.settings import Settings
 
 _log = logging.getLogger(__name__)
 
@@ -121,7 +125,7 @@ def handle_record(record: Mapping[str, Any], *, settings: Settings | None = None
             _log_drop(record, reason)
             return False
         image = dict(deserialize_image(record, "NewImage"))
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001
         _log.warning(
             "Dropped a runs stream record that could not be read.",
             extra={"event": "runs.report.unreadable", "error_type": type(exc).__name__},

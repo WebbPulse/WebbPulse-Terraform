@@ -9,7 +9,11 @@ export interface ErrorNoticeProps {
   className?: string;
 }
 
-/** An alert carrying the error's message, or nothing when there is no error. */
+/**
+ * An alert carrying the error's message, or nothing when there is no error.
+ *
+ * @returns An alert carrying the error's message, or nothing when there is no error.
+ */
 export function ErrorNotice({
   error,
   className = '',

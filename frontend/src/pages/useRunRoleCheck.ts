@@ -5,6 +5,7 @@ import { invalidateQueries, usePolledQuery } from '@webbpulse/api-client/react';
 import { useQueryAuth } from '@webbpulse/auth/react';
 
 import { api, type RunRoleCheck, type Workspace } from '../api';
+import { contract, isRecord } from '../api/contract';
 import { workspaceKeys } from './workspaceContext';
 
 /** How often the check is read while nothing prompts it sooner. */
@@ -17,12 +18,34 @@ interface RunRoleReading {
 }
 
 /**
+ * Checks a stored reading: the ARN asked about and the check, if any.
+ *
+ * @param value - The value the query holds.
+ * @returns The reading, typed.
+ * @throws TypeError when it is not a reading.
+ */
+function parseRunRoleReading(value: unknown): RunRoleReading {
+  if (!isRecord(value) || typeof value['arn'] !== 'string') {
+    throw new TypeError('Expected a run role reading.');
+  }
+  const check = value['check'];
+  return {
+    arn: value['arn'],
+    check: check === null ? null : contract('RunRoleCheck')(check),
+  };
+}
+
+/**
  * Polls `GET run-role/check` for a workspace that has a role ARN saved.
  *
  * The read never writes, so it can run wherever the account is shown. It is
  * registered under the workspace's `runRoleCheck` key, so a manual check or a
  * run finishing refreshes every mounted reader at once. An answer is returned
  * only while it belongs to the ARN still saved, and a new ARN is read at once.
+ *
+ * @param workspace - The workspace.
+ * @param intervalMs - How often to read the check again, in milliseconds.
+ * @returns The check for the saved role ARN, or null until one arrives.
  */
 export function useRunRoleCheck(
   workspace: Workspace | null,
@@ -31,13 +54,14 @@ export function useRunRoleCheck(
   const auth = useQueryAuth();
   const workspaceId = workspace?.workspace_id ?? '';
   const arn = workspace?.run_role_arn ?? null;
-  const query = usePolledQuery<RunRoleReading>(
+  const query = usePolledQuery(
     async ({ signal }) => {
       const asked = arn ?? '';
       const check = await api.readRunRoleCheck(workspaceId, { signal });
       return { arn: asked, check: check ?? null };
     },
     {
+      parse: parseRunRoleReading,
       intervalMs,
       queryKey: workspaceKeys(workspaceId).runRoleCheck,
       auth,
@@ -62,6 +86,9 @@ export function useRunRoleCheck(
  * verification plan got past AssumeRole. The recording `POST run-role/check`
  * is what makes it the workspace's run role, so it is sent once per staged ARN
  * and every reader of the workspace and the check is refreshed after it.
+ *
+ * @param workspace - The workspace.
+ * @param check - The check to describe.
  */
 export function useSwitchToVerifiedRole(
   workspace: Workspace | null,

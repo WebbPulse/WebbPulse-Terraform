@@ -2,7 +2,12 @@
 
 import type { ConfigVersion } from '../../../api';
 
-/** The newest uploaded configuration version, or null when there is none. */
+/**
+ * The newest uploaded configuration version, or null when there is none.
+ *
+ * @param versions - The versions to show.
+ * @returns The newest uploaded configuration version, or null when there is none.
+ */
 export function latestUploaded(
   versions: readonly ConfigVersion[]
 ): ConfigVersion | null {

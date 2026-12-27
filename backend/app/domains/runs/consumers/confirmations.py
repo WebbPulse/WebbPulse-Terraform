@@ -23,10 +23,13 @@ from __future__ import annotations
 
 import json
 import logging
-from typing import Any, Mapping
+from collections.abc import Mapping
+from typing import TYPE_CHECKING, Any
 
-from ....common.composition.settings import Settings
-from .. import service
+from app.domains.runs import service
+
+if TYPE_CHECKING:
+    from app.common.composition.settings import Settings
 
 _log = logging.getLogger(__name__)
 
@@ -44,7 +47,7 @@ the record fails, which parks the message rather than reviving a finished run.
 """
 
 
-class MalformedConfirmation(Exception):
+class MalformedConfirmationError(Exception):
     """The message body is not a confirmation this consumer can act on."""
 
 
@@ -52,33 +55,39 @@ def parse_body(record: Mapping[str, Any]) -> tuple[str, str]:
     """The run id and task token one queue record carries.
 
     Raises:
-        MalformedConfirmation: The body is not JSON, is not an object, is not a
+        MalformedConfirmationError: The body is not JSON, is not an object, is not a
             `run_confirmation_requested`, or is missing either field. Each is a
             permanent fault, but it still raises so the message parks on the dead
             letter queue instead of vanishing with a task token nobody holds.
     """
     raw = record.get("body")
     if not isinstance(raw, str) or not raw.strip():
-        raise MalformedConfirmation("The record carries no body.")
+        msg = "The record carries no body."
+        raise MalformedConfirmationError(msg)
 
     try:
         body = json.loads(raw)
     except ValueError as error:
-        raise MalformedConfirmation("The body is not JSON.") from error
+        msg = "The body is not JSON."
+        raise MalformedConfirmationError(msg) from error
 
     if not isinstance(body, Mapping):
-        raise MalformedConfirmation("The body is not a JSON object.")
+        msg = "The body is not a JSON object."
+        raise MalformedConfirmationError(msg)
 
     kind = str(body.get("kind", ""))
     if kind != CONFIRMATION_KIND:
-        raise MalformedConfirmation(f"The body is a {kind or 'kindless'} message, not a {CONFIRMATION_KIND}.")
+        msg = f"The body is a {kind or 'kindless'} message, not a {CONFIRMATION_KIND}."
+        raise MalformedConfirmationError(msg)
 
     run_id = str(body.get("run_id", "") or "")
     task_token = str(body.get("task_token", "") or "")
     if not run_id:
-        raise MalformedConfirmation("The body names no run.")
+        msg = "The body names no run."
+        raise MalformedConfirmationError(msg)
     if not task_token:
-        raise MalformedConfirmation("The body carries no task token.")
+        msg = "The body carries no task token."
+        raise MalformedConfirmationError(msg)
     return run_id, task_token
 
 
@@ -91,8 +100,8 @@ def handle_record(record: Mapping[str, Any], *, settings: Settings | None = None
     so a stored token is never retried into the dead letter queue by it.
 
     Raises:
-        MalformedConfirmation: The body is not a usable confirmation.
-        RunNotFound: No such run, or it is no longer awaiting a confirmation.
+        MalformedConfirmationError: The body is not a usable confirmation.
+        RunNotFoundError: No such run, or it is no longer awaiting a confirmation.
     """
     run_id, task_token = parse_body(record)
 
@@ -108,7 +117,7 @@ def handle_record(record: Mapping[str, Any], *, settings: Settings | None = None
     )
     try:
         service.auto_confirm_run(run_id, settings=settings)
-    except Exception:
+    except Exception:  # noqa: BLE001
         _log.exception(
             "Could not decide whether to auto-apply a run, leaving it for a person.",
             extra={"event": "runs.run.auto_apply_failed", "run_id": run_id},
@@ -118,7 +127,7 @@ def handle_record(record: Mapping[str, Any], *, settings: Settings | None = None
 __all__ = [
     "CONFIRMATION_KIND",
     "STORABLE_STATUSES",
-    "MalformedConfirmation",
+    "MalformedConfirmationError",
     "handle_record",
     "parse_body",
 ]

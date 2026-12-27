@@ -45,4 +45,12 @@ external_run_role_arns = [
   "arn:aws:iam::860922940110:role/Watchlamp-Terraform-Plan",
   "arn:aws:iam::774098480052:role/Watchlamp-staging-Terraform",
   "arn:aws:iam::774098480052:role/Watchlamp-staging-Terraform-Plan",
+  "arn:aws:iam::747730630105:role/Flagvane-Terraform",
+  "arn:aws:iam::747730630105:role/Flagvane-Terraform-Plan",
+  "arn:aws:iam::564612156413:role/Flagvane-staging-Terraform",
+  "arn:aws:iam::564612156413:role/Flagvane-staging-Terraform-Plan",
+  "arn:aws:iam::488386929690:role/WebbPulse-Platform-GitHub-Terraform",
+  "arn:aws:iam::488386929690:role/WebbPulse-Platform-GitHub-Terraform-Plan",
+  "arn:aws:iam::147741822161:role/Standupless-Stripe-Terraform",
+  "arn:aws:iam::212598081999:role/Standupless-Stripe-staging-Terraform",
 ]

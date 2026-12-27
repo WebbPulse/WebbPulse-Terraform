@@ -6,9 +6,12 @@ arrive through `webbpulse.log_context`, so a call site adds fields with `extra=`
 
 from __future__ import annotations
 
-import logging
+from typing import TYPE_CHECKING
 
 from webbpulse.logging import configure_logging, get_logger
+
+if TYPE_CHECKING:
+    import logging
 
 __all__ = ["configure_logging", "get_logger", "logger"]
 

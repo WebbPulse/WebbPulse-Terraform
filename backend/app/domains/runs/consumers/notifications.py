@@ -13,14 +13,17 @@ from __future__ import annotations
 
 import json
 import logging
-from typing import Any, Mapping
+from typing import TYPE_CHECKING, Any
 
 from webbpulse.events import deserialize_image
 
-from ....common.composition.settings import Settings, get_settings
-from ....common.db.tables import RUNS_COLLECTION
-from ....common.notifications import delivery
-from ....common.notifications.triggers import trigger_for
+from app.common.composition.settings import Settings, get_settings
+from app.common.db.tables import RUNS_COLLECTION
+from app.common.notifications import delivery
+from app.common.notifications.triggers import trigger_for
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
 
 _log = logging.getLogger(__name__)
 
@@ -64,7 +67,7 @@ def handle_record(record: Mapping[str, Any], *, settings: Settings | None = None
             settings=resolved,
         )
         delivery.enqueue(messages, settings=resolved)
-    except Exception:
+    except Exception:  # noqa: BLE001
         _log.exception(
             "Queueing run notifications failed; the transition sends none.",
             extra={"event": "runs.notifications.enqueue_failed"},

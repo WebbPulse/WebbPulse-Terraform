@@ -18,19 +18,18 @@ successor would outlive every revocation of it.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, Final
+from typing import Annotated, Any, Final
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Request, status
 from webbpulse.audit import AuditTarget
+from webbpulse.identity.claims import AuthorizerClaims
 from webbpulse.identity.scopes import is_api_key_actor
 
-from ...common import audit
-from ...common.core.auth import claims, recent_auth
+from app.common import audit
+from app.common.core.auth import claims, recent_auth
+
 from . import api_keys_service as service
 from .schemas.api_key import ApiKey, ApiKeyCreate, ApiKeyCreated, ApiKeyList
-
-if TYPE_CHECKING:  # pragma: no cover
-    from webbpulse.identity.claims import AuthorizerClaims
 
 ADMIN_ROLE: Final = "admin"
 """The role that may revoke another person's key. The same string the identity
@@ -67,7 +66,7 @@ def _forbidden(message: str, code: str) -> HTTPException:
     return HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail={"message": message, "error_code": code})
 
 
-def _caller(current: "AuthorizerClaims") -> tuple[str, tuple[str, ...], bool]:
+def _caller(current: AuthorizerClaims) -> tuple[str, tuple[str, ...], bool]:
     """This request's subject, scopes and admin flag, or a 401 when there is no subject.
 
     A claims object with no `sub` cannot own a key, and minting one under an empty
@@ -91,7 +90,7 @@ def _caller(current: "AuthorizerClaims") -> tuple[str, tuple[str, ...], bool]:
     status_code=status.HTTP_201_CREATED,
 )
 def create_api_key(
-    request: Request, payload: ApiKeyCreate, current: "AuthorizerClaims" = Depends(recent_auth)
+    request: Request, payload: ApiKeyCreate, current: Annotated[AuthorizerClaims, Depends(recent_auth)]
 ) -> dict[str, Any]:
     """Mint one key and return its plaintext, once.
 
@@ -104,7 +103,8 @@ def create_api_key(
     survive being revoked.
     """
     if is_api_key_actor(current):
-        raise _forbidden("An API key may not mint another API key.", KEY_ACTOR_CODE)
+        msg = "An API key may not mint another API key."
+        raise _forbidden(msg, KEY_ACTOR_CODE)
 
     user_id, held, _ = _caller(current)
     try:
@@ -116,14 +116,15 @@ def create_api_key(
             expires_at=payload.expires_at,
             no_expiry=payload.no_expiry,
         )
-    except service.ScopesExceeded as error:
+    except service.ScopesExceededError as error:
+        msg = f"A key cannot carry scopes you do not hold: {', '.join(error.excess)}."
         raise _forbidden(
-            f"A key cannot carry scopes you do not hold: {', '.join(error.excess)}.",
+            msg,
             SCOPES_EXCEEDED_CODE,
         ) from error
-    except service.ExpiryOutOfRange as error:
+    except service.ExpiryOutOfRangeError as error:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(error)) from error
-    except service.TooManyKeys as error:
+    except service.TooManyKeysError as error:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail={"message": str(error), "error_code": KEY_LIMIT_CODE},
@@ -144,7 +145,7 @@ def create_api_key(
 
 
 @router.get("/api-keys", response_model=ApiKeyList)
-def list_api_keys(current: "AuthorizerClaims" = Depends(claims)) -> dict[str, Any]:
+def list_api_keys(current: Annotated[AuthorizerClaims, Depends(claims)]) -> dict[str, Any]:
     """The caller's own keys, newest first. Never a plaintext.
 
     Revoked and expired keys stay in the list so a person can recognise one they
@@ -157,7 +158,7 @@ def list_api_keys(current: "AuthorizerClaims" = Depends(claims)) -> dict[str, An
 
 @router.delete("/api-keys/{key_id}", response_model=ApiKey)
 def revoke_api_key(
-    request: Request, key_id: str = KeyId, current: "AuthorizerClaims" = Depends(recent_auth)
+    request: Request, *, key_id: str = KeyId, current: Annotated[AuthorizerClaims, Depends(recent_auth)]
 ) -> dict[str, Any]:
     """Revoke one key, taking effect on the caller's next request.
 
@@ -171,7 +172,7 @@ def revoke_api_key(
     user_id, _, is_admin = _caller(current)
     try:
         revoked = service.revoke_key(key_id, user_id=user_id, is_admin=is_admin)
-    except service.KeyNotFound as error:
+    except service.KeyNotFoundError as error:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="No such API key.") from error
     audit.record(
         audit.API_KEY_REVOKED,

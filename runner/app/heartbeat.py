@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import sys
 import threading
-from types import TracebackType
-from typing import Callable
+from typing import TYPE_CHECKING, Self
 
-from app.api import ApiError, HeartbeatRefused
+from app.api import ApiError, HeartbeatRefusedError
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+    from types import TracebackType
 
 
 class Heartbeat:
@@ -24,6 +27,7 @@ class Heartbeat:
         interval: float,
         on_refused: Callable[[str], None],
     ) -> None:
+        """Call `beat` every `interval` seconds, handing a refusal to `on_refused`."""
         self._beat = beat
         self._interval = interval
         self._on_refused = on_refused
@@ -35,12 +39,12 @@ class Heartbeat:
         while not self._stopped.wait(self._interval):
             try:
                 self._beat()
-            except HeartbeatRefused as refusal:
-                print(f"heartbeat refused, stopping the phase: {refusal}", file=sys.stderr, flush=True)
+            except HeartbeatRefusedError as refusal:
+                print(f"heartbeat refused, stopping the phase: {refusal}", file=sys.stderr, flush=True)  # noqa: T201
                 self._on_refused(str(refusal))
                 return
             except ApiError as error:
-                print(f"heartbeat not delivered: {error}", file=sys.stderr, flush=True)
+                print(f"heartbeat not delivered: {error}", file=sys.stderr, flush=True)  # noqa: T201
                 continue
             self.beats += 1
 
@@ -54,7 +58,8 @@ class Heartbeat:
         if self._thread.is_alive():
             self._thread.join(timeout=self._interval + 5)
 
-    def __enter__(self) -> Heartbeat:
+    def __enter__(self) -> Self:
+        """Start the heartbeat and return it."""
         self.start()
         return self
 
@@ -64,4 +69,5 @@ class Heartbeat:
         exc: BaseException | None,
         traceback: TracebackType | None,
     ) -> None:
+        """Stop the heartbeat, letting any exception propagate."""
         self.stop()

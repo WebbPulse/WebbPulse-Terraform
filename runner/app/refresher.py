@@ -4,22 +4,26 @@ from __future__ import annotations
 
 import sys
 import threading
-from datetime import datetime, timedelta, timezone
-from types import TracebackType
-from typing import Callable
+from datetime import UTC, datetime, timedelta
+from typing import TYPE_CHECKING, Self
 
-from app.api import ApiError, CredentialsRefused
-from app.credential_files import CredentialFiles
-from app.logs import Redactor
-from app.models import RefreshedCredentials
-from app.workload_identity import WorkloadIdentityFiles
+from app.api import ApiError, CredentialsRefusedError
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+    from types import TracebackType
+
+    from app.credential_files import CredentialFiles
+    from app.logs import Redactor
+    from app.models import RefreshedCredentials
+    from app.workload_identity import WorkloadIdentityFiles
 
 REFRESH_LEAD_SECONDS = 600
 """How long before the earlier session expires the runner asks for new ones."""
 
 
 def _now() -> datetime:
-    return datetime.now(timezone.utc)
+    return datetime.now(UTC)
 
 
 class CredentialRefresher:
@@ -32,7 +36,7 @@ class CredentialRefresher:
     which the heartbeat acts on, so refreshing simply stops.
     """
 
-    def __init__(
+    def __init__(  # noqa: PLR0913
         self,
         refresh: Callable[[], RefreshedCredentials],
         files: CredentialFiles,
@@ -44,6 +48,7 @@ class CredentialRefresher:
         clock: Callable[[], datetime] = _now,
         identity: WorkloadIdentityFiles | None = None,
     ) -> None:
+        """Write fresh credentials from `refresh` into `files` every `interval` seconds, reporting failures."""
         self._refresh = refresh
         self._files = files
         self._identity = identity
@@ -71,7 +76,7 @@ class CredentialRefresher:
         """Refresh now, returning False once the control plane has refused."""
         try:
             refreshed = self._refresh()
-        except CredentialsRefused as refusal:
+        except CredentialsRefusedError as refusal:
             self._report(f"credential refresh refused, keeping the current keys: {refusal}")
             return False
         except ApiError as error:
@@ -94,8 +99,8 @@ class CredentialRefresher:
             try:
                 if not self.refresh_once():
                     return
-            except Exception as error:
-                print(f"credential refresh failed: {type(error).__name__}", file=sys.stderr, flush=True)
+            except Exception as error:  # noqa: BLE001
+                print(f"credential refresh failed: {type(error).__name__}", file=sys.stderr, flush=True)  # noqa: T201
 
     def start(self) -> None:
         """Begin checking."""
@@ -107,7 +112,8 @@ class CredentialRefresher:
         if self._thread.is_alive():
             self._thread.join(timeout=self._interval + 30)
 
-    def __enter__(self) -> CredentialRefresher:
+    def __enter__(self) -> Self:
+        """Start the credential refresher and return it."""
         self.start()
         return self
 
@@ -117,4 +123,5 @@ class CredentialRefresher:
         exc: BaseException | None,
         traceback: TracebackType | None,
     ) -> None:
+        """Stop the credential refresher, letting any exception propagate."""
         self.stop()

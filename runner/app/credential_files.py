@@ -21,11 +21,14 @@ import json
 import os
 import shlex
 import tempfile
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from app.isolation import share
-from app.models import VendedCredentials
+
+if TYPE_CHECKING:
+    from app.models import VendedCredentials
 
 RUN_PROFILE = "webbpulse-run"
 """The profile the providers read through `AWS_PROFILE`."""
@@ -46,8 +49,8 @@ def parse_expiration(value: str) -> datetime | None:
     except ValueError:
         return None
     if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=timezone.utc)
-    return parsed.astimezone(timezone.utc)
+        parsed = parsed.replace(tzinfo=UTC)
+    return parsed.astimezone(UTC)
 
 
 def process_document(credentials: VendedCredentials, margin_seconds: int = EXPIRY_MARGIN_SECONDS) -> dict[str, object]:
@@ -82,9 +85,9 @@ def write_private(path: Path, body: str, group: int | None = None) -> None:
     try:
         with os.fdopen(descriptor, "w") as handle:
             handle.write(body)
-        os.chmod(temporary, 0o600)
+        Path(temporary).chmod(0o600)
         share(Path(temporary), group)
-        os.replace(temporary, path)
+        Path(temporary).replace(path)
     except BaseException:
         Path(temporary).unlink(missing_ok=True)
         raise
@@ -98,6 +101,7 @@ class CredentialFiles:
     """
 
     def __init__(self, directory: Path, margin_seconds: int = EXPIRY_MARGIN_SECONDS, group: int | None = None) -> None:
+        """Keep the files in `directory`, refreshed `margin_seconds` before expiry and shared with `group`."""
         self.directory = directory
         self._margin_seconds = margin_seconds
         self._group = group

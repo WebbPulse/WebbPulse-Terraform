@@ -12,7 +12,7 @@ from __future__ import annotations
 import io
 import tarfile
 from pathlib import Path
-from typing import Any, Callable
+from typing import TYPE_CHECKING, Any
 
 import httpx
 import pytest
@@ -27,6 +27,9 @@ from test_product_flows import (
     _require_status,
     _wait_for,
 )
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 CONFIGURATION = Path(__file__).resolve().parent / "workdir_carry"
 FILES = ("main.tf", "bundle/main.tf", "bundle/handler.js.tftpl")

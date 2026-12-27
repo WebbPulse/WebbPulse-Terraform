@@ -10,10 +10,13 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
+from typing import TYPE_CHECKING
 
-import pytest
 from webbpulse.dynamodb import TABLE_PREFIX_ENV
 from webbpulse.ratelimit import RATE_LIMIT_TABLE, RateLimiter
+
+if TYPE_CHECKING:
+    import pytest
 
 TERRAFORM = Path(__file__).resolve().parents[3] / "terraform"
 

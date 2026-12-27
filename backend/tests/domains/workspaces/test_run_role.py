@@ -7,6 +7,7 @@ result leave behind, and the end to end cases drive a real run through the API.
 
 from typing import Any
 
+import boto3
 import pytest
 from webbpulse.dynamodb import new_ulid
 
@@ -86,7 +87,8 @@ def test_create_still_rejects_a_too_short_run_role(auth_client):
     assert response.status_code == 422
 
 
-def test_every_workspace_response_carries_the_run_role_setup(auth_client, workspace):
+@pytest.mark.usefixtures("auth_client")
+def test_every_workspace_response_carries_the_run_role_setup(workspace):
     """The three values needed to build the role ride on the create response."""
     setup = workspace["run_role_setup"]
     assert setup["principal_arns"] == [RUN_CREDENTIALS_ROLE_ARN]
@@ -237,7 +239,6 @@ def test_the_check_answers_the_same_keys_either_way(auth_client, workspace, seed
 
 def test_the_check_never_calls_sts(auth_client, workspace, seed_run, monkeypatch):
     """The API holds no path into the account the role lives in."""
-    import boto3
 
     real_client: Any = boto3.client
 

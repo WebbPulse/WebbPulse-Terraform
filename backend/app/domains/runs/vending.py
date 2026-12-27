@@ -45,14 +45,25 @@ import json
 import logging
 import time
 import uuid
-from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any, Final
+from typing import TYPE_CHECKING, Any, Final
 
-from ...common.composition.settings import Settings
-from ...common.runs import session_policy
-from ...common.tfe.resources import ORGANIZATION
-from .schemas.run import Phase
+import boto3
+from botocore.exceptions import ClientError
+
+from app.common.runs import session_policy
+from app.common.tfe.resources import ORGANIZATION
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping, Sequence
+
+    from mypy_boto3_kms.client import KMSClient
+    from mypy_boto3_sts.client import STSClient
+    from mypy_boto3_sts.type_defs import AssumeRoleResponseTypeDef, TagTypeDef
+
+    from app.common.composition.settings import Settings
+
+    from .schemas.run import Phase
 
 VENDING_SESSION_NAME: Final = "webbpulse-terraform-vending"
 """The session name the runs function holds the vending role under."""
@@ -60,23 +71,23 @@ VENDING_SESSION_NAME: Final = "webbpulse-terraform-vending"
 _log = logging.getLogger(__name__)
 
 
-class VendingUnavailable(Exception):
+class VendingUnavailableError(Exception):
     """This deployment names no vending or state role, so no phase can get credentials."""
 
 
-class RunRoleAssumeFailed(Exception):
+class RunRoleAssumeFailedError(Exception):
     """The workspace's run role refused the vending role, which is the run role check's failure."""
 
 
-class StateCredentialsFailed(Exception):
+class StateCredentialsFailedError(Exception):
     """The state role could not be assumed, which is a fault in this deployment, not the workspace's."""
 
 
-class WorkloadIdentityMisconfigured(Exception):
+class WorkloadIdentityMisconfiguredError(Exception):
     """The workspace asks for Google or Azure workload identity without what that needs."""
 
 
-class WorkloadIdentityUnavailable(VendingUnavailable):
+class WorkloadIdentityUnavailableError(VendingUnavailableError):
     """This deployment has no OIDC issuer, or its signing key refused, so no token can be minted."""
 
 
@@ -99,7 +110,7 @@ class VendedCredentials:
         }
 
 
-def _credentials(response: dict[str, Any]) -> VendedCredentials:
+def _credentials(response: AssumeRoleResponseTypeDef) -> VendedCredentials:
     """The keys an `AssumeRole` response carries."""
     raw = response["Credentials"]
     expiration = raw.get("Expiration")
@@ -111,10 +122,8 @@ def _credentials(response: dict[str, Any]) -> VendedCredentials:
     )
 
 
-def _sts(settings: Settings, credentials: VendedCredentials | None = None) -> Any:
+def _sts(settings: Settings, credentials: VendedCredentials | None = None) -> STSClient:
     """An STS client, as the function's own role or as the given session. Imported late."""
-    import boto3
-
     region = settings.AWS_REGION_NAME or None
     if credentials is None:
         return boto3.client("sts", region_name=region)
@@ -129,8 +138,6 @@ def _sts(settings: Settings, credentials: VendedCredentials | None = None) -> An
 
 def _error_text(error: Exception) -> str:
     """A botocore failure as its code and message, which carry no key material."""
-    from botocore.exceptions import ClientError
-
     if isinstance(error, ClientError):
         detail = error.response.get("Error", {})
         return f"{detail.get('Code', 'ClientError')}: {detail.get('Message', '')}".strip()
@@ -152,7 +159,7 @@ def run_role_session_name(run_id: str, phase: Phase, workspace_name: str) -> str
     return f"{session_name(run_id, phase)}@{workspace_name}"[:64]
 
 
-def run_role_request(
+def run_role_request(  # noqa: PLR0913
     role_arn: str,
     workspace_id: str,
     run_id: str,
@@ -169,7 +176,7 @@ def run_role_request(
     `organization_id` bounds any organization wide reader role in `plan_assume_role_arns`.
 
     Raises:
-        session_policy.OrganizationIdRequired: A plan names an organization wide reader role and
+        session_policy.OrganizationIdRequiredError: A plan names an organization wide reader role and
             `organization_id` is unset.
     """
     policy = session_policy.for_phase(
@@ -188,7 +195,7 @@ def run_role_request(
     return request
 
 
-def session_tags(workspace_id: str, phase: Phase, project_id: str) -> list[dict[str, str]]:
+def session_tags(workspace_id: str, phase: Phase, project_id: str) -> list[TagTypeDef]:
     """The session tags of a run role or plan role session, which trusts may require."""
     tags = {"run_phase": phase, "organization": ORGANIZATION, "project": project_id, "workspace": workspace_id}
     return [{"Key": key, "Value": value} for key, value in tags.items() if value]
@@ -206,7 +213,7 @@ def state_role_request(workspace_id: str, run_id: str, phase: Phase, *, settings
     }
 
 
-def vend(
+def vend(  # noqa: PLR0913
     *,
     role_arn: str,
     workspace_id: str,
@@ -230,16 +237,18 @@ def vend(
     is bounded to `settings.ORGANIZATION_ID`.
 
     Raises:
-        VendingUnavailable: No vending or state role is configured.
-        RunRoleAssumeFailed: The workspace's run role is unset, the role the phase
+        VendingUnavailableError: No vending or state role is configured.
+        RunRoleAssumeFailedError: The workspace's run role is unset, the role the phase
             assumes refused the vending role, or a plan names an organization wide
             reader role with no organization id configured.
-        StateCredentialsFailed: The vending role could not reach the state role.
+        StateCredentialsFailedError: The vending role could not reach the state role.
     """
     if not settings.RUN_CREDENTIALS_ROLE_ARN or not settings.RUN_STATE_ROLE_ARN:
-        raise VendingUnavailable("RUN_CREDENTIALS_ROLE_ARN and RUN_STATE_ROLE_ARN must both be set")
+        msg = "RUN_CREDENTIALS_ROLE_ARN and RUN_STATE_ROLE_ARN must both be set"
+        raise VendingUnavailableError(msg)
     if not role_arn:
-        raise RunRoleAssumeFailed("The workspace has no run role.")
+        msg = "The workspace has no run role."
+        raise RunRoleAssumeFailedError(msg)
     try:
         vending = _credentials(
             _sts(settings).assume_role(
@@ -249,7 +258,8 @@ def vend(
             )
         )
     except Exception as error:
-        raise VendingUnavailable(f"the vending role could not be assumed: {_error_text(error)}") from error
+        msg = f"the vending role could not be assumed: {_error_text(error)}"
+        raise VendingUnavailableError(msg) from error
     client = _sts(settings, vending)
     separate = phase == "plan" and bool(plan_role_arn)
     try:
@@ -264,20 +274,23 @@ def vend(
             plan_secret_arns=plan_secret_arns,
             organization_id=settings.ORGANIZATION_ID,
         )
-    except session_policy.OrganizationIdRequired as error:
-        raise RunRoleAssumeFailed(
+    except session_policy.OrganizationIdRequiredError as error:
+        msg = (
             "The workspace names an organization wide reader role, but the control plane has no ORGANIZATION_ID "
             "to bound it to."
-        ) from error
+        )
+        raise RunRoleAssumeFailedError(msg) from error
     try:
         provider = _credentials(client.assume_role(**request, Tags=session_tags(workspace_id, phase, project_id)))
     except Exception as error:
         refused = "assume plan role failed" if separate else "assume role failed"
-        raise RunRoleAssumeFailed(f"{refused}: {_error_text(error)}") from error
+        msg = f"{refused}: {_error_text(error)}"
+        raise RunRoleAssumeFailedError(msg) from error
     try:
         state = _credentials(client.assume_role(**state_role_request(workspace_id, run_id, phase, settings=settings)))
     except Exception as error:
-        raise StateCredentialsFailed(f"the state role could not be assumed: {_error_text(error)}") from error
+        msg = f"the state role could not be assumed: {_error_text(error)}"
+        raise StateCredentialsFailedError(msg) from error
     _log.info(
         "Vended a run phase its credentials.",
         extra={"event": "runs.credentials.vended", "run_id": run_id, "phase": phase, "workspace_id": workspace_id},
@@ -327,7 +340,7 @@ def key_id(key_arn: str) -> str:
     return key_arn.rsplit("/", 1)[-1]
 
 
-def workload_identity_claims(
+def workload_identity_claims(  # noqa: PLR0913
     *,
     issuer: str,
     audience: str,
@@ -353,14 +366,12 @@ def workload_identity_claims(
     }
 
 
-def _kms(settings: Settings) -> Any:
+def _kms(settings: Settings) -> KMSClient:
     """A KMS client as the function's own role. Imported late."""
-    import boto3
-
     return boto3.client("kms", region_name=settings.AWS_REGION_NAME or None)
 
 
-def sign_token(claims: Mapping[str, Any], *, key_arn: str, kms: Any) -> str:
+def sign_token(claims: Mapping[str, Any], *, key_arn: str, kms: KMSClient) -> str:
     """A compact RS256 JWT over `claims`, signed by KMS so the private key never leaves it."""
     header = {"alg": "RS256", "kid": key_id(key_arn), "typ": "JWT"}
     signing_input = f"{_json_part(header)}.{_json_part(claims)}"
@@ -377,15 +388,14 @@ def _requested(environment: Mapping[str, str], phase: Phase) -> dict[str, dict[s
     """What each requested cloud needs besides its token, checked before anything is signed.
 
     Raises:
-        WorkloadIdentityMisconfigured: A requested cloud lacks its provider or client id.
+        WorkloadIdentityMisconfiguredError: A requested cloud lacks its provider or client id.
     """
     wanted: dict[str, dict[str, str]] = {}
     if _flag(environment, "TFC_GCP_PROVIDER_AUTH"):
         provider_name = environment.get("TFC_GCP_WORKLOAD_PROVIDER_NAME", "").strip().strip("/")
         if not provider_name:
-            raise WorkloadIdentityMisconfigured(
-                "TFC_GCP_PROVIDER_AUTH is true but TFC_GCP_WORKLOAD_PROVIDER_NAME is not set."
-            )
+            msg = "TFC_GCP_PROVIDER_AUTH is true but TFC_GCP_WORKLOAD_PROVIDER_NAME is not set."
+            raise WorkloadIdentityMisconfiguredError(msg)
         provider_audience = f"{GCP_AUDIENCE_PREFIX}{provider_name}"
         wanted["gcp"] = {
             "token_audience": environment.get("TFC_GCP_WORKLOAD_IDENTITY_AUDIENCE", "").strip() or provider_audience,
@@ -395,10 +405,11 @@ def _requested(environment: Mapping[str, str], phase: Phase) -> dict[str, dict[s
     if _flag(environment, "TFC_AZURE_PROVIDER_AUTH"):
         client_id = _phase_value(environment, "AZURE", "CLIENT_ID", phase)
         if not client_id:
-            raise WorkloadIdentityMisconfigured(
+            msg = (
                 f"TFC_AZURE_PROVIDER_AUTH is true but neither TFC_AZURE_RUN_CLIENT_ID nor "
                 f"TFC_AZURE_{phase.upper()}_CLIENT_ID is set."
             )
+            raise WorkloadIdentityMisconfiguredError(msg)
         wanted["azure"] = {
             "token_audience": environment.get("TFC_AZURE_WORKLOAD_IDENTITY_AUDIENCE", "").strip()
             or AZURE_DEFAULT_AUDIENCE,
@@ -407,7 +418,7 @@ def _requested(environment: Mapping[str, str], phase: Phase) -> dict[str, dict[s
     return wanted
 
 
-def mint_workload_identity(
+def mint_workload_identity(  # noqa: PLR0913
     *,
     environment: Mapping[str, str],
     workspace_id: str,
@@ -416,7 +427,7 @@ def mint_workload_identity(
     phase: Phase,
     settings: Settings,
     now: int | None = None,
-    kms: Any = None,
+    kms: KMSClient | None = None,
 ) -> dict[str, dict[str, str]] | None:
     """One phase's Google and Azure identity tokens, for the clouds the workspace asks for.
 
@@ -426,16 +437,15 @@ def mint_workload_identity(
     about a token is logged.
 
     Raises:
-        WorkloadIdentityMisconfigured: A requested cloud lacks its provider or client id.
-        WorkloadIdentityUnavailable: There is no issuer, or KMS refused to sign.
+        WorkloadIdentityMisconfiguredError: A requested cloud lacks its provider or client id.
+        WorkloadIdentityUnavailableError: There is no issuer, or KMS refused to sign.
     """
     wanted = _requested(environment, phase)
     if not wanted:
         return None
     if not settings.OIDC_ISSUER_URL or not settings.OIDC_SIGNING_KEY_ARN:
-        raise WorkloadIdentityUnavailable(
-            "This control plane has no OIDC issuer, so Google and Azure workload identity are unavailable."
-        )
+        msg = "This control plane has no OIDC issuer, so Google and Azure workload identity are unavailable."
+        raise WorkloadIdentityUnavailableError(msg)
     issued_at = int(time.time()) if now is None else now
     expiration = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(issued_at + WORKLOAD_IDENTITY_LIFETIME_SECONDS))
     client = kms or _kms(settings)
@@ -453,7 +463,8 @@ def mint_workload_identity(
         try:
             token = sign_token(claims, key_arn=settings.OIDC_SIGNING_KEY_ARN, kms=client)
         except Exception as error:
-            raise WorkloadIdentityUnavailable(f"the OIDC signing key could not sign: {_error_text(error)}") from error
+            msg = f"the OIDC signing key could not sign: {_error_text(error)}"
+            raise WorkloadIdentityUnavailableError(msg) from error
         entry = {key: value for key, value in details.items() if key != "token_audience"}
         minted[cloud] = {"token": token, "expiration": expiration, **entry}
     _log.info(
@@ -470,12 +481,12 @@ def mint_workload_identity(
 
 
 __all__ = [
-    "RunRoleAssumeFailed",
-    "StateCredentialsFailed",
+    "RunRoleAssumeFailedError",
+    "StateCredentialsFailedError",
     "VendedCredentials",
-    "VendingUnavailable",
-    "WorkloadIdentityMisconfigured",
-    "WorkloadIdentityUnavailable",
+    "VendingUnavailableError",
+    "WorkloadIdentityMisconfiguredError",
+    "WorkloadIdentityUnavailableError",
     "key_id",
     "mint_workload_identity",
     "run_role_request",

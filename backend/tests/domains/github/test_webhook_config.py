@@ -11,7 +11,7 @@ from app.common.github import loader
 from app.common.github.webhooks import WEBHOOK_PATH
 
 API = "https://api.staging.terraform.example.com"
-SECRET = "hook-secret-from-the-app-secret"
+SECRET = "hook-secret-from-the-app-secret"  # noqa: S105
 
 
 @pytest.fixture
@@ -30,7 +30,8 @@ def hook_secret(monkeypatch: pytest.MonkeyPatch) -> str:
     return SECRET
 
 
-def test_a_new_app_subscribes_to_the_bridge_events(auth_client, api_origin):
+@pytest.mark.usefixtures("api_origin")
+def test_a_new_app_subscribes_to_the_bridge_events(auth_client):
     """With an API origin the manifest carries the webhook URL and the push and pull request events."""
     manifest = auth_client.post("/api/v1/github/app/manifest", json={}).json()["manifest"]
     assert manifest["hook_attributes"] == {"url": f"{API}{WEBHOOK_PATH}", "active": True}
@@ -38,7 +39,8 @@ def test_a_new_app_subscribes_to_the_bridge_events(auth_client, api_origin):
     assert manifest["default_permissions"]["contents"] == "read"
 
 
-def test_the_sync_sets_the_url_and_the_secret(auth_client, github, configure_app, api_origin, hook_secret):
+@pytest.mark.usefixtures("api_origin", "hook_secret")
+def test_the_sync_sets_the_url_and_the_secret(auth_client, github, configure_app):
     """The App JWT patches the hook config, and the answer never carries the secret."""
     configure_app()
     loader.invalidate()
@@ -63,14 +65,16 @@ def test_the_sync_sets_the_url_and_the_secret(auth_client, github, configure_app
     }
 
 
-def test_the_sync_needs_an_app(auth_client, github, api_origin):
+@pytest.mark.usefixtures("github", "api_origin")
+def test_the_sync_needs_an_app(auth_client):
     """With no App there is nothing to configure."""
     response = auth_client.post("/api/v1/github/app/webhook")
     assert response.status_code == 409
     assert response.json()["error_code"] == "GITHUB_APP_NOT_CONFIGURED"
 
 
-def test_the_sync_needs_a_secret(auth_client, github, configure_app, api_origin, monkeypatch):
+@pytest.mark.usefixtures("api_origin")
+def test_the_sync_needs_a_secret(auth_client, github, configure_app, monkeypatch):
     """An App without a webhook secret is refused before GitHub is called."""
     monkeypatch.delenv("GITHUB_WEBHOOK_SECRET", raising=False)
     configure_app()
@@ -80,7 +84,8 @@ def test_the_sync_needs_a_secret(auth_client, github, configure_app, api_origin,
     assert github.requests == []
 
 
-def test_the_sync_needs_an_api_origin(auth_client, github, configure_app, hook_secret, monkeypatch):
+@pytest.mark.usefixtures("github", "hook_secret")
+def test_the_sync_needs_an_api_origin(auth_client, configure_app, monkeypatch):
     """Without an API origin there is no URL to point the webhook at."""
     monkeypatch.setenv("API_BASE_URL", "")
     configure_app()
@@ -89,7 +94,8 @@ def test_the_sync_needs_an_api_origin(auth_client, github, configure_app, hook_s
     assert response.json()["error_code"] == "GITHUB_WEBHOOK_URL_MISSING"
 
 
-def test_a_github_failure_is_a_502(auth_client, github, configure_app, api_origin, hook_secret):
+@pytest.mark.usefixtures("api_origin", "hook_secret")
+def test_a_github_failure_is_a_502(auth_client, github, configure_app):
     """GitHub refusing the patch is reported without its message."""
     configure_app()
     github.failure = 403

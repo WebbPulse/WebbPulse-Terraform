@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Literal, Optional
+from typing import Literal
 
 from pydantic import BaseModel, Field
 
@@ -38,15 +38,15 @@ class ProviderVersion(BaseModel):
 
     version: str
     status: ProviderVersionStatus
-    error: Optional[str] = None
+    error: str | None = None
     tag: str
     protocols: list[str]
     platforms: list[ProviderPlatform]
-    key_id: Optional[str] = None
+    key_id: str | None = None
     """The id of the key whose signature over `SHA256SUMS` the registry checked."""
     actor: str
     created_at: str
-    published_at: Optional[str] = None
+    published_at: str | None = None
 
 
 class Provider(BaseModel):
@@ -57,7 +57,7 @@ class Provider(BaseModel):
     source: str
     """The address a `required_providers` entry names, without the registry host."""
     vcs_repo: str
-    created_at: Optional[str] = None
+    created_at: str | None = None
     versions: list[ProviderVersion]
 
 

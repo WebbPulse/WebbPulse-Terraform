@@ -12,6 +12,7 @@ writes it in the suite: the real writer is the state machine.
 """
 
 import boto3
+import pytest
 
 from app.common.db.tables import RUNS, SEMAPHORE_RUN_ID, local_table_name
 from app.domains.runs import service as runs_service
@@ -40,7 +41,8 @@ def seed_holders(*run_ids: str) -> None:
 def stored_holders() -> set[str]:
     """The `holders` set on the raw semaphore row, empty when it is gone."""
     item = runs_table().get_item(Key={"run_id": SEMAPHORE_RUN_ID}).get("Item", {})
-    return {str(holder) for holder in item.get("holders") or set()}
+    holders = item.get("holders")
+    return {str(holder) for holder in holders} if isinstance(holders, set) else set()
 
 
 def test_cancel_removes_the_holder_from_the_set(auth_client, created_run):
@@ -86,7 +88,8 @@ def test_prune_removes_a_cancelled_holder(auth_client, created_run):
     assert stored_holders() == set()
 
 
-def test_prune_removes_a_missing_holder(created_run):
+@pytest.mark.usefixtures("created_run")
+def test_prune_removes_a_missing_holder():
     """A holder whose run row is gone entirely is pruned too."""
     seed_holders("run-01JBQ0000000000000000000AA")
 
@@ -104,13 +107,15 @@ def test_prune_keeps_a_planning_holder(created_run):
     assert stored_holders() == {run_id}
 
 
-def test_prune_is_a_no_op_without_a_semaphore_row(app):
+@pytest.mark.usefixtures("app")
+def test_prune_is_a_no_op_without_a_semaphore_row():
     """A fresh environment has no row until the first acquire, which is not an error."""
     assert runs_service.prune_semaphore() == []
     assert stored_holders() == set()
 
 
-def test_creating_a_run_prunes_a_leaked_terminal_holder(auth_client, workspace, uploaded_config_version, state_machine):
+@pytest.mark.usefixtures("state_machine")
+def test_creating_a_run_prunes_a_leaked_terminal_holder(auth_client, workspace, uploaded_config_version):
     """A slot leaked by a cancelled run is reclaimed by the next create.
 
     This is the whole point of the prune: staging sat with two cancelled runs in
@@ -137,17 +142,18 @@ def test_creating_a_run_prunes_a_leaked_terminal_holder(auth_client, workspace, 
     assert stored_holders() == set()
 
 
-def test_get_run_refuses_the_semaphore_key(app):
+@pytest.mark.usefixtures("app")
+def test_get_run_refuses_the_semaphore_key():
     """The semaphore row is not a run, so asking for it by id is a 404."""
-    import pytest
 
     seed_holders("run-01JBQ0000000000000000000AA")
 
-    with pytest.raises(runs_service.RunNotFound):
+    with pytest.raises(runs_service.RunNotFoundError):
         runs_service.get_run(SEMAPHORE_RUN_ID)
 
 
-def test_the_semaphore_row_never_appears_in_a_workspace_listing(auth_client, created_run, workspace):
+@pytest.mark.usefixtures("auth_client")
+def test_the_semaphore_row_never_appears_in_a_workspace_listing(created_run, workspace):
     """The row carries no `workspace_id`, so the `by_workspace` GSI cannot return it."""
     seed_holders(created_run["run_id"])
 

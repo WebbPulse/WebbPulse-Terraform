@@ -9,8 +9,10 @@ from __future__ import annotations
 
 from typing import Any, Final
 
-from ..composition.settings import Settings, get_settings
-from ..db import repositories
+from webbpulse.pagination import iter_all
+
+from app.common.composition.settings import Settings, get_settings
+from app.common.db import repositories
 
 PROJECT_ID_PREFIX: Final = "prj-"
 
@@ -31,5 +33,5 @@ def project_of(item: dict[str, Any]) -> str:
 def project_workspace_ids(project_id: str, *, settings: Settings | None = None) -> list[str]:
     """The ids of every workspace in one project, oldest first."""
     resolved = settings or get_settings()
-    rows = repositories.workspaces(resolved).iter_scan()
+    rows = iter_all(repositories.workspaces(resolved).scan_pages(), reason="lookup-without-index")
     return sorted(str(row["workspace_id"]) for row in rows if project_of(row) == project_id)

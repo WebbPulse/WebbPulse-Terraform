@@ -16,27 +16,35 @@ from __future__ import annotations
 
 import json
 import logging
-from typing import Any, Mapping
+from typing import TYPE_CHECKING, Any, cast
 
-from ...common.composition.settings import Settings, get_settings
+import boto3
+from botocore.exceptions import ClientError
+
+from app.common.composition.settings import Settings, get_settings
+
 from . import runner_tokens, service
-from .schemas.run import Phase
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
+
+    from mypy_boto3_stepfunctions.client import SFNClient
+
+    from .schemas.run import Phase
 
 _log = logging.getLogger(__name__)
 
 
-def _stepfunctions(settings: Settings) -> Any:
+def _stepfunctions(settings: Settings) -> SFNClient:
     """A Step Functions client. Imported late so nothing connects at import."""
-    import boto3
-
     return boto3.client("stepfunctions", region_name=settings.AWS_REGION_NAME or None)
 
 
-class PhaseTaskUnresolved(Exception):
+class PhaseTaskUnresolvedError(Exception):
     """No live runner task of this run's phase could be found to resolve."""
 
 
-class PhaseTaskEnded(Exception):
+class PhaseTaskEndedError(Exception):
     """The phase's task token is no longer waiting, so the execution has moved on without it."""
 
 
@@ -44,20 +52,40 @@ def phase_token(run: Mapping[str, Any], phase: str, *, settings: Settings) -> st
     """The task token this run's phase waits on.
 
     Raises:
-        PhaseTaskUnresolved: No runner task exchanged for the run, or it has stopped
+        PhaseTaskUnresolvedError: No runner task exchanged for the run, or it has stopped
             or was started for another run or phase.
     """
     try:
         return runner_tokens.phase_task_token(run, phase, settings=settings)
-    except runner_tokens.ExchangeRefused as error:
-        raise PhaseTaskUnresolved(str(error)) from error
+    except runner_tokens.ExchangeRefusedError as error:
+        raise PhaseTaskUnresolvedError(str(error)) from error
 
 
-def succeed(task_token: str, exit_code: int, changes: Mapping[str, Any], *, settings: Settings) -> None:
-    """Hand the state machine the phase's exit code and change counts."""
+def succeed(
+    task_token: str,
+    exit_code: int,
+    changes: Mapping[str, Any],
+    *,
+    has_changes: bool,
+    settings: Settings,
+) -> None:
+    """Hand the state machine the phase's exit code, change counts and whether it changes anything.
+
+    `has_changes` is what decides a plan's apply, because a plan changing only
+    outputs counts no resources. The counts stay for an execution started from an
+    older definition, which decides on them alone.
+
+    Args:
+        task_token: The phase task's token.
+        exit_code: The phase's exit code.
+        changes: The phase's add, change and destroy counts.
+        has_changes: Whether the plan changes a resource or an output.
+        settings: The deployment settings.
+    """
     payload = {
         "exit_code": exit_code,
         "changes": {field: int(changes.get(field, 0) or 0) for field in ("add", "change", "destroy")},
+        "has_changes": has_changes,
     }
     _stepfunctions(settings).send_task_success(taskToken=task_token, output=json.dumps(payload))
 
@@ -67,8 +95,6 @@ def fail(run_id: str, task_token: str, error: str, cause: str, *, settings: Sett
 
     A token already consumed means the execution moved on, which is work done.
     """
-    from botocore.exceptions import ClientError
-
     try:
         _stepfunctions(settings).send_task_failure(
             taskToken=task_token,
@@ -102,20 +128,26 @@ def report(run_id: str, result: dict[str, Any], *, settings: Settings | None = N
     `PhaseFailed` when its exit code says the phase failed.
 
     The token is resolved before anything is written, so a report from a task that
-    cannot be matched to the phase changes nothing.
+    cannot be matched to the phase changes nothing. Diagnostics the result carries
+    are stored before the token is resolved as failed, so the run is errored only
+    once they are on it, and the check reporting its failure can list them.
 
     Raises:
-        RunNotFound: No such run.
-        PhaseMismatch: The reported phase is not the one the run is in.
-        PhaseTaskUnresolved: The phase's runner task cannot be resolved.
+        RunNotFoundError: No such run.
+        PhaseMismatchError: The reported phase is not the one the run is in.
+        PhaseTaskUnresolvedError: The phase's runner task cannot be resolved.
     """
     resolved = settings or get_settings()
     run = service.get_run(run_id, settings=resolved)
     phase = str(result["phase"])
     expected = {"plan": "planning", "apply": "applying"}[phase]
     if run.get("status") != expected:
-        raise service.PhaseMismatch(f"{run_id} is {run.get('status')}, not {expected}")
+        msg = f"{run_id} is {run.get('status')}, not {expected}"
+        raise service.PhaseMismatchError(msg)
     token = phase_token(run, phase, settings=resolved)
+    diagnostics = list(result.get("diagnostics") or [])
+    if diagnostics:
+        service.record_diagnostics(run, cast("Phase", phase), diagnostics, settings=resolved)
 
     error_name = str(result.get("error_name") or "")
     if error_name:
@@ -129,7 +161,13 @@ def report(run_id: str, result: dict[str, Any], *, settings: Settings | None = N
     if exit_code != 0 and not (phase == "plan" and exit_code == service.PLAN_CHANGES_EXIT):
         fail(run_id, token, REPORTED_FAILURE_ERROR, str(result.get("error") or ""), settings=resolved)
     else:
-        succeed(token, exit_code, dict(result.get("changes") or {}), settings=resolved)
+        succeed(
+            token,
+            exit_code,
+            dict(result.get("changes") or {}),
+            has_changes=bool(updated.get("has_changes")),
+            settings=resolved,
+        )
     return updated
 
 
@@ -138,28 +176,27 @@ def heartbeat(run_id: str, phase: str, *, settings: Settings | None = None) -> d
 
     Resolved exactly like a result, so a runner can only keep its own phase
     alive. A token Step Functions has already timed out or completed is
-    `PhaseTaskEnded`, which tells the runner to stop its engine.
+    `PhaseTaskEndedError`, which tells the runner to stop its engine.
 
     Raises:
-        RunNotFound: No such run.
-        PhaseMismatch: The run is not in the phase the runner is running.
-        PhaseTaskUnresolved: The phase's runner task cannot be resolved.
-        PhaseTaskEnded: The phase's task token no longer waits.
+        RunNotFoundError: No such run.
+        PhaseMismatchError: The run is not in the phase the runner is running.
+        PhaseTaskUnresolvedError: The phase's runner task cannot be resolved.
+        PhaseTaskEndedError: The phase's task token no longer waits.
     """
-    from botocore.exceptions import ClientError
-
     resolved = settings or get_settings()
     run = service.get_run(run_id, settings=resolved)
     expected = {"plan": "planning", "apply": "applying"}[phase]
     if run.get("status") != expected:
-        raise service.PhaseMismatch(f"{run_id} is {run.get('status')}, not {expected}")
+        msg = f"{run_id} is {run.get('status')}, not {expected}"
+        raise service.PhaseMismatchError(msg)
     token = phase_token(run, phase, settings=resolved)
     try:
         _stepfunctions(resolved).send_task_heartbeat(taskToken=token)
     except ClientError as client_error:
         code = str(client_error.response.get("Error", {}).get("Code", ""))
         if code in service.CONSUMED_TOKEN_ERRORS or code == "InvalidToken":
-            raise PhaseTaskEnded(code) from client_error
+            raise PhaseTaskEndedError(code) from client_error
         raise
     return run
 
@@ -168,14 +205,15 @@ def _live_phase_run(run_id: str, phase: str, *, settings: Settings) -> dict[str,
     """The run, once it is in `phase` and that phase's runner task is resolvable.
 
     Raises:
-        RunNotFound: No such run.
-        PhaseMismatch: The run is not in the phase the runner is running.
-        PhaseTaskUnresolved: The phase's runner task cannot be resolved.
+        RunNotFoundError: No such run.
+        PhaseMismatchError: The run is not in the phase the runner is running.
+        PhaseTaskUnresolvedError: The phase's runner task cannot be resolved.
     """
     run = service.get_run(run_id, settings=settings)
     expected = {"plan": "planning", "apply": "applying"}[phase]
     if run.get("status") != expected:
-        raise service.PhaseMismatch(f"{run_id} is {run.get('status')}, not {expected}")
+        msg = f"{run_id} is {run.get('status')}, not {expected}"
+        raise service.PhaseMismatchError(msg)
     phase_token(run, phase, settings=settings)
     return run
 
@@ -188,9 +226,9 @@ def refresh_credentials(run_id: str, phase: Phase, *, settings: Settings | None 
     outlives the phase or crosses into the next one.
 
     Raises:
-        RunNotFound: No such run.
-        PhaseMismatch: The run is not in the phase the runner is running.
-        PhaseTaskUnresolved: The phase's runner task cannot be resolved.
+        RunNotFoundError: No such run.
+        PhaseMismatchError: The run is not in the phase the runner is running.
+        PhaseTaskUnresolvedError: The phase's runner task cannot be resolved.
     """
     resolved = settings or get_settings()
     run = _live_phase_run(run_id, phase, settings=resolved)
@@ -199,8 +237,8 @@ def refresh_credentials(run_id: str, phase: Phase, *, settings: Settings | None 
 
 __all__ = [
     "REPORTED_FAILURE_ERROR",
-    "PhaseTaskEnded",
-    "PhaseTaskUnresolved",
+    "PhaseTaskEndedError",
+    "PhaseTaskUnresolvedError",
     "fail",
     "heartbeat",
     "phase_token",

@@ -8,7 +8,7 @@ import hashlib
 import io
 import tarfile
 from pathlib import Path
-from typing import TYPE_CHECKING, Callable
+from typing import TYPE_CHECKING
 
 import boto3
 import pytest
@@ -29,6 +29,8 @@ from app.provider_mirror import (
 from tests.conftest import ApiRecorder, bundle_payload, make_clients, make_env, make_transport
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from mypy_boto3_s3.client import S3Client
 else:
     S3Client = object
@@ -106,9 +108,9 @@ OTHER_HASH = expected_hash({"other": "bytes"})
 
 
 @pytest.fixture
-def s3(aws: None) -> S3Client:
+def s3(aws: None) -> S3Client:  # noqa: ARG001
     """A moto S3 client with the mirror bucket created."""
-    client = boto3.client("s3", region_name="us-west-2")
+    client = boto3.client("s3", region_name="us-west-2")  # pyright: ignore[reportUnknownMemberType]
     client.create_bucket(Bucket=BUCKET, CreateBucketConfiguration={"LocationConstraint": "us-west-2"})
     return client
 
@@ -308,8 +310,8 @@ def mirror_config_tarball(lock: str | None) -> bytes:
     return archive(files)
 
 
+@pytest.mark.usefixtures("aws")
 def test_init_is_retried_through_a_registry_outage(
-    aws: None,
     run_role_arn: str,
     config_tarball: bytes,
     fake_engine: Callable[..., Path],
@@ -328,8 +330,8 @@ def test_init_is_retried_through_a_registry_outage(
     assert "registry.terraform.io failed (502 Bad Gateway); running init again in 0s" in log
 
 
+@pytest.mark.usefixtures("aws")
 def test_init_that_outlasts_the_retries_names_the_outage(
-    aws: None,
     run_role_arn: str,
     config_tarball: bytes,
     fake_engine: Callable[..., Path],
@@ -349,8 +351,8 @@ def test_init_that_outlasts_the_retries_names_the_outage(
     assert cause.startswith("init exited 1 after 3 attempts: registry.terraform.io failed (502 Bad Gateway)")
 
 
+@pytest.mark.usefixtures("aws")
 def test_a_configuration_failure_is_not_retried(
-    aws: None,
     run_role_arn: str,
     config_tarball: bytes,
     fake_engine: Callable[..., Path],

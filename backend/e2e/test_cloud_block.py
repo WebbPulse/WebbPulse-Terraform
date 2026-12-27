@@ -24,13 +24,15 @@ from __future__ import annotations
 import json
 import os
 import subprocess
-from collections.abc import Callable, Iterator
-from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import httpx
 import pytest
 from terraform_cli import find_or_fetch_terraform
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Iterator
+    from pathlib import Path
 
 SPA_HOST = "staging.terraform.webbpulse.com"
 API_HOST = "api.staging.terraform.webbpulse.com"
@@ -144,7 +146,7 @@ class Cli:
 
     def run(self, *arguments: str, timeout: int = LOCAL_TIMEOUT_SECONDS) -> tuple[int, str]:
         """Run one subcommand and return its exit code and its redacted, combined output."""
-        completed = subprocess.run(
+        completed = subprocess.run(  # noqa: S603
             [self.binary, *arguments],
             cwd=self.workdir,
             env=self.env,
@@ -163,7 +165,7 @@ class Cli:
 
     def outputs(self) -> dict[str, str]:
         """The root outputs as `terraform output -json` reads them from the current state version."""
-        completed = subprocess.run(
+        completed = subprocess.run(  # noqa: S603
             [self.binary, "output", "-json"],
             cwd=self.workdir,
             env=self.env,
@@ -182,7 +184,7 @@ class Cli:
 
 def _cli_version(binary: str) -> str:
     """The CLI's own version, which the workspace must carry for local state operations."""
-    completed = subprocess.run(
+    completed = subprocess.run(  # noqa: S603
         [binary, "version", "-json"], capture_output=True, text=True, timeout=LOCAL_TIMEOUT_SECONDS, check=True
     )
     return str(json.loads(completed.stdout)["terraform_version"])
@@ -211,7 +213,7 @@ def _lock(workspace_id: str, key: str) -> None:
     assert response.status_code == 200, f"locking answered {response.status_code}: {response.text[:400]}"
 
 
-def test_terraform_cli_drives_a_workspace_through_a_cloud_block(
+def test_terraform_cli_drives_a_workspace_through_a_cloud_block(  # noqa: PLR0915
     api: Any,
     workspace: dict[str, Any],
     cloud_key: str,
@@ -250,7 +252,9 @@ def test_terraform_cli_drives_a_workspace_through_a_cloud_block(
         assert "Apply complete! Resources: 2 added, 0 changed, 0 destroyed." in created, created[-TAIL:]
         assert cli.addresses() == ["terraform_data.a", "terraform_data.b"]
         first = cli.outputs()
-        assert first["a_id"] and first["b_id"] and first["a_id"] != first["b_id"]
+        assert first["a_id"]
+        assert first["b_id"]
+        assert first["a_id"] != first["b_id"]
         assert first["label"] == "from-var", "the remote run did not take the -var value"
 
         shown = cli.ok("state", "show", "-no-color", "terraform_data.a")

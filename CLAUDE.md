@@ -256,8 +256,8 @@ updates functions by digest. Sequence in `terraform/README.md`.
 ## End-to-end
 
 `backend/e2e/` extends the shared `webbpulse.e2e` plugin and is never forked.
-`e2e-local.yml` is `continue-on-error` and deliberately outside
-`all-checks-passed`. `E2E_*` variables live on the `staging` GitHub Environment
+The `e2e-local` job in `ci.yml` runs the suite on a stack built from source
+whenever backend or frontend changes, and `all-checks-passed` requires it. `E2E_*` variables live on the `staging` GitHub Environment
 (`gh variable set --env staging`). Login users come from `/api/auth/e2e/users`,
 gated by `ephemeral_users_enabled`, so non-production only.
 

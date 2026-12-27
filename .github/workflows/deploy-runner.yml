@@ -34,6 +34,7 @@ jobs:
       (github.ref_name == 'main' || vars.STAGING_DEPLOY_ENABLED == 'true')
       && vars.RUNNER_IMAGE_BUILD_ENABLED == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     environment: ${{ github.ref_name == 'main' && 'production' || 'staging' }}
     permissions:
       contents: read
@@ -101,13 +102,14 @@ jobs:
     needs: [resolve-env, build-image]
     if: needs.build-image.result == 'success'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     environment: ${{ needs.resolve-env.outputs.name }}
     permissions:
       contents: read
       id-token: write
     steps:
       - name: Configure AWS credentials via OIDC
-        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
         with:
           role-to-assume: ${{ needs.resolve-env.outputs.role-arn }}
           aws-region: us-west-2
@@ -166,6 +168,7 @@ jobs:
     needs: [resolve-env, build-image, move-environment-tag]
     if: needs.move-environment-tag.result == 'success'
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     permissions:
       contents: read
     steps:

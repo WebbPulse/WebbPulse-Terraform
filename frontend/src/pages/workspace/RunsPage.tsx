@@ -1,5 +1,6 @@
 /** The workspace's runs: the current one on top, then the list with its filters. */
 
+import { Spinner, Tabs } from '@webbpulse/ui';
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
 
@@ -8,9 +9,7 @@ import {
   ErrorNotice,
   RelativeTime,
   RunList,
-  Spinner,
   StateBadge,
-  Tabs,
   changeSummary,
   isSuperseded,
   runPath,
@@ -24,13 +23,20 @@ type Filter = 'all' | RunGroup;
 /**
  * The run shown on top: the one moving, or the newest when none is. A plan a
  * newer commit superseded is never the current run.
+ *
+ * @param runs - The runs.
+ * @returns The run shown on top: the one moving, or the newest when none is.
  */
 function currentRun(runs: readonly Run[]): Run | null {
   const live = runs.filter((run) => !isSuperseded(run));
   return live.find((run) => isActive(run.status)) ?? live[0] ?? null;
 }
 
-/** The runs page. */
+/**
+ * The runs page.
+ *
+ * @returns The runs page.
+ */
 export function RunsPage(): React.ReactElement {
   const { runs, runsQuery } = useWorkspace();
   const [filter, setFilter] = useState<Filter>('all');
@@ -49,11 +55,19 @@ export function RunsPage(): React.ReactElement {
   const shown =
     filter === 'all' ? runs : runs.filter((run) => runGroup(run) === filter);
   const current = currentRun(runs);
+  const list =
+    runs.length > 0 && shown.length === 0 ? (
+      <p className="rounded-lg border border-dashed border-line px-4 py-6 text-center text-sm text-text-faint">
+        No runs match this filter.
+      </p>
+    ) : (
+      <RunList runs={shown} emptyHint="Start one with New run." />
+    );
 
   if (runsQuery.isLoading) {
     return (
       <div className="flex items-center gap-2 text-sm text-text-faint">
-        <Spinner label="Loading runs" className="size-4" />
+        <Spinner label="Loading runs" size="sm" />
         Loading runs
       </div>
     );
@@ -80,32 +94,45 @@ export function RunsPage(): React.ReactElement {
         <Tabs<Filter>
           label="Run filters"
           value={filter}
-          onChange={setFilter}
+          onValueChange={setFilter}
           tabs={[
-            { id: 'all', label: 'All', count: runs.length },
+            { value: 'all', label: 'All', count: runs.length, content: list },
             {
-              id: 'attention',
+              value: 'attention',
               label: 'Needs attention',
               count: counts.attention,
+              content: list,
             },
-            { id: 'errored', label: 'Errored', count: counts.errored },
-            { id: 'running', label: 'Running', count: counts.running },
-            { id: 'success', label: 'Success', count: counts.success },
+            {
+              value: 'errored',
+              label: 'Errored',
+              count: counts.errored,
+              content: list,
+            },
+            {
+              value: 'running',
+              label: 'Running',
+              count: counts.running,
+              content: list,
+            },
+            {
+              value: 'success',
+              label: 'Success',
+              count: counts.success,
+              content: list,
+            },
           ]}
         />
-        {runs.length > 0 && shown.length === 0 ? (
-          <p className="rounded-lg border border-dashed border-line px-4 py-6 text-center text-sm text-text-faint">
-            No runs match this filter.
-          </p>
-        ) : (
-          <RunList runs={shown} emptyHint="Start one with New run." />
-        )}
       </section>
     </div>
   );
 }
 
-/** The card for the run on top of the list. */
+/**
+ * The card for the run on top of the list.
+ *
+ * @returns The card for the run on top of the list.
+ */
 function CurrentRunCard({ run }: { run: Run }): React.ReactElement {
   return (
     <article className="relative flex flex-col gap-2 rounded-lg border border-line border-l-4 border-l-accent bg-panel px-4 py-3 sm:flex-row sm:items-center sm:gap-4">

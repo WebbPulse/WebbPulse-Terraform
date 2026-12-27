@@ -9,8 +9,8 @@ from __future__ import annotations
 
 import json
 import time
-from collections.abc import Iterator
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
+from typing import TYPE_CHECKING
 
 import pytest
 from fastapi.testclient import TestClient
@@ -19,12 +19,16 @@ from webbpulse.identity import ConsentTheme, dynamo_device_grant_stores
 from webbpulse.identity.device_grant_storage import DeviceGrantRecord
 
 from app.common.composition import settings as settings_module
+from app.common.composition.app import build_app
 from app.common.core import auth
 from app.common.core.auth import ALL_SCOPES
 from app.common.db.identity_tables import identity_table_prefix
 from app.common.identity.package_glue import build_identity_settings, consent_theme
 from app.common.legal import ACCEPTANCE_ATTRIBUTE
 from tests.conftest import TOKEN_LIFETIME_SECONDS, person_headers, seed_user
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
 USER_ID = "user-device"
 GRANT_ID = "grant-1"
@@ -62,7 +66,7 @@ def put_grant(*, revoked: bool = False, expires_in: int = 3600) -> None:
             user_id=USER_ID,
             client_id="wp-tf",
             scopes=tuple(ALL_SCOPES),
-            created_at=datetime.now(timezone.utc).isoformat(),
+            created_at=datetime.now(UTC).isoformat(),
             expires_at=int(time.time()) + expires_in,
             refresh_hash="hash",
             revoked=revoked,
@@ -96,31 +100,36 @@ def test_a_device_token_is_refused_while_device_login_is_off(app) -> None:
     assert list_workspaces(app) == 401
 
 
-def test_a_live_device_grant_reaches_the_route(device_enabled: None, app) -> None:
+@pytest.mark.usefixtures("device_enabled")
+def test_a_live_device_grant_reaches_the_route(app) -> None:
     seed_user(USER_ID)
     put_grant()
     assert list_workspaces(app) == 200
 
 
-def test_a_revoked_device_grant_is_refused(device_enabled: None, app) -> None:
+@pytest.mark.usefixtures("device_enabled")
+def test_a_revoked_device_grant_is_refused(app) -> None:
     seed_user(USER_ID)
     put_grant(revoked=True)
     assert list_workspaces(app) == 401
 
 
-def test_an_expired_device_grant_is_refused(device_enabled: None, app) -> None:
+@pytest.mark.usefixtures("device_enabled")
+def test_an_expired_device_grant_is_refused(app) -> None:
     seed_user(USER_ID)
     put_grant(expires_in=-60)
     assert list_workspaces(app) == 401
 
 
-def test_a_device_token_naming_no_stored_grant_is_refused(device_enabled: None, app) -> None:
+@pytest.mark.usefixtures("device_enabled")
+def test_a_device_token_naming_no_stored_grant_is_refused(app) -> None:
     seed_user(USER_ID)
     with TestClient(app) as client:
         assert client.get("/api/v1/workspaces", headers=device_headers(sid="missing")).status_code == 401
 
 
-def test_the_liveness_check_is_shared_across_requests(device_enabled: None) -> None:
+@pytest.mark.usefixtures("device_enabled")
+def test_the_liveness_check_is_shared_across_requests() -> None:
     assert auth.device_grant_liveness() is auth.device_grant_liveness()
 
 
@@ -193,7 +202,6 @@ def test_the_device_routes_mount_and_start_a_login(monkeypatch: pytest.MonkeyPat
     for key, value in DEVICE_ENVIRONMENT.items():
         monkeypatch.setenv(key, value)
     settings_module.reset_settings_cache()
-    from app.common.composition.app import build_app
 
     with TestClient(build_app(settings_module.get_settings())) as client:
         started = client.post("/api/auth/device/code", data={"client_id": "wp-tf"})
@@ -236,7 +244,8 @@ def test_a_default_device_login_gets_the_wp_tf_standard_scopes(
     assert sorted(default) == sorted(WP_TF_STANDARD_SCOPES)
 
 
-def test_a_device_session_applies_on_an_old_login(device_enabled: None, app, awaiting_confirmation) -> None:
+@pytest.mark.usefixtures("device_enabled")
+def test_a_device_session_applies_on_an_old_login(app, awaiting_confirmation) -> None:
     """The device approval was the step-up, so an hour later the session still confirms."""
     seed_user(USER_ID)
     put_grant()
@@ -257,7 +266,8 @@ def test_a_browser_session_on_an_old_login_applies(app, awaiting_confirmation) -
     assert response.json()["decision"]["actor"]["id"] == USER_ID
 
 
-def test_a_revoked_device_session_cannot_apply(device_enabled: None, app, awaiting_confirmation) -> None:
+@pytest.mark.usefixtures("device_enabled")
+def test_a_revoked_device_session_cannot_apply(app, awaiting_confirmation) -> None:
     seed_user(USER_ID)
     put_grant(revoked=True)
     run_id = awaiting_confirmation["run_id"]

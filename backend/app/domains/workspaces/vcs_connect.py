@@ -8,14 +8,15 @@ binding, and the first upload records the id as before.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING
 
-from ...common.composition.settings import Settings
-from ...common.github import repositories
-from ...common.github.repositories import RepositoryNotInstalled, ResolvedRepository
+from app.common.github import repositories
+from app.common.github.repositories import RepositoryNotInstalledError, ResolvedRepository
 
 if TYPE_CHECKING:  # pragma: no cover
     import httpx
+
+    from app.common.composition.settings import Settings
 
 
 def http_client() -> httpx.Client | None:
@@ -26,13 +27,13 @@ def http_client() -> httpx.Client | None:
     return None
 
 
-def resolve_repository(repository: str, *, settings: Settings) -> Optional[ResolvedRepository]:
+def resolve_repository(repository: str, *, settings: Settings) -> ResolvedRepository | None:
     """The repository as the App sees it, or `None` when the environment has no App.
 
-    Raises `RepositoryNotInstalled` when no installation of the App covers it, and
+    Raises `RepositoryNotInstalledError` when no installation of the App covers it, and
     lets any other `GitHubError` through for the router to report as unavailable.
     """
     return repositories.resolve_repository(repository, settings=settings, client=http_client())
 
 
-__all__ = ["RepositoryNotInstalled", "ResolvedRepository", "http_client", "resolve_repository"]
+__all__ = ["RepositoryNotInstalledError", "ResolvedRepository", "http_client", "resolve_repository"]

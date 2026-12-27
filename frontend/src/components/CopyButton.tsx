@@ -1,8 +1,7 @@
 /** A button that copies a string and says so for a moment. */
 
+import { Button, type ButtonProps } from '@webbpulse/ui';
 import { useEffect, useState } from 'react';
-
-import { Button, type ButtonProps } from './Button';
 
 /** Props for {@link CopyButton}. */
 export interface CopyButtonProps extends Omit<
@@ -17,7 +16,12 @@ export interface CopyButtonProps extends Omit<
   subject?: string;
 }
 
-/** Copies `value` to the clipboard, falling back to a text selection when the API is absent. */
+/**
+ * Copies `value` to the clipboard, falling back to a text selection when the API is absent.
+ *
+ * @param value - The value to check.
+ * @returns Whether the copy succeeded.
+ */
 async function copyText(value: string): Promise<boolean> {
   try {
     if (typeof navigator !== 'undefined' && navigator.clipboard !== undefined) {
@@ -30,7 +34,11 @@ async function copyText(value: string): Promise<boolean> {
   return false;
 }
 
-/** A copy button that reads "Copied" for two seconds after a click. */
+/**
+ * A copy button that reads "Copied" for two seconds after a click.
+ *
+ * @returns A copy button that reads "Copied" for two seconds after a click.
+ */
 export function CopyButton({
   value,
   label = 'Copy',

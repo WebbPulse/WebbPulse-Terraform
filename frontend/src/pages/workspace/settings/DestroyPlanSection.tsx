@@ -1,22 +1,20 @@
 /** The destroy plan section of the destruction and deletion page. */
 
+import { Button, Dialog, Field } from '@webbpulse/ui';
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { invalidateQueries } from '@webbpulse/api-client/react';
 
 import { RUN_ROLE_MISSING_MESSAGE, api, isRunRoleMissing } from '../../../api';
-import {
-  Button,
-  Dialog,
-  ErrorNotice,
-  Field,
-  INPUT_CLASS,
-  runPath,
-} from '../../../components';
+import { ErrorNotice, INPUT_CLASS, runPath } from '../../../components';
 import { useWorkspace } from '../../workspaceContext';
 import { latestUploaded } from './latestUploaded';
 
-/** Queues a destroy plan against the workspace's newest configuration. */
+/**
+ * Queues a destroy plan against the workspace's newest configuration.
+ *
+ * @returns The destroy plan section.
+ */
 export function DestroyPlanSection(): React.ReactElement {
   const { workspace, versions } = useWorkspace();
   const [confirming, setConfirming] = useState(false);
@@ -37,7 +35,7 @@ export function DestroyPlanSection(): React.ReactElement {
         </p>
       ) : null}
       <Button
-        variant="danger"
+        variant="destructive-outline"
         disabled={latest === null}
         onClick={() => {
           setConfirming(true);
@@ -48,8 +46,11 @@ export function DestroyPlanSection(): React.ReactElement {
       {confirming && latest !== null ? (
         <Dialog
           open
-          onClose={() => {
-            setConfirming(false);
+          hideClose
+          onOpenChange={(next) => {
+            if (!next) {
+              setConfirming(false);
+            }
           }}
           title="Queue destroy plan"
           description="The plan destroys every resource this workspace manages once confirmed."
@@ -68,7 +69,11 @@ export function DestroyPlanSection(): React.ReactElement {
   );
 }
 
-/** The confirmation form: the name typed back, then the destroy run. */
+/**
+ * The confirmation form: the name typed back, then the destroy run.
+ *
+ * @returns The confirmation form: the name typed back, then the destroy run.
+ */
 function DestroyForm({
   name,
   workspaceId,
@@ -156,8 +161,8 @@ function DestroyForm({
         </Button>
         <Button
           type="submit"
-          variant="danger"
-          busy={busy}
+          variant="destructive-outline"
+          loading={busy}
           busyLabel="Queueing the destroy plan"
           disabled={typed !== name}
         >

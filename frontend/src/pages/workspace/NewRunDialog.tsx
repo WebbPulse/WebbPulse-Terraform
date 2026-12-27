@@ -1,5 +1,6 @@
 /** The dialog that starts a run: its type, its configuration and a reason. */
 
+import { Button, Dialog, Field } from '@webbpulse/ui';
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { invalidateQueries } from '@webbpulse/api-client/react';
@@ -12,10 +13,7 @@ import {
   type Workspace,
 } from '../../api';
 import {
-  Button,
-  Dialog,
   ErrorNotice,
-  Field,
   INPUT_CLASS,
   formatRelative,
   runPath,
@@ -37,7 +35,11 @@ const RUN_TYPES: readonly { id: 'apply' | 'plan'; label: string }[] = [
   { id: 'plan', label: 'Plan only' },
 ];
 
-/** The new run dialog. Renders nothing while closed. */
+/**
+ * The new run dialog. Renders nothing while closed.
+ *
+ * @returns The new run dialog.
+ */
 export function NewRunDialog({
   open,
   onClose,
@@ -51,7 +53,12 @@ export function NewRunDialog({
   return (
     <Dialog
       open
-      onClose={onClose}
+      hideClose
+      onOpenChange={(next) => {
+        if (!next) {
+          onClose();
+        }
+      }}
       title="Start a new run"
       description="Choose how the run should proceed and which configuration it plans."
     >
@@ -65,7 +72,11 @@ export function NewRunDialog({
   );
 }
 
-/** The form inside the dialog. Mounted fresh each time the dialog opens. */
+/**
+ * The form inside the dialog. Mounted fresh each time the dialog opens.
+ *
+ * @returns The form inside the dialog.
+ */
 function NewRunForm({
   workspace,
   versions,
@@ -132,7 +143,7 @@ function NewRunForm({
             autoFocus
             value={runType}
             onChange={(event) => {
-              setRunType(event.target.value as 'apply' | 'plan');
+              setRunType(event.target.value === 'plan' ? 'plan' : 'apply');
             }}
             className={INPUT_CLASS}
           >
@@ -197,7 +208,7 @@ function NewRunForm({
         <Button
           type="submit"
           variant="primary"
-          busy={busy}
+          loading={busy}
           busyLabel="Starting the run"
           disabled={configVersionId === ''}
         >

@@ -56,11 +56,11 @@ class LambdaContext(Protocol):
         ...
 
 
-class UnknownAlias(Exception):
+class UnknownAliasError(Exception):
     """The function was invoked through a qualifier that names no consumer."""
 
 
-class UnexpectedEventSource(Exception):
+class UnexpectedEventSourceError(Exception):
     """A record came from a different kind of source than its alias consumes."""
 
 
@@ -137,15 +137,16 @@ def route_for(invoked_function_arn: str) -> Route:
         That alias's route.
 
     Raises:
-        UnknownAlias: The ARN carries no qualifier, or one no consumer owns.
+        UnknownAliasError: The ARN carries no qualifier, or one no consumer owns.
     """
     alias = invoked_alias(invoked_function_arn)
     route = ROUTES.get(alias)
     if route is None:
-        raise UnknownAlias(
+        msg = (
             f"The worker was invoked through {invoked_function_arn!r}, whose qualifier "
             f"{alias or '(none)'!r} names no consumer; expected one of {', '.join(sorted(ROUTES))}."
         )
+        raise UnknownAliasError(msg)
     return route
 
 
@@ -164,17 +165,18 @@ def dispatch(event: Mapping[str, Any], invoked_function_arn: str, *, settings: S
         The `batchItemFailures` envelope the event source mapping retries from.
 
     Raises:
-        UnknownAlias: The invocation came through no consumer's alias.
-        UnexpectedEventSource: A record's `eventSource` is not the alias's.
+        UnknownAliasError: The invocation came through no consumer's alias.
+        UnexpectedEventSourceError: A record's `eventSource` is not the alias's.
     """
     route = route_for(invoked_function_arn)
     for record in event_records(event):
         source = record.get("eventSource")
         if source != route.source:
-            raise UnexpectedEventSource(
+            msg = (
                 f"The {invoked_alias(invoked_function_arn)!r} alias consumes {route.source} records, "
                 f"but received one from {source!r}."
             )
+            raise UnexpectedEventSourceError(msg)
     return dict(route.consume(event, settings))
 
 
@@ -197,13 +199,13 @@ def handler(event: Mapping[str, Any], context: LambdaContext) -> dict[str, Any]:
         The `batchItemFailures` envelope the event source mapping retries from.
 
     Raises:
-        UnknownAlias: The invocation came through no consumer's alias.
-        UnexpectedEventSource: A record's `eventSource` is not the alias's.
+        UnknownAliasError: The invocation came through no consumer's alias.
+        UnexpectedEventSourceError: A record's `eventSource` is not the alias's.
     """
     _bootstrap()
     try:
         return dispatch(event, context.invoked_function_arn, settings=get_settings())
-    except (UnknownAlias, UnexpectedEventSource):
+    except (UnknownAliasError, UnexpectedEventSourceError):
         _log.exception(
             "The worker refused a batch it has no consumer for; the whole batch will be retried.",
             extra={"event": "worker.batch_refused", "invoked_function_arn": context.invoked_function_arn},
@@ -216,8 +218,8 @@ __all__ = [
     "WORKER",
     "LambdaContext",
     "Route",
-    "UnexpectedEventSource",
-    "UnknownAlias",
+    "UnexpectedEventSourceError",
+    "UnknownAliasError",
     "dispatch",
     "handler",
     "invoked_alias",

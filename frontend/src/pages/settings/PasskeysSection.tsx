@@ -1,22 +1,21 @@
 /** The Passkeys section of the security page: list, add, rename and remove. */
 
+import { Button, Spinner } from '@webbpulse/ui';
 import type { AuthClient, Passkey } from '@webbpulse/auth';
 import { usePasskeyPanel, type PasskeyPanel } from '@webbpulse/auth/panels';
 
-import {
-  Button,
-  EmptyState,
-  INPUT_CLASS,
-  RelativeTime,
-  Spinner,
-} from '../../components';
+import { EmptyState, INPUT_CLASS, RelativeTime } from '../../components';
 
 /** Props for {@link PasskeysSection}. */
 export interface PasskeysSectionProps {
   client: AuthClient<unknown>;
 }
 
-/** One passkey: its name and dates, or the rename form while it is open. */
+/**
+ * One passkey: its name and dates, or the rename form while it is open.
+ *
+ * @returns One passkey: its name and dates, or the rename form while it is open.
+ */
 function PasskeyRow({
   passkey,
   panel,
@@ -45,7 +44,13 @@ function PasskeyRow({
               panel.setDraftRename(event.target.value);
             }}
           />
-          <Button type="submit" size="sm" variant="primary" busy={panel.busy}>
+          <Button
+            busyLabel="Working"
+            type="submit"
+            size="sm"
+            variant="primary"
+            loading={panel.busy}
+          >
             Save
           </Button>
           <Button
@@ -90,7 +95,7 @@ function PasskeyRow({
         </Button>
         <Button
           size="sm"
-          variant="danger"
+          variant="destructive-outline"
           disabled={panel.busy}
           aria-label={`Remove ${passkey.name}`}
           onClick={() => void panel.remove(passkey.credentialId)}
@@ -102,7 +107,11 @@ function PasskeyRow({
   );
 }
 
-/** The passkey list with its add form, hidden where passkeys are off. */
+/**
+ * The passkey list with its add form, hidden where passkeys are off.
+ *
+ * @returns The passkey list with its add form, hidden where passkeys are off.
+ */
 export function PasskeysSection({
   client,
 }: PasskeysSectionProps): React.ReactElement | null {
@@ -194,7 +203,7 @@ export function PasskeysSection({
             type="submit"
             size="sm"
             variant="primary"
-            busy={panel.busy}
+            loading={panel.busy}
             busyLabel="Waiting for your passkey"
           >
             Continue
@@ -211,7 +220,7 @@ export function PasskeysSection({
       ) : null}
       {panel.items === null ? (
         panel.loading ? (
-          <Spinner label="Loading passkeys" className="size-4" />
+          <Spinner label="Loading passkeys" size="sm" />
         ) : null
       ) : panel.items.length === 0 ? (
         <EmptyState

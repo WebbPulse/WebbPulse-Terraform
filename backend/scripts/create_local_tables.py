@@ -15,12 +15,15 @@ from typing import Any
 
 import boto3
 from botocore.exceptions import ClientError
+from webbpulse.identity import storage
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from webbpulse.dynamodb import TableResolver, create_tables  # noqa: E402
+import contextlib
 
-from app.common.db.tables import ALL_TABLES, TABLE_SPECS, local_prefix  # noqa: E402
+from webbpulse.dynamodb import TableResolver, create_tables
+
+from app.common.db.tables import ALL_TABLES, TABLE_SPECS, local_prefix
 
 
 def parse_args() -> argparse.Namespace:
@@ -40,7 +43,7 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
-def _create(client: Any, physical: str, definition: dict[str, Any]) -> bool:
+def _create(client: object, physical: str, definition: dict[str, Any]) -> bool:
     """Create one table, returning whether it was new rather than already present."""
     try:
         client.create_table(**definition)
@@ -60,8 +63,6 @@ def create_identity_tables(prefix: str, endpoint_url: str | None, region: str) -
     A local stack has no Terraform, so without these a login has nowhere to read a
     credential from and the whole identity surface is unusable.
     """
-    from webbpulse.identity import storage
-
     client = boto3.client("dynamodb", endpoint_url=endpoint_url, region_name=region)
     created = []
     for spec in storage.TABLES:
@@ -69,10 +70,8 @@ def create_identity_tables(prefix: str, endpoint_url: str | None, region: str) -
         ttl = spec.time_to_live_request(prefix)
         physical = definition["TableName"]
         if _create(client, physical, definition) and ttl is not None:
-            try:
+            with contextlib.suppress(ClientError):
                 client.update_time_to_live(**ttl)
-            except ClientError:
-                pass
         if physical not in created and definition:
             created.append(physical)
     return created

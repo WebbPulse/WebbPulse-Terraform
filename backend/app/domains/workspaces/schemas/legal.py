@@ -3,11 +3,10 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Optional
 
 from pydantic import BaseModel, Field
 
-from ....common.legal import LegalDocument
+from app.common.legal import LegalDocument
 
 
 class LegalDocumentStatus(BaseModel):
@@ -16,9 +15,9 @@ class LegalDocumentStatus(BaseModel):
     document: LegalDocument
     current_version: str
     """The version the caller must have accepted."""
-    accepted_version: Optional[str] = None
+    accepted_version: str | None = None
     """The version the caller last accepted, or `null` when they never accepted it."""
-    accepted_at: Optional[datetime] = None
+    accepted_at: datetime | None = None
     """When they accepted `accepted_version`, or `null`."""
 
 

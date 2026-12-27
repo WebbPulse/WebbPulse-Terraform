@@ -36,6 +36,9 @@ type SettledWorkspace = Workspace & {
  *
  * The run role fields are optional on the wire but always concrete here, so a
  * test can read one back and pass it straight into another fixture.
+ *
+ * @param overrides - Fields to override on the fixture.
+ * @returns A workspace, overridable field by field.
  */
 export function aWorkspace(
   overrides: Partial<SettledWorkspace> = {}
@@ -63,7 +66,12 @@ export function aWorkspace(
   };
 }
 
-/** A workspace nobody has connected an account to yet. */
+/**
+ * A workspace nobody has connected an account to yet.
+ *
+ * @param overrides - Fields to override on the fixture.
+ * @returns A workspace nobody has connected an account to yet.
+ */
 export function aFreshWorkspace(
   overrides: Partial<SettledWorkspace> = {}
 ): SettledWorkspace {
@@ -75,7 +83,12 @@ export function aFreshWorkspace(
   });
 }
 
-/** A workspace as the list returns it, never run unless `listed` says otherwise. */
+/**
+ * A workspace as the list returns it, never run unless `listed` says otherwise.
+ *
+ * @param workspace - The workspace.
+ * @returns A workspace as the list returns it, never run unless `listed` says otherwise.
+ */
 export function aListedWorkspace(
   workspace: SettledWorkspace = aWorkspace(),
   listed: { latest_run?: LatestRun | null; latest_change_at?: string } = {}
@@ -91,7 +104,12 @@ export function aListedWorkspace(
   };
 }
 
-/** A variable, overridable field by field. */
+/**
+ * A variable, overridable field by field.
+ *
+ * @param overrides - Fields to override on the fixture.
+ * @returns A variable, overridable field by field.
+ */
 export function aVariable(overrides: Partial<Variable> = {}): Variable {
   return {
     workspace_id: 'ws-01J000000000000000000000',
@@ -106,7 +124,12 @@ export function aVariable(overrides: Partial<Variable> = {}): Variable {
   };
 }
 
-/** A notification delivery, succeeded unless overridden. */
+/**
+ * A notification delivery, succeeded unless overridden.
+ *
+ * @param overrides - Fields to override on the fixture.
+ * @returns A notification delivery, succeeded unless overridden.
+ */
 export function aDelivery(
   overrides: Partial<NotificationDelivery> = {}
 ): NotificationDelivery {
@@ -123,7 +146,12 @@ export function aDelivery(
   };
 }
 
-/** A Slack notification configuration, overridable field by field. */
+/**
+ * A Slack notification configuration, overridable field by field.
+ *
+ * @param overrides - Fields to override on the fixture.
+ * @returns A Slack notification configuration, overridable field by field.
+ */
 export function aNotification(
   overrides: Partial<NotificationConfiguration> = {}
 ): NotificationConfiguration {
@@ -143,7 +171,12 @@ export function aNotification(
   };
 }
 
-/** A configuration version, overridable field by field. */
+/**
+ * A configuration version, overridable field by field.
+ *
+ * @param overrides - Fields to override on the fixture.
+ * @returns A configuration version, overridable field by field.
+ */
 export function aConfigVersion(
   overrides: Partial<ConfigVersion> = {}
 ): ConfigVersion {
@@ -159,7 +192,13 @@ export function aConfigVersion(
   };
 }
 
-/** A run in the given status, overridable field by field. */
+/**
+ * A run in the given status, overridable field by field.
+ *
+ * @param status - The status.
+ * @param overrides - Fields to override on the fixture.
+ * @returns A run in the given status, overridable field by field.
+ */
 export function aRun(
   status: RunState = 'planned',
   overrides: Partial<Run> = {}
@@ -183,7 +222,12 @@ export function aRun(
   };
 }
 
-/** One resource change, defaulting to a create and overridable field by field. */
+/**
+ * One resource change, defaulting to a create and overridable field by field.
+ *
+ * @param overrides - Fields to override on the fixture.
+ * @returns One resource change, defaulting to a create and overridable field by field.
+ */
 export function aResourceChange(
   overrides: Partial<PlanResourceChange> = {}
 ): PlanResourceChange {
@@ -206,7 +250,12 @@ export function aResourceChange(
   };
 }
 
-/** One output change, defaulting to a create and overridable field by field. */
+/**
+ * One output change, defaulting to a create and overridable field by field.
+ *
+ * @param overrides - Fields to override on the fixture.
+ * @returns One output change, defaulting to a create and overridable field by field.
+ */
 export function anOutputChange(
   overrides: Partial<PlanOutputChange> = {}
 ): PlanOutputChange {
@@ -227,6 +276,9 @@ export function anOutputChange(
  * One resource per action, plus the sensitive and known after apply cases, so
  * a test that walks the list sees each branch of the diff without building its
  * own plan each time.
+ *
+ * @param overrides - Fields to override on the fixture.
+ * @returns A plan covering every action the run page renders.
  */
 export function aRunPlan(overrides: Partial<RunPlan> = {}): RunPlan {
   return {
@@ -312,7 +364,11 @@ export function aRunPlan(overrides: Partial<RunPlan> = {}): RunPlan {
   };
 }
 
-/** A plan that found nothing to do. */
+/**
+ * A plan that found nothing to do.
+ *
+ * @returns A plan that found nothing to do.
+ */
 export function anEmptyRunPlan(): RunPlan {
   return aRunPlan({
     changes: { add: 0, change: 0, destroy: 0 },

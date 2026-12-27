@@ -88,7 +88,7 @@ def test_login_mints_a_scoped_ninety_day_key(app, client):
     assert response.status_code == 200, response.text
     assert response.headers["cache-control"] == "no-store"
     body = response.json()
-    assert body["token_type"] == "Bearer"
+    assert body["token_type"] == "Bearer"  # noqa: S105
     assert body["access_token"].startswith("wpk_")
 
     keys = person(app).get("/api/v1/api-keys").json()["items"]
@@ -208,7 +208,8 @@ def test_a_key_cannot_approve(app):
     assert response.json()["error_code"] == KEY_ACTOR_CODE
 
 
-def test_the_key_carries_only_scopes_the_person_holds(app, client):
+@pytest.mark.usefixtures("client")
+def test_the_key_carries_only_scopes_the_person_holds(app):
     """A read-only person gets a read-only login key."""
     seed_user(USER_ID)
     with TestClient(app, headers=person_headers(user_id=USER_ID, scopes=(WORKSPACES_READ,))) as reader:

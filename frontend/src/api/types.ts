@@ -86,6 +86,11 @@ export type AwsConnection = Schemas['AwsConnection'];
  */
 export type WorkspaceUpdate = Schemas['WorkspaceUpdate'];
 
+/** A scope a workspace may grant the API key each of its runs receives. */
+export type RunApiTokenScope = NonNullable<
+  WorkspaceUpdate['run_api_token_scopes']
+>[number];
+
 /** Every workspace, newest last by id. */
 export type WorkspaceList = Schemas['WorkspaceList'];
 

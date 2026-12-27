@@ -13,14 +13,15 @@ import json
 import logging
 
 import pytest
+from botocore.exceptions import ClientError
 from fastapi.testclient import TestClient
 from webbpulse.events import BATCH_FAILURES_KEY, FAILURE_ITEM_KEY, events_path
 
 from app.common.composition.wiring import build_domain_app
 from app.domains.runs import service as runs_service
-from app.domains.runs.consumers import task_failures
+from app.domains.runs.consumers import confirmations, task_failures
 
-TASK_TOKEN = "AAAAKgAAAAIAAAAAAAAAAphase-task-token"
+TASK_TOKEN = "AAAAKgAAAAIAAAAAAAAAAphase-task-token"  # noqa: S105
 STOPPED_REASON = "CannotPullContainerError: ref does not exist"
 CLUSTER_ARN = "arn:aws:ecs:us-west-2:870550636948:cluster/webbpulse-terraform-test-runner"
 
@@ -40,8 +41,6 @@ class RecordingStepFunctions:
         """Record the call, raising the configured error code when there is one."""
         self.calls.append(kwargs)
         if self.error_code:
-            from botocore.exceptions import ClientError
-
             raise ClientError({"Error": {"Code": self.error_code, "Message": "no"}}, "SendTaskFailure")
         return {}
 
@@ -52,7 +51,7 @@ def recorded(monkeypatch):
 
     def install(error_code: str = "") -> RecordingStepFunctions:
         client = RecordingStepFunctions(error_code)
-        monkeypatch.setattr(runs_service, "_stepfunctions", lambda settings: client)
+        monkeypatch.setattr(runs_service, "_stepfunctions", lambda *_args, **_kwargs: client)
         return client
 
     return install
@@ -65,7 +64,7 @@ def events_client(settings):
         yield client
 
 
-def detail(
+def detail(  # noqa: PLR0913
     run_id: str,
     *,
     task_token: str = TASK_TOKEN,
@@ -324,6 +323,46 @@ def test_a_runner_that_stops_unreported_fails_its_phase(events_client, recorded,
     ]
 
 
+def test_a_runner_killed_for_memory_says_why_on_the_run(events_client, recorded, created_run):
+    """A runner that dies without logging still leaves its stopped reason and exit code on the run."""
+    recorded()
+    run_id = created_run["run_id"]
+    reason = "OutOfMemoryError: Container killed due to memory usage"
+
+    post_batch(
+        events_client,
+        message(
+            run_id,
+            stop_code="EssentialContainerExited",
+            stopped_reason=reason,
+            containers=[{"name": "runner", "exitCode": 137}],
+        ),
+    )
+
+    assert runs_service.get_run(run_id)["error"] == f"The run failed with RunnerStopped: {reason}; runner exited 137"
+
+
+def test_a_task_that_never_started_says_why_on_the_run(events_client, recorded, created_run):
+    """A failed start leaves the ECS reason on the run, since no runner ran to log anything."""
+    recorded()
+    run_id = created_run["run_id"]
+
+    post_batch(events_client, message(run_id))
+
+    assert runs_service.get_run(run_id)["error"] == f"The run failed with TaskFailedToStart: {STOPPED_REASON}"
+
+
+@pytest.mark.parametrize("code", ["TaskTimedOut", "TaskDoesNotExist"])
+def test_a_stop_whose_token_was_consumed_leaves_the_run_error_alone(events_client, recorded, created_run, code):
+    """When the runner already reported, its own account of the failure is the one the run keeps."""
+    recorded(code)
+    run_id = created_run["run_id"]
+
+    post_batch(events_client, message(run_id))
+
+    assert not runs_service.get_run(run_id).get("error")
+
+
 def test_a_cause_longer_than_step_functions_accepts_is_truncated(events_client, recorded, created_run):
     """An unusually long stopped reason must not fail the call that fails the run."""
     client = recorded()
@@ -342,7 +381,6 @@ def test_both_consumers_share_the_one_events_route(events_client, recorded, plan
     stop reaches the stop consumer, which sends nothing because the run has
     already left planning.
     """
-    from app.domains.runs.consumers import confirmations
 
     client = recorded()
     run_id = planned_with_changes["run_id"]
@@ -358,5 +396,5 @@ def test_both_consumers_share_the_one_events_route(events_client, recorded, plan
     response = post_batch(events_client, confirmation, stop)
 
     assert response.json()[BATCH_FAILURES_KEY] == []
-    assert runs_service.get_run(run_id)["confirm_task_token"] == "confirm-token"
+    assert runs_service.get_run(run_id)["confirm_task_token"] == "confirm-token"  # noqa: S105
     assert client.calls == []

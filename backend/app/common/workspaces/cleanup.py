@@ -22,10 +22,18 @@ from __future__ import annotations
 import json
 import logging
 import time
-from typing import Any, Final, Mapping, Sequence
+from collections.abc import Mapping, Sequence
+from typing import TYPE_CHECKING, Any, Final
 
-from ..composition.settings import Settings, get_settings
-from ..db import repositories
+import boto3
+
+from app.common.composition.settings import Settings, get_settings
+from app.common.db import repositories
+
+if TYPE_CHECKING:
+    from mypy_boto3_s3.client import S3Client
+    from mypy_boto3_s3.type_defs import ObjectIdentifierTypeDef
+    from mypy_boto3_sqs.client import SQSClient
 
 _log = logging.getLogger(__name__)
 
@@ -43,15 +51,15 @@ CONSUMER_BUDGET_SECONDS: Final = 20.0
 leaving headroom under the function's thirty second timeout."""
 
 
-class MalformedCleanup(Exception):
+class MalformedCleanupError(Exception):
     """The message body is not a cleanup this consumer can act on."""
 
 
-class WorkspaceStillPresent(Exception):
+class WorkspaceStillPresentError(Exception):
     """The workspace row still exists, so its delete has not finished and nothing is purged."""
 
 
-class PurgeFailed(Exception):
+class PurgeFailedError(Exception):
     """S3 refused to delete some object versions."""
 
 
@@ -70,17 +78,13 @@ def state_prefix(workspace_id: str) -> str:
     return f"workspaces/{workspace_id}/"
 
 
-def _s3(settings: Settings) -> Any:
+def _s3(settings: Settings) -> S3Client:
     """An S3 client. Imported late so nothing connects at import."""
-    import boto3
-
     return boto3.client("s3", region_name=settings.AWS_REGION_NAME or None, endpoint_url=settings.s3_endpoint_url)
 
 
-def _sqs(settings: Settings) -> Any:
+def _sqs(settings: Settings) -> SQSClient:
     """An SQS client. Imported late so nothing connects at import."""
-    import boto3
-
     return boto3.client("sqs", region_name=settings.AWS_REGION_NAME or None)
 
 
@@ -94,7 +98,7 @@ def purge_prefix(bucket: str, prefix: str, *, settings: Settings) -> int:
     client = _s3(settings)
     removed = 0
     for page in client.get_paginator("list_object_versions").paginate(Bucket=bucket, Prefix=prefix):
-        targets = [
+        targets: list[ObjectIdentifierTypeDef] = [
             {"Key": str(item["Key"]), "VersionId": str(item["VersionId"])}
             for item in [*page.get("Versions", []), *page.get("DeleteMarkers", [])]
         ]
@@ -104,7 +108,8 @@ def purge_prefix(bucket: str, prefix: str, *, settings: Settings) -> int:
             errors = response.get("Errors", [])
             if errors:
                 codes = sorted({str(error.get("Code", "")) for error in errors})
-                raise PurgeFailed(f"{len(errors)} object versions under {prefix} could not be deleted: {codes}")
+                msg = f"{len(errors)} object versions under {prefix} could not be deleted: {codes}"
+                raise PurgeFailedError(msg)
             removed += len(batch)
     return removed
 
@@ -157,19 +162,23 @@ def enqueue(workspace_id: str, run_ids: Sequence[str], *, settings: Settings | N
 
 
 def _parse(record: Mapping[str, Any]) -> tuple[str, list[str]]:
-    """The workspace id and run ids one record's body names, or `MalformedCleanup`."""
+    """The workspace id and run ids one record's body names, or `MalformedCleanupError`."""
     try:
         body = json.loads(str(record.get("body", "")))
     except ValueError as error:
-        raise MalformedCleanup("The cleanup body is not JSON.") from error
+        msg = "The cleanup body is not JSON."
+        raise MalformedCleanupError(msg) from error
     if not isinstance(body, Mapping) or body.get("kind") != CLEANUP_KIND:
-        raise MalformedCleanup("The body is not a workspace cleanup.")
+        msg = "The body is not a workspace cleanup."
+        raise MalformedCleanupError(msg)
     workspace_id = body.get("workspace_id")
     run_ids = body.get("run_ids", [])
     if not isinstance(workspace_id, str) or not workspace_id.startswith("ws-"):
-        raise MalformedCleanup("The cleanup names no workspace.")
+        msg = "The cleanup names no workspace."
+        raise MalformedCleanupError(msg)
     if not isinstance(run_ids, list) or not all(isinstance(item, str) and item for item in run_ids):
-        raise MalformedCleanup("The cleanup's run ids are not a list of ids.")
+        msg = "The cleanup's run ids are not a list of ids."
+        raise MalformedCleanupError(msg)
     return workspace_id, [str(item) for item in run_ids]
 
 
@@ -177,13 +186,13 @@ def handle_record(record: Mapping[str, Any], *, settings: Settings | None = None
     """Purge what one cleanup message names, continuing in a new message if time runs out.
 
     Raises:
-        MalformedCleanup: The body cannot be acted on, so it parks on the dead letter queue.
-        WorkspaceStillPresent: The delete has not finished, so the message is retried.
+        MalformedCleanupError: The body cannot be acted on, so it parks on the dead letter queue.
+        WorkspaceStillPresentError: The delete has not finished, so the message is retried.
     """
     resolved = settings or get_settings()
     workspace_id, run_ids = _parse(record)
     if repositories.workspaces(resolved).get({"workspace_id": workspace_id}) is not None:
-        raise WorkspaceStillPresent(workspace_id)
+        raise WorkspaceStillPresentError(workspace_id)
     remaining = purge(
         workspace_id,
         run_ids,
@@ -205,9 +214,9 @@ def handle_record(record: Mapping[str, Any], *, settings: Settings | None = None
 
 __all__ = [
     "CLEANUP_KIND",
-    "MalformedCleanup",
-    "PurgeFailed",
-    "WorkspaceStillPresent",
+    "MalformedCleanupError",
+    "PurgeFailedError",
+    "WorkspaceStillPresentError",
     "enqueue",
     "handle_record",
     "messages",

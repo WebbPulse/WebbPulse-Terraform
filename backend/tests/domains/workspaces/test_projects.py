@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import Any
 
+import pytest
+
 from app.common.db import repositories
 from tests.conftest import WORKSPACE_PAYLOAD
 
@@ -124,7 +126,8 @@ def test_a_project_holding_workspaces_cannot_be_deleted(auth_client, workspace):
     assert "PROJECT_NOT_EMPTY" in refused.text
 
 
-def test_the_workspace_list_filters_by_project(auth_client, workspace):
+@pytest.mark.usefixtures("workspace")
+def test_the_workspace_list_filters_by_project(auth_client):
     """`project_id` keeps one project's workspaces, the default included."""
     project_id = create_project(auth_client, "Terraform")["project_id"]
     other = auth_client.post(WORKSPACES, json={**WORKSPACE_PAYLOAD, "name": "other", "project_id": project_id})

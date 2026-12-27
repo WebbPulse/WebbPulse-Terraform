@@ -10,4 +10,4 @@ one line rather than for the file or the project.
 
 from __future__ import annotations
 
-from webbpulse.e2e.suite import *  # noqa: F401,F403  # pyright: ignore[reportWildcardImportFromLibrary]
+from webbpulse.e2e.suite import *  # noqa: F403  # pyright: ignore[reportWildcardImportFromLibrary]

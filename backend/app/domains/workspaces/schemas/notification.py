@@ -7,12 +7,12 @@ and its messages never quote the value, where a validation error would echo it.
 
 from __future__ import annotations
 
-from typing import Literal, Optional
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
-from ....common.notifications.store import MAX_NAME_LENGTH
-from ....common.notifications.triggers import Trigger
+from app.common.notifications.store import MAX_NAME_LENGTH
+from app.common.notifications.triggers import Trigger
 
 DestinationType = Literal["slack", "discord", "generic"]
 """Where deliveries go: a Slack incoming webhook, a Discord channel webhook, or any HTTPS endpoint."""
@@ -29,7 +29,7 @@ class NotificationConfigurationCreate(BaseModel):
     destination_type: DestinationType
     url: SecretStr
     """The webhook URL. Stored sealed and never returned; responses show `url_masked`."""
-    token: Optional[SecretStr] = None
+    token: SecretStr | None = None
     """A generic webhook's signing token, which HMAC-SHA512 signs each body with. Never returned."""
     enabled: bool = True
     triggers: list[Trigger] = Field(default_factory=list)
@@ -40,13 +40,13 @@ class NotificationConfigurationUpdate(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    name: Optional[str] = Field(default=None, min_length=1, max_length=MAX_NAME_LENGTH)
-    destination_type: Optional[DestinationType] = None
-    url: Optional[SecretStr] = None
+    name: str | None = Field(default=None, min_length=1, max_length=MAX_NAME_LENGTH)
+    destination_type: DestinationType | None = None
+    url: SecretStr | None = None
     """A new webhook URL. Changing `destination_type` needs one."""
-    token: Optional[SecretStr] = None
-    enabled: Optional[bool] = None
-    triggers: Optional[list[Trigger]] = None
+    token: SecretStr | None = None
+    enabled: bool | None = None
+    triggers: list[Trigger] | None = None
 
 
 class NotificationDelivery(BaseModel):
@@ -55,12 +55,12 @@ class NotificationDelivery(BaseModel):
     status: DeliveryStatus
     trigger: str
     """The trigger it carried, or `verification` for a test."""
-    run_id: Optional[str] = None
-    status_code: Optional[int] = None
+    run_id: str | None = None
+    status_code: int | None = None
     """The receiver's HTTP status, absent when no answer came back."""
-    error: Optional[str] = None
+    error: str | None = None
     """What went wrong, as a category such as `timeout` or `blocked_address`, never the URL."""
-    response_excerpt: Optional[str] = None
+    response_excerpt: str | None = None
     """The start of the receiver's answer, at most 512 characters."""
     attempts: int
     attempted_at: str
@@ -80,7 +80,7 @@ class NotificationConfiguration(BaseModel):
     has_token: bool
     created_at: str
     updated_at: str
-    last_delivery: Optional[NotificationDelivery] = None
+    last_delivery: NotificationDelivery | None = None
 
 
 class NotificationConfigurationList(BaseModel):

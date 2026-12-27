@@ -7,9 +7,8 @@ the installation covering the repository and lists what that installation sees.
 from __future__ import annotations
 
 import re
-from collections.abc import Iterator
 from dataclasses import dataclass, field
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import httpx
 import pytest
@@ -21,6 +20,9 @@ from app.common.db import repositories
 from app.common.github import loader
 from app.domains.workspaces import vcs_connect
 from tests.conftest import WORKSPACE_PAYLOAD
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
 BASE = "/api/v1/workspaces"
 INSTALLATION_ID = 7001
@@ -99,7 +101,8 @@ def _stored(settings, workspace_id: str) -> dict:
     return repositories.workspaces(settings).get({"workspace_id": workspace_id}) or {}
 
 
-def test_create_resolves_the_repository(auth_client, github, settings):
+@pytest.mark.usefixtures("github")
+def test_create_resolves_the_repository(auth_client, settings):
     """The id, installation, canonical name and default branch come from the App."""
     payload = WORKSPACE_PAYLOAD | {"vcs_repo": "webbpulse/webbpulse-terraform"}
     response = auth_client.post(BASE, json=payload)
@@ -113,14 +116,16 @@ def test_create_resolves_the_repository(auth_client, github, settings):
     assert _stored(settings, body["workspace_id"])["vcs_repo_key"] == "webbpulse/webbpulse-terraform"
 
 
-def test_create_keeps_a_requested_branch(auth_client, github):
+@pytest.mark.usefixtures("github")
+def test_create_keeps_a_requested_branch(auth_client):
     """The default branch only fills an absent one."""
     payload = WORKSPACE_PAYLOAD | {"vcs_repo": REPOSITORY["full_name"], "tracked_branch": "release"}
     response = auth_client.post(BASE, json=payload)
     assert response.json()["tracked_branch"] == "release"
 
 
-def test_a_repository_the_app_cannot_see_is_a_422(auth_client, github):
+@pytest.mark.usefixtures("github")
+def test_a_repository_the_app_cannot_see_is_a_422(auth_client):
     """Nothing is written, and the code names the fix."""
     response = auth_client.post(BASE, json=WORKSPACE_PAYLOAD | {"vcs_repo": "someone/else"})
     assert response.status_code == 422
@@ -146,7 +151,8 @@ def test_a_github_failure_is_reported_as_unavailable(auth_client, github, failur
     assert "failed" not in response.text
 
 
-def test_patch_connects_and_changes_the_repository(auth_client, workspace, github, settings):
+@pytest.mark.usefixtures("github")
+def test_patch_connects_and_changes_the_repository(auth_client, workspace, settings):
     """A new repository replaces the id and the installation, and brings its default branch."""
     url = f"{BASE}/{workspace['workspace_id']}"
     first = auth_client.patch(url, json={"vcs_repo": REPOSITORY["full_name"]}).json()
@@ -170,7 +176,8 @@ def test_resaving_a_connected_repository_calls_github_once(auth_client, workspac
     assert response.json()["tracked_branch"] == "feature"
 
 
-def test_a_name_only_binding_is_upgraded_without_moving_its_branch(auth_client, workspace, github, settings):
+@pytest.mark.usefixtures("github")
+def test_a_name_only_binding_is_upgraded_without_moving_its_branch(auth_client, workspace, settings):
     """A binding made before the App existed gains its id on the next save."""
     repositories.workspaces(settings).update(
         {"workspace_id": workspace["workspace_id"]},
@@ -182,7 +189,8 @@ def test_a_name_only_binding_is_upgraded_without_moving_its_branch(auth_client, 
     assert response.json()["tracked_branch"] == "x"
 
 
-def test_disconnecting_removes_the_resolved_ids(auth_client, workspace, github, settings):
+@pytest.mark.usefixtures("github")
+def test_disconnecting_removes_the_resolved_ids(auth_client, workspace, settings):
     """A null clears the name, the key, the id and the installation."""
     url = f"{BASE}/{workspace['workspace_id']}"
     auth_client.patch(url, json={"vcs_repo": REPOSITORY["full_name"]})

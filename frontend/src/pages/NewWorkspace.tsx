@@ -5,18 +5,16 @@
  * the settings, and the CLI and API workflows go straight to the settings.
  */
 
+import { Button, buttonVariants, Field } from '@webbpulse/ui';
 import { useId, useState, type ReactNode } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useMutationWithRefetch } from '@webbpulse/api-client/react';
 
 import { api, DEFAULT_PROJECT_ID, type WorkspaceCreate } from '../api';
 import {
-  Button,
   ErrorNotice,
-  Field,
   INPUT_CLASS,
   PageHeader,
-  buttonClass,
   useIsAdmin,
 } from '../components';
 import { ProjectPicker } from './ProjectPicker';
@@ -45,7 +43,12 @@ import {
 /** One step of the flow. */
 type StepId = 'workflow' | 'repository' | 'settings';
 
-/** The steps a workflow walks through, with their labels. */
+/**
+ * The steps a workflow walks through, with their labels.
+ *
+ * @param workflow - The workflow.
+ * @returns The steps a workflow walks through, with their labels.
+ */
 function stepsFor(
   workflow: Workflow | null
 ): readonly { id: StepId; label: string }[] {
@@ -56,7 +59,11 @@ function stepsFor(
     : [first, last];
 }
 
-/** The new workspace page. */
+/**
+ * The new workspace page.
+ *
+ * @returns The new workspace page.
+ */
 export function NewWorkspace(): React.ReactElement {
   const navigate = useNavigate();
   const isAdmin = useIsAdmin();
@@ -139,7 +146,10 @@ export function NewWorkspace(): React.ReactElement {
         crumbs={[{ label: 'Workspaces', to: '/workspaces' }]}
         title="Create a new workspace"
         actions={
-          <Link to="/workspaces" className={buttonClass('ghost')}>
+          <Link
+            to="/workspaces"
+            className={buttonVariants({ variant: 'ghost' })}
+          >
             Cancel
           </Link>
         }
@@ -158,7 +168,7 @@ export function NewWorkspace(): React.ReactElement {
           title="Connect to a repository"
           description="Choose the repository this workspace plans and applies from. Pushes to its branch start runs, and pull requests get plan-only runs."
           footer={
-            <Button variant="secondary" onClick={back}>
+            <Button variant="outline" onClick={back}>
               Back
             </Button>
           }
@@ -209,6 +219,8 @@ export function NewWorkspace(): React.ReactElement {
  *
  * A finished step is a button back to itself, so a choice can be revisited
  * without walking back one step at a time.
+ *
+ * @returns The numbered steps across the top, as HCP Terraform draws them.
  */
 function StepIndicator({
   steps,
@@ -299,7 +311,11 @@ function StepIndicator({
   );
 }
 
-/** A step's panel: its heading, one line of context, the body and its buttons. */
+/**
+ * A step's panel: its heading, one line of context, the body and its buttons.
+ *
+ * @returns A step's panel: its heading, one line of context, the body and its buttons.
+ */
 function StepSection({
   title,
   description,
@@ -365,7 +381,11 @@ const WORKFLOW_ICONS: Record<Workflow, ReactNode> = {
   ),
 };
 
-/** Step one: three wide tiles, version control first, each advancing on a click. */
+/**
+ * Step one: three wide tiles, version control first, each advancing on a click.
+ *
+ * @returns Step one: three wide tiles, version control first, each advancing on a click.
+ */
 function WorkflowStep({
   onChoose,
 }: {
@@ -451,7 +471,11 @@ interface SettingsStepProps {
   onSubmit: () => void;
 }
 
-/** The last step: name and description, with the rest under advanced options. */
+/**
+ * The last step: name and description, with the rest under advanced options.
+ *
+ * @returns The last step: name and description, with the rest under advanced options.
+ */
 function SettingsStep({
   workflow,
   repository,
@@ -496,13 +520,13 @@ function SettingsStep({
         title="Configure settings"
         footer={
           <>
-            <Button variant="secondary" onClick={onBack}>
+            <Button variant="outline" onClick={onBack}>
               Back
             </Button>
             <Button
               type="submit"
               variant="primary"
-              busy={busy}
+              loading={busy}
               busyLabel="Creating the workspace"
               disabled={missing !== null}
               aria-describedby={missing === null ? undefined : hintId}

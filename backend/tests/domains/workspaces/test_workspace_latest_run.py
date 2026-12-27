@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+import pytest
 from webbpulse.dynamodb import Repository, new_ulid
 
 from app.common.db import repositories
@@ -78,7 +79,8 @@ def test_each_workspace_gets_its_own_newest_run(auth_client, workspace):
     assert items["second"]["latest_run"]["status"] == "awaiting_confirmation"
 
 
-def test_the_list_reads_runs_once_rather_than_per_workspace(auth_client, workspace, monkeypatch):
+@pytest.mark.usefixtures("workspace")
+def test_the_list_reads_runs_once_rather_than_per_workspace(auth_client, monkeypatch):
     """The newest runs come from one read of `by_recency`, never a query per workspace."""
     for name in ("second", "third"):
         created = auth_client.post(BASE, json={**WORKSPACE_PAYLOAD, "name": name}).json()

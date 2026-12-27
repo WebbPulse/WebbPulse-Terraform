@@ -8,6 +8,11 @@ from typing import Any
 import pytest
 
 from app.common.runs import session_policy
+from app.domains.workspaces.schemas.workspace import (
+    PLAN_ASSUME_ROLE_ARN_MAX_LENGTH,
+    PLAN_ASSUME_ROLE_ARNS_MAX,
+    validate_plan_assume_role_arns,
+)
 
 ACTION_PATTERN = re.compile(r"^[a-z0-9-]+:[A-Za-z0-9*?]+$")
 """What IAM accepts for an action other than the bare `*`.
@@ -120,7 +125,8 @@ def test_the_plan_document_names_no_write_action() -> None:
     document = plan_document([READER])
     for statement in document["Statement"]:
         assert statement["Effect"] == "Allow"
-        assert "NotAction" not in statement and "NotResource" not in statement
+        assert "NotAction" not in statement
+        assert "NotResource" not in statement
     for action in actions(document):
         assert ACTION_PATTERN.match(action), action
         assert READ_ONLY_ACTION.match(action), action
@@ -168,7 +174,7 @@ def test_state_objects_are_scoped_to_the_workspace_prefix(phase: str) -> None:
     assert listing["Resource"] == [f"arn:aws:s3:::{BUCKET}"]
     assert listing["Condition"] == {"StringLike": {"s3:prefix": [f"workspaces/{WORKSPACE_ID}/*"]}}
     assert by_sid["StateEncryption"]["Resource"] == [KMS_KEY]
-    assert not any("*" == action or action.endswith(":*") for action in actions(document))
+    assert not any(action == "*" or action.endswith(":*") for action in actions(document))
 
 
 def test_a_plan_may_write_only_lock_objects() -> None:
@@ -229,7 +235,6 @@ def test_the_apply_phase_ignores_reader_roles() -> None:
 
 def test_a_realistic_organization_reader_list_fits_the_session_policy_limit() -> None:
     """Twelve readers, one per workload account plus the factory secrets reader, pass validation and fit."""
-    from app.domains.workspaces.schemas.workspace import validate_plan_assume_role_arns
 
     arns = [f"arn:aws:iam::{index:012d}:role/OrganizationAccountReadOnlyRole" for index in range(1, 12)]
     arns.append("arn:aws:iam::870550636948:role/webbpulse-terraform-factory-secrets-reader")
@@ -239,11 +244,6 @@ def test_a_realistic_organization_reader_list_fits_the_session_policy_limit() ->
 
 def test_the_largest_allowed_reader_list_passes_validation_but_not_the_size_check() -> None:
     """The count and length caps admit a list too long for STS, so the size check is what refuses it."""
-    from app.domains.workspaces.schemas.workspace import (
-        PLAN_ASSUME_ROLE_ARN_MAX_LENGTH,
-        PLAN_ASSUME_ROLE_ARNS_MAX,
-        validate_plan_assume_role_arns,
-    )
 
     head = "arn:aws:iam::123456789012:role/"
     arns = [
@@ -258,17 +258,13 @@ def test_the_largest_allowed_reader_list_passes_validation_but_not_the_size_chec
 
 def test_a_reader_arn_past_the_cap_is_refused() -> None:
     """One character over the length cap fails validation."""
-    from app.domains.workspaces.schemas.workspace import (
-        PLAN_ASSUME_ROLE_ARN_MAX_LENGTH,
-        validate_plan_assume_role_arns,
-    )
 
     head = "arn:aws:iam::123456789012:role/"
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="longer than"):
         validate_plan_assume_role_arns([head + "r" * (PLAN_ASSUME_ROLE_ARN_MAX_LENGTH - len(head) + 1)])
 
 
-SECRET = "arn:aws:secretsmanager:us-west-2:870550636948:secret:example-prod/app-*"
+SECRET = "arn:aws:secretsmanager:us-west-2:870550636948:secret:example-prod/app-*"  # noqa: S105
 
 
 def test_a_named_list_is_all_a_plan_reads() -> None:
@@ -298,14 +294,13 @@ def test_an_empty_list_reads_no_secret() -> None:
         ([SECRET], True, [SECRET]),
     ],
 )
-def test_which_secrets_a_plan_reads(listed: list[str], speculative: bool, expected: list[str] | None) -> None:
+def test_which_secrets_a_plan_reads(listed: list[str], *, speculative: bool, expected: list[str] | None) -> None:
     """A list bounds every plan; without one a confirmable plan reads any and a speculative plan none."""
     assert session_policy.plan_secret_arns_for(listed, speculative=speculative) == expected
 
 
 def test_the_budget_check_covers_both_unlisted_shapes() -> None:
     """The largest reader list fits beside the wildcard, and long secret patterns tip it over."""
-    from app.domains.workspaces.schemas.workspace import PLAN_ASSUME_ROLE_ARN_MAX_LENGTH
 
     head = "arn:aws:iam::123456789012:role/"
     readers = [f"{head}{index:02d}{'r' * (PLAN_ASSUME_ROLE_ARN_MAX_LENGTH - len(head) - 2)}" for index in range(10)]
@@ -345,9 +340,9 @@ def test_only_organization_readers_render_no_exact_statement() -> None:
 @pytest.mark.parametrize("organization_id", ["", "not-an-org", "o-short"])
 def test_an_organization_reader_without_an_organization_id_is_never_rendered(organization_id: str) -> None:
     """With no valid organization id the policy refuses to render rather than drop the condition."""
-    with pytest.raises(session_policy.OrganizationIdRequired):
+    with pytest.raises(session_policy.OrganizationIdRequiredError):
         session_policy.for_phase("plan", [ORGANIZATION_READER], organization_id=organization_id)
-    with pytest.raises(session_policy.OrganizationIdRequired):
+    with pytest.raises(session_policy.OrganizationIdRequiredError):
         session_policy.plan_policy_fits([ORGANIZATION_READER], [], organization_id=organization_id)
 
 
@@ -359,7 +354,6 @@ def test_the_apply_phase_ignores_organization_readers() -> None:
 
 def test_the_platform_reader_set_fits_only_with_the_organization_wildcard() -> None:
     """Nineteen per account readers beside the plan secrets overflow; the wildcard beside two exact readers fits."""
-    from app.domains.workspaces.schemas.workspace import validate_plan_assume_role_arns
 
     secrets = [f"arn:aws:secretsmanager:us-west-2:870550636948:secret:{index}{'s' * 100}" for index in range(3)]
     per_account = [f"arn:aws:iam::{index:012d}:role/OrganizationAccountReadOnlyRole" for index in range(1, 20)]
@@ -385,7 +379,6 @@ def test_the_platform_reader_set_fits_only_with_the_organization_wildcard() -> N
 )
 def test_an_account_wildcard_with_an_exact_role_name_passes_validation(arn: str) -> None:
     """The account field alone may be `*`."""
-    from app.domains.workspaces.schemas.workspace import validate_plan_assume_role_arns
 
     assert validate_plan_assume_role_arns([arn]) == [arn]
 
@@ -411,7 +404,6 @@ def test_an_account_wildcard_with_an_exact_role_name_passes_validation(arn: str)
 )
 def test_every_other_wildcard_placement_is_refused(arn: str) -> None:
     """A wildcard in the role name, the path or any field but the account fails validation."""
-    from app.domains.workspaces.schemas.workspace import validate_plan_assume_role_arns
 
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="exact IAM role ARNs"):
         validate_plan_assume_role_arns([arn])

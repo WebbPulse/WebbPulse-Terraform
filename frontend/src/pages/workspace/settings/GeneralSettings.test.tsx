@@ -204,3 +204,96 @@ describe('GeneralSettings remote state sharing', () => {
     });
   });
 });
+
+describe('GeneralSettings run API access', () => {
+  beforeEach(() => {
+    resetApiMock();
+    apiMock.getWorkspace.mockResolvedValue(aWorkspace());
+    apiMock.listConfigVersions.mockResolvedValue({ items: [] });
+    apiMock.listRuns.mockResolvedValue({ items: [] });
+    apiMock.listWorkspaces.mockResolvedValue({ items: [] });
+    apiMock.updateWorkspace.mockResolvedValue(
+      aWorkspace({ run_api_token_scopes: ['workspaces:read'] })
+    );
+  });
+
+  it('shows none when runs get no API key', async () => {
+    renderPage();
+
+    const form = await screen.findByRole('form', { name: 'Run API access' });
+    expect(
+      within(form).getByRole('status', { name: 'Current scopes' })
+    ).toHaveTextContent('none');
+    for (const box of within(form).getAllByRole('checkbox')) {
+      expect(box).not.toBeChecked();
+    }
+    expect(
+      within(form).getByRole('button', { name: 'Save run API access' })
+    ).toBeDisabled();
+  });
+
+  it('lets an admin grant scopes, sent in canonical order', async () => {
+    renderPage();
+
+    const form = await screen.findByRole('form', { name: 'Run API access' });
+    await userEvent.click(
+      within(form).getByRole('checkbox', { name: 'variables:read' })
+    );
+    await userEvent.click(
+      within(form).getByRole('checkbox', { name: 'workspaces:read' })
+    );
+    await userEvent.click(
+      within(form).getByRole('button', { name: 'Save run API access' })
+    );
+
+    expect(apiMock.updateWorkspace).toHaveBeenCalledWith(WORKSPACE_ID, {
+      run_api_token_scopes: ['workspaces:read', 'variables:read'],
+    });
+    expect(await within(form).findByText('Saved.')).toBeInTheDocument();
+  });
+
+  it('clears the grant with null when every scope is unticked', async () => {
+    apiMock.getWorkspace.mockResolvedValue(
+      aWorkspace({ run_api_token_scopes: ['workspaces:read'] })
+    );
+    renderPage();
+
+    const form = await screen.findByRole('form', { name: 'Run API access' });
+    expect(
+      within(form).getByRole('status', { name: 'Current scopes' })
+    ).toHaveTextContent('workspaces:read');
+    const box = within(form).getByRole('checkbox', {
+      name: 'workspaces:read',
+    });
+    expect(box).toBeChecked();
+    await userEvent.click(box);
+    await userEvent.click(
+      within(form).getByRole('button', { name: 'Save run API access' })
+    );
+
+    expect(apiMock.updateWorkspace).toHaveBeenCalledWith(WORKSPACE_ID, {
+      run_api_token_scopes: null,
+    });
+  });
+
+  it('is read only for someone who is not an admin', async () => {
+    apiMock.getWorkspace.mockResolvedValue(
+      aWorkspace({ run_api_token_scopes: ['workspaces:read'] })
+    );
+    renderPage(signedInAuthClient());
+
+    const form = await screen.findByRole('form', { name: 'Run API access' });
+    expect(
+      within(form).getByRole('checkbox', { name: 'workspaces:read' })
+    ).toBeChecked();
+    for (const box of within(form).getAllByRole('checkbox')) {
+      expect(box).toBeDisabled();
+    }
+    expect(
+      within(form).queryByRole('button', { name: 'Save run API access' })
+    ).not.toBeInTheDocument();
+    expect(
+      within(form).getByText(/Only an admin can change run API access\./)
+    ).toBeInTheDocument();
+  });
+});

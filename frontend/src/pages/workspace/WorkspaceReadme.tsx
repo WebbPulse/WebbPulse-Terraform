@@ -5,9 +5,10 @@ import { useMemo } from 'react';
 import { useQueryAuth } from '@webbpulse/auth/react';
 import { usePolledQuery } from '@webbpulse/api-client/react';
 
-import { api, type ConfigVersion, type ConfigVersionDetail } from '../../api';
+import { api, type ConfigVersion } from '../../api';
 import { Markdown } from '../../components';
 import { readmeResolvers, readmeSourceUrl, readmeVersion } from './readme';
+import { contract } from '../../api/contract';
 
 /** Props for {@link WorkspaceReadme}. */
 export interface WorkspaceReadmeProps {
@@ -22,6 +23,8 @@ export interface WorkspaceReadmeProps {
  * The README is stored on the configuration version when it is ingested, so this
  * reads one row and never reaches GitHub. Nothing renders until it arrives, and
  * a version with no README leaves a one line hint rather than an empty card.
+ *
+ * @returns The README of the configuration the workspace tracks.
  */
 export function WorkspaceReadme({
   workspaceId,
@@ -31,9 +34,10 @@ export function WorkspaceReadme({
   const auth = useQueryAuth();
   const version = readmeVersion(versions);
   const versionId = version?.config_version_id ?? '';
-  const query = usePolledQuery<ConfigVersionDetail>(
+  const query = usePolledQuery(
     ({ signal }) => api.getConfigVersion(workspaceId, versionId, { signal }),
     {
+      parse: contract('ConfigVersionDetail'),
       intervalMs: 300_000,
       queryKey: ['config-version-readme', workspaceId, versionId],
       enabled: versionId !== '',

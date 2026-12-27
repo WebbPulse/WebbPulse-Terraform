@@ -11,25 +11,24 @@ read nothing, so it is refused the write.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Final
+from typing import Annotated, Final
 
 from fastapi import APIRouter, Depends, HTTPException, status
+from webbpulse.identity.claims import AuthorizerClaims
 from webbpulse.identity.scopes import is_api_key_actor
 
-from ...common.core.auth import claims
-from ...common.db.users import User, UserRepository, utc_now
-from ...common.legal import (
+from app.common.core.auth import claims
+from app.common.db.users import User, UserRepository, utc_now
+from app.common.legal import (
     ACCEPTANCE_REQUIRED_CODE,
     CURRENT_LEGAL_VERSIONS,
     LEGAL_DOCUMENTS,
-    LegalAcceptanceRequired,
+    LegalAcceptanceRequiredError,
     outstanding_documents,
     require_current_versions,
 )
-from .schemas.legal import LegalAcceptanceCreate, LegalAcceptanceStatus, LegalDocumentStatus
 
-if TYPE_CHECKING:
-    from webbpulse.identity.claims import AuthorizerClaims
+from .schemas.legal import LegalAcceptanceCreate, LegalAcceptanceStatus, LegalDocumentStatus
 
 router = APIRouter()
 
@@ -40,7 +39,7 @@ NO_ACCOUNT_CODE: Final = "ACCOUNT_NOT_FOUND"
 """The error code for a caller whose `users` row is gone."""
 
 
-def _caller(current: "AuthorizerClaims") -> User:
+def _caller(current: AuthorizerClaims) -> User:
     """The caller's own users row, or a 404 when the subject has none.
 
     Args:
@@ -85,7 +84,7 @@ def render_status(user: User) -> LegalAcceptanceStatus:
 
 
 @router.get("/legal/acceptance", response_model=LegalAcceptanceStatus)
-def read_legal_acceptance(current: "AuthorizerClaims" = Depends(claims)) -> LegalAcceptanceStatus:
+def read_legal_acceptance(current: Annotated[AuthorizerClaims, Depends(claims)]) -> LegalAcceptanceStatus:
     """Which legal documents the caller has accepted, and which they still must.
 
     Args:
@@ -99,7 +98,7 @@ def read_legal_acceptance(current: "AuthorizerClaims" = Depends(claims)) -> Lega
 
 @router.post("/legal/acceptance", response_model=LegalAcceptanceStatus)
 def accept_legal_documents(
-    payload: LegalAcceptanceCreate, current: "AuthorizerClaims" = Depends(claims)
+    payload: LegalAcceptanceCreate, current: Annotated[AuthorizerClaims, Depends(claims)]
 ) -> LegalAcceptanceStatus:
     """Record that the caller accepted the current version of every legal document.
 
@@ -124,7 +123,7 @@ def accept_legal_documents(
         )
     try:
         versions = require_current_versions(payload.versions)
-    except LegalAcceptanceRequired as refusal:
+    except LegalAcceptanceRequiredError as refusal:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail={"message": str(refusal), "error_code": ACCEPTANCE_REQUIRED_CODE},

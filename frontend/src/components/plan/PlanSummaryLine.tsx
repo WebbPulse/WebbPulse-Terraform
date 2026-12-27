@@ -8,7 +8,13 @@ export interface PlanSummaryLineProps {
   className?: string;
 }
 
-/** How many listed resources match `predicate`. */
+/**
+ * How many listed resources match `predicate`.
+ *
+ * @param plan - The plan.
+ * @param predicate - The predicate.
+ * @returns How many listed resources match `predicate`.
+ */
 function countWhere(
   plan: PlanSummaryLineProps['plan'],
   predicate: (change: PlanResourceChange) => boolean
@@ -24,6 +30,8 @@ function countWhere(
  * understates what the apply will do. Imports, moves and forgets are counted
  * when present, as Terraform's own summary does, since they change the state
  * without adding, changing or destroying anything.
+ *
+ * @returns The plan's counts, or the sentence for a plan with nothing to do.
  */
 export function PlanSummaryLine({
   plan,
@@ -98,7 +106,11 @@ export function PlanSummaryLine({
   );
 }
 
-/** One coloured count and the words after it. */
+/**
+ * One coloured count and the words after it.
+ *
+ * @returns One coloured count and the words after it.
+ */
 function Count({
   value,
   word,

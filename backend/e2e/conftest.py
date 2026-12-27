@@ -12,12 +12,34 @@ from __future__ import annotations
 import os
 import secrets
 import time
-from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
-from typing import Any
+from datetime import datetime
+from typing import TYPE_CHECKING, Any
 
+import boto3
 import pytest
 from runs_cleanup import end_runs_for_workspace
+from webbpulse.e2e import (
+    GATE_HEADER,
+    Click,
+    ExpectText,
+    ExpectUrl,
+    ExpectVisible,
+    Fill,
+    Goto,
+    Journey,
+    LoginForm,
+    Record,
+    RouteSpec,
+)
+from webbpulse.e2e.client import DEFAULT_PER_MINUTE, E2EClient
+from webbpulse.e2e.identity import login, step_up
+from webbpulse.e2e.journeys import expand
+
+from app.common.composition.app import build_app
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Iterator, Sequence
 
 pytest_plugins = ["webbpulse.e2e"]
 
@@ -96,8 +118,6 @@ def _document_environment() -> Iterator[None]:
 def e2e_openapi_document() -> dict[str, Any]:
     """This commit's OpenAPI document, built with no AWS call."""
     with _document_environment():
-        from app.common.composition.app import build_app
-
         return dict(build_app().openapi())
 
 
@@ -118,13 +138,12 @@ def pytest_e2e_login_form(env: Any) -> Any:
     is the copy shown at the viewport the browser suite runs at, so the marker the
     plugin waits on is the one actually on screen.
     """
-    from webbpulse.e2e import LoginForm
 
     del env
     return LoginForm(
         path="/sign-in",
         email="input[type=email]",
-        password="input[type=password]",
+        password="input[type=password]",  # noqa: S106
         submit="button[type=submit]:has-text('Sign in')",
         signed_in_marker="aside nav[aria-label='Primary'] a[href='/workspaces']",
         sign_out="aside button:has-text('Sign out')",
@@ -136,7 +155,6 @@ def pytest_e2e_login_form(env: Any) -> Any:
 
 def pytest_e2e_routes(env: Any) -> Any:
     """Every route the SPA mounts, and who may see it."""
-    from webbpulse.e2e import RouteSpec
 
     del env
     return [
@@ -164,7 +182,6 @@ def pytest_e2e_journeys(env: Any) -> Any:
     because only `Fill`, `ExpectText` and `ExpectUrl` expand that placeholder: a `Click`
     locator carrying it would be searched for literally and never match a row.
     """
-    from webbpulse.e2e import Click, ExpectText, ExpectUrl, ExpectVisible, Fill, Goto, Journey, Record
 
     if not resolve_journey_run_role_arn(env):
         return []
@@ -223,25 +240,20 @@ def _cleanup_client(env: Any) -> Any:
     The cleanup hook runs at session start, before any fixture has signed in, and at
     session end, after they have torn down, so it cannot borrow the `api` fixture.
     """
-    from webbpulse.e2e import GATE_HEADER
-    from webbpulse.e2e.client import DEFAULT_PER_MINUTE, E2EClient
-    from webbpulse.e2e.identity import login
 
     gate: dict[str, str] = {}
     if env.gate_ssm_parameter:
-        import boto3
-
         parameter = (
             boto3.session.Session(region_name=env.aws_region)
             .client("ssm")
             .get_parameter(Name=env.gate_ssm_parameter, WithDecryption=True)
         )
-        gate = {GATE_HEADER: str(parameter["Parameter"]["Value"])}
+        gate = {GATE_HEADER: str(parameter["Parameter"].get("Value", ""))}
 
     client = E2EClient(base_url=env.api_base_url, gate_headers=gate, per_minute=DEFAULT_PER_MINUTE)
     try:
         return login(client, env.user_email, env.user_password).client
-    except Exception:
+    except Exception:  # noqa: BLE001
         client.close()
         return None
 
@@ -261,7 +273,7 @@ def _delete_workspace(client: Any, workspace_id: str) -> str:
         if response.status_code == 409 and _error_code(response) == MANAGES_RESOURCES_CODE:
             problems.append(f"{workspace_id} still managed resources, so it was force deleted")
             response = client.delete(path, params={"force": "true"})
-    except Exception as error:
+    except Exception as error:  # noqa: BLE001
         problems.append(f"{workspace_id} ({type(error).__name__})")
         return "; ".join(problems)
     if response.status_code not in (200, 204, 404):
@@ -282,7 +294,7 @@ def _workspace_ids(client: Any) -> list[dict[str, Any]]:
     """Every workspace this user can see, or an empty list when the read fails."""
     try:
         response = client.get("/api/v1/workspaces")
-    except Exception:
+    except Exception:  # noqa: BLE001
         return []
     if response.status_code != 200:
         return []
@@ -300,9 +312,7 @@ def _is_stale(item: dict[str, Any]) -> bool:
     if not created:
         return True
     try:
-        from datetime import datetime
-
-        stamp = datetime.fromisoformat(str(created).replace("Z", "+00:00"))
+        stamp = datetime.fromisoformat(str(created))
     except ValueError:
         return True
     return (time.time() - stamp.timestamp()) > STALE_SECONDS
@@ -330,8 +340,6 @@ def pytest_e2e_cleanup(env: Any, phase: str, created: Sequence[Any]) -> Any:
         if phase == "start":
             targets = [str(item["workspace_id"]) for item in listed if _is_stale(item)]
         else:
-            from webbpulse.e2e.journeys import expand
-
             recorded = {
                 expand(str(item.get("name")), env.run_id)
                 for item in created
@@ -412,7 +420,6 @@ def step_up_again(user_session: Any, credentials: Any) -> Callable[[], Any]:
     outlast the step-up window, and a module scoped fixture cannot use a function scoped
     one. So a gated call that comes late steps up again right before it is sent.
     """
-    from webbpulse.e2e.identity import step_up
 
     def again() -> Any:
         """Step up now and return the shared authenticated client."""
@@ -452,7 +459,7 @@ def e2e_project_id(api: Any) -> str:
 
 
 @pytest.fixture
-def workspace(
+def workspace(  # noqa: PLR0917, PLR0913
     api: Any,
     e2e_env: Any,
     run_role_arn: str,

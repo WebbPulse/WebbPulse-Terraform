@@ -12,7 +12,8 @@ from tests.domains.registry.conftest import INSTALLATION_ID, OTHER, REPO, REPOSI
 BASE = "/api/v1/registry/modules"
 
 
-def test_connecting_names_the_module_by_convention(auth_client, github, settings):
+@pytest.mark.usefixtures("github")
+def test_connecting_names_the_module_by_convention(auth_client, settings):
     """`terraform-<provider>-<name>` gives the name and provider, the owner the namespace."""
     response = auth_client.post(BASE, json={"vcs_repo": REPO.lower()})
 
@@ -26,7 +27,8 @@ def test_connecting_names_the_module_by_convention(auth_client, github, settings
     assert row["vcs_installation_id"] == str(INSTALLATION_ID)
 
 
-def test_connecting_takes_a_name_and_provider(auth_client, github):
+@pytest.mark.usefixtures("github")
+def test_connecting_takes_a_name_and_provider(auth_client):
     """A repository not named by convention names its module explicitly."""
     response = auth_client.post(BASE, json={"vcs_repo": OTHER["full_name"], "name": "network", "provider": "aws"})
 
@@ -34,7 +36,8 @@ def test_connecting_takes_a_name_and_provider(auth_client, github):
     assert response.json()["source"] == "WebbPulse/network/aws"
 
 
-def test_a_repository_off_convention_needs_a_name(auth_client, github):
+@pytest.mark.usefixtures("github")
+def test_a_repository_off_convention_needs_a_name(auth_client):
     """Without a name and provider there is no address to publish under."""
     response = auth_client.post(BASE, json={"vcs_repo": OTHER["full_name"]})
 
@@ -42,7 +45,8 @@ def test_a_repository_off_convention_needs_a_name(auth_client, github):
     assert response.json()["error_code"] == "REGISTRY_INVALID_MODULE_NAME"
 
 
-def test_a_second_module_at_the_same_address_conflicts(auth_client, module):
+@pytest.mark.usefixtures("module")
+def test_a_second_module_at_the_same_address_conflicts(auth_client):
     """The address is the module's identity."""
     response = auth_client.post(BASE, json={"vcs_repo": REPO})
 
@@ -50,7 +54,8 @@ def test_a_second_module_at_the_same_address_conflicts(auth_client, module):
     assert response.json()["error_code"] == "REGISTRY_MODULE_EXISTS"
 
 
-def test_a_repository_the_app_cannot_see_is_a_422(auth_client, github):
+@pytest.mark.usefixtures("github")
+def test_a_repository_the_app_cannot_see_is_a_422(auth_client):
     """Nothing is written, and the code names the fix."""
     response = auth_client.post(BASE, json={"vcs_repo": "someone/terraform-aws-else"})
 
@@ -78,7 +83,8 @@ def test_a_github_failure_is_reported_as_unavailable(auth_client, github, failur
     assert response.json()["error_code"] == "GITHUB_UNAVAILABLE"
 
 
-def test_get_returns_the_module_and_its_versions(auth_client, module, publish):
+@pytest.mark.usefixtures("module")
+def test_get_returns_the_module_and_its_versions(auth_client, publish):
     """A connected module reads back with what its tags published."""
     publish("1.0.0")
 
@@ -98,7 +104,8 @@ def test_get_of_an_unknown_module_is_not_found(auth_client):
     assert response.json()["error_code"] == "REGISTRY_NOT_FOUND"
 
 
-def test_delete_removes_the_module_its_versions_and_its_tarballs(auth_client, module, publish, settings):
+@pytest.mark.usefixtures("module")
+def test_delete_removes_the_module_its_versions_and_its_tarballs(auth_client, publish, settings):
     """After a delete Terraform finds nothing and the bucket holds nothing for it."""
     publish("1.0.0")
     publish("1.1.0")
@@ -114,14 +121,16 @@ def test_delete_removes_the_module_its_versions_and_its_tarballs(auth_client, mo
     assert auth_client.delete(f"{BASE}/WebbPulse/example/aws").status_code == 404
 
 
-def test_a_deleted_module_publishes_nothing_more(auth_client, module, publish):
+@pytest.mark.usefixtures("module")
+def test_a_deleted_module_publishes_nothing_more(auth_client, publish):
     """Once disconnected, a tag on the repository finds no module."""
     auth_client.delete(f"{BASE}/WebbPulse/example/aws")
 
     assert publish("2.0.0") == {}
 
 
-def test_writes_require_the_registry_write_scope(scoped_client, module):
+@pytest.mark.usefixtures("module")
+def test_writes_require_the_registry_write_scope(scoped_client):
     """`registry:read` lists and reads but cannot connect or delete."""
     with scoped_client(REGISTRY_READ) as client:
         assert client.get(BASE).status_code == 200

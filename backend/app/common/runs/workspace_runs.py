@@ -13,10 +13,11 @@ from typing import Any, Final, Literal
 
 from boto3.dynamodb.conditions import Attr, Key
 from webbpulse.dynamodb import ConditionFailed
+from webbpulse.pagination import iter_all
 
-from ..composition.settings import Settings, get_settings
-from ..db import repositories
-from ..db.tables import RUNS_BY_RECENCY_INDEX, RUNS_BY_WORKSPACE_INDEX, RUNS_COLLECTION, SEMAPHORE_RUN_ID
+from app.common.composition.settings import Settings, get_settings
+from app.common.db import repositories
+from app.common.db.tables import RUNS_BY_RECENCY_INDEX, RUNS_BY_WORKSPACE_INDEX, RUNS_COLLECTION, SEMAPHORE_RUN_ID
 
 RunStatus = Literal[
     "pending",
@@ -51,7 +52,7 @@ LATEST_RUN_FIELDS: Final = (
 _ULID_LENGTH: Final = 26
 
 
-class RunStillActive(Exception):
+class RunStillActiveError(Exception):
     """A run on the workspace has not finished, so the workspace cannot go yet."""
 
     def __init__(self, run_id: str, status: str) -> None:
@@ -65,10 +66,13 @@ def _workspace_runs(workspace_id: str, *, settings: Settings) -> list[dict[str, 
     """Every run row on one workspace, newest first, never the semaphore row."""
     return [
         item
-        for item in repositories.runs(settings).iter_query(
-            Key("workspace_id").eq(workspace_id),
-            index_name=RUNS_BY_WORKSPACE_INDEX,
-            ascending=False,
+        for item in iter_all(
+            repositories.runs(settings).query_pages(
+                Key("workspace_id").eq(workspace_id),
+                index_name=RUNS_BY_WORKSPACE_INDEX,
+                ascending=False,
+            ),
+            reason="completeness-check",
         )
         if str(item.get("run_id", "")) and str(item.get("run_id", "")) != SEMAPHORE_RUN_ID
     ]
@@ -88,7 +92,7 @@ def _parked_saved_plan(item: dict[str, Any]) -> bool:
 def require_no_active_run(
     workspace_id: str, *, ignore_plan_only: bool = False, settings: Settings | None = None
 ) -> None:
-    """Raise `RunStillActive` for the newest run on the workspace that is not finished.
+    """Raise `RunStillActiveError` for the newest run on the workspace that is not finished.
 
     A status outside `TERMINAL_RUN_STATUSES` counts as still going, including one
     this module does not know, so a new status fails closed. `ignore_plan_only`
@@ -102,7 +106,7 @@ def require_no_active_run(
             continue
         status = str(item.get("status", ""))
         if status not in TERMINAL_RUN_STATUSES:
-            raise RunStillActive(str(item["run_id"]), status)
+            raise RunStillActiveError(str(item["run_id"]), status)
 
 
 def delete_workspace_runs(workspace_id: str, *, settings: Settings | None = None) -> int:
@@ -111,7 +115,7 @@ def delete_workspace_runs(workspace_id: str, *, settings: Settings | None = None
     Each delete is conditional on the row still belonging to this workspace and
     still being finished, so a run created after `require_no_active_run` looked is
     never removed out from under its execution: its delete fails the condition and
-    this raises `RunStillActive` for it instead. A row already gone by then is
+    this raises `RunStillActiveError` for it instead. A row already gone by then is
     skipped rather than refused. The run's artifacts are purged by the workspace
     cleanup and its logs are left to the log group retention.
     """
@@ -129,7 +133,7 @@ def delete_workspace_runs(workspace_id: str, *, settings: Settings | None = None
             current = repository.get({"run_id": run_id})
             if current is None:
                 continue
-            raise RunStillActive(run_id, str(current.get("status", ""))) from error
+            raise RunStillActiveError(run_id, str(current.get("status", ""))) from error
         deleted += 1
     return deleted
 
@@ -161,10 +165,13 @@ def latest_runs(workspace_ids: list[str], *, settings: Settings | None = None) -
     found: dict[str, dict[str, Any]] = {}
     if not missing:
         return found
-    for item in repositories.runs(resolved).iter_query(
-        Key("collection").eq(RUNS_COLLECTION),
-        index_name=RUNS_BY_RECENCY_INDEX,
-        ascending=False,
+    for item in iter_all(
+        repositories.runs(resolved).query_pages(
+            Key("collection").eq(RUNS_COLLECTION),
+            index_name=RUNS_BY_RECENCY_INDEX,
+            ascending=False,
+        ),
+        reason="lookup-without-index",
     ):
         run_id = str(item.get("run_id", ""))
         workspace_id = str(item.get("workspace_id", ""))

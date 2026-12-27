@@ -23,10 +23,10 @@ import json
 import os
 import secrets
 import time
-from collections.abc import Iterator
 from typing import Any
 from urllib.parse import parse_qsl, unquote, urlsplit
 
+import boto3
 import pytest
 from botocore.exceptions import WaiterError
 
@@ -68,7 +68,6 @@ def aws_session(region: str) -> Any:
 
     Refused unless the credentials resolve to exactly `E2E_AWS_CONNECT_ACCOUNT`.
     """
-    import boto3
 
     session = boto3.session.Session(region_name=region)
     role_arn = os.environ.get(ROLE_VARIABLE, "").strip()
@@ -191,9 +190,10 @@ def delete_the_stack(session: Any, stack_name: str) -> None:
     client.delete_stack(StackName=stack_name)
     try:
         client.get_waiter("stack_delete_complete").wait(StackName=stack_name)
-        return
     except WaiterError:
         pass
+    else:
+        return
     resources = client.describe_stack_resources(StackName=stack_name)["StackResources"]
     stuck = [resource for resource in resources if resource["ResourceStatus"] == "DELETE_FAILED"]
     iam = session.client("iam")
@@ -221,7 +221,7 @@ def wait_for_connection(api: Any, workspace_id: str, status: str, timeout: int) 
 
 
 @pytest.fixture
-def unconnected_workspace(api: Any, e2e_env: Any, created_resources: list[Any]) -> Iterator[dict[str, Any]]:
+def unconnected_workspace(api: Any, e2e_env: Any, created_resources: list[Any]) -> dict[str, Any]:
     """A workspace with no run role, registered for the session sweep before it is used."""
     body = {
         "name": f"{e2e_env.resource_prefix}{secrets.token_hex(3)}",
@@ -233,7 +233,7 @@ def unconnected_workspace(api: Any, e2e_env: Any, created_resources: list[Any]) 
         pytest.fail(f"creating the workspace answered {response.status_code}")
     created = dict(response.json())
     created_resources.append({"kind": "workspace", "id": created["workspace_id"]})
-    yield created
+    return created
 
 
 @pytest.mark.usefixtures("stepped_up_session")

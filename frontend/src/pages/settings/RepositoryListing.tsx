@@ -3,20 +3,26 @@
 import { usePolledQuery } from '@webbpulse/api-client/react';
 import { useQueryAuth } from '@webbpulse/auth/react';
 
-import { api, type RepositoryList } from '../../api';
+import { api } from '../../api';
 import { ErrorNotice } from '../../components';
 import { RowsSkeleton } from './Skeleton';
+import { contract } from '../../api/contract';
 
-/** The repositories one installation reaches, read only. */
+/**
+ * The repositories one installation reaches, read only.
+ *
+ * @returns The repositories one installation reaches, read only.
+ */
 export function RepositoryListing({
   installationId,
 }: {
   installationId: string;
 }): React.ReactElement {
   const auth = useQueryAuth();
-  const query = usePolledQuery<RepositoryList>(
+  const query = usePolledQuery(
     ({ signal }) => api.listGitHubRepositories(installationId, { signal }),
     {
+      parse: contract('RepositoryList'),
       intervalMs: 300_000,
       queryKey: `github-repositories-${installationId}`,
       auth,

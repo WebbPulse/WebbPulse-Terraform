@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import io
 import tarfile
-from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 
 from app.common.github import repack
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 
 def _archive(path: Path, files: dict[str, bytes]) -> Path:
@@ -45,26 +48,26 @@ def test_a_reserved_first_part_is_dropped(tmp_path):
 
 def test_a_path_escaping_the_root_is_rejected(tmp_path):
     source = _archive(tmp_path / "in.tar.gz", {"../evil.tf": b""})
-    with pytest.raises(repack.ArchiveRejected):
+    with pytest.raises(repack.ArchiveRejectedError):
         repack.repack(source, tmp_path / "out.tar.gz")
 
 
 def test_too_many_members_is_rejected(tmp_path, monkeypatch):
     monkeypatch.setattr(repack, "MAX_MEMBERS", 2)
     source = _archive(tmp_path / "in.tar.gz", {"a.tf": b"", "b.tf": b"", "c.tf": b""})
-    with pytest.raises(repack.ArchiveRejected):
+    with pytest.raises(repack.ArchiveRejectedError):
         repack.repack(source, tmp_path / "out.tar.gz")
 
 
 def test_too_many_unpacked_bytes_is_rejected(tmp_path, monkeypatch):
     monkeypatch.setattr(repack, "MAX_UNPACKED_BYTES", 10)
     source = _archive(tmp_path / "in.tar.gz", {"a.tf": b"x" * 8, "b.tf": b"y" * 8})
-    with pytest.raises(repack.ArchiveRejected):
+    with pytest.raises(repack.ArchiveRejectedError):
         repack.repack(source, tmp_path / "out.tar.gz")
 
 
 def test_bytes_that_are_not_a_gzipped_tar_are_rejected(tmp_path):
     source = tmp_path / "in.tar.gz"
     source.write_bytes(b"not an archive")
-    with pytest.raises(repack.ArchiveRejected):
+    with pytest.raises(repack.ArchiveRejectedError):
         repack.repack(source, tmp_path / "out.tar.gz")

@@ -1,5 +1,6 @@
 /** The workspaces list, sortable, searchable and grouped by project, with the way to create one. */
 
+import { buttonVariants, Spinner } from '@webbpulse/ui';
 import { Link, useSearchParams } from 'react-router-dom';
 import { usePolledQuery } from '@webbpulse/api-client/react';
 import { useQueryAuth } from '@webbpulse/auth/react';
@@ -8,18 +9,14 @@ import {
   api,
   DEFAULT_PROJECT_ID,
   type Project,
-  type ProjectList,
-  type WorkspaceList,
   type WorkspaceListItem,
   type WorkspaceSort,
 } from '../api';
 import {
   EmptyState,
   ErrorNotice,
-  buttonClass,
   PageHeader,
   SegmentedControl,
-  Spinner,
 } from '../components';
 import { NameSearch, SortSelect, WorkspaceRows } from './workspaceListing';
 import {
@@ -29,6 +26,7 @@ import {
   readSort,
   withParam,
 } from './workspaceListingRules';
+import { contract } from '../api/contract';
 
 /** The refetch key the list reads and the create form invalidates. */
 export const WORKSPACES_KEY = 'workspaces';
@@ -38,7 +36,11 @@ export const PROJECTS_KEY = 'projects';
 
 type Grouping = 'none' | 'project';
 
-/** The workspaces list. */
+/**
+ * The workspaces list.
+ *
+ * @returns The workspaces list.
+ */
 export function Workspaces(): React.ReactElement {
   const auth = useQueryAuth();
   const [params, setParams] = useSearchParams();
@@ -46,13 +48,19 @@ export function Workspaces(): React.ReactElement {
   const search = params.get('q') ?? '';
   const grouping: Grouping =
     params.get('group') === 'project' ? 'project' : 'none';
-  const query = usePolledQuery<WorkspaceList>(
+  const query = usePolledQuery(
     ({ signal }) => api.listWorkspaces({ signal }, { sort }),
-    { intervalMs: 30_000, queryKey: [WORKSPACES_KEY, sort], auth }
+    {
+      parse: contract('WorkspaceList'),
+      intervalMs: 30_000,
+      queryKey: [WORKSPACES_KEY, sort],
+      auth,
+    }
   );
-  const projects = usePolledQuery<ProjectList>(
+  const projects = usePolledQuery(
     ({ signal }) => api.listProjects({ signal }),
     {
+      parse: contract('ProjectList'),
       intervalMs: 60_000,
       queryKey: PROJECTS_KEY,
       auth,
@@ -72,15 +80,21 @@ export function Workspaces(): React.ReactElement {
         description="Each workspace holds one root module, its variables and its runs."
         meta={
           query.isFetching && !query.isLoading ? (
-            <Spinner label="Refreshing workspaces" className="size-3.5" />
+            <Spinner label="Refreshing workspaces" size="sm" />
           ) : null
         }
         actions={
           <>
-            <Link to="/projects" className={buttonClass('secondary')}>
+            <Link
+              to="/projects"
+              className={buttonVariants({ variant: 'outline' })}
+            >
               Projects
             </Link>
-            <Link to="/workspaces/new" className={buttonClass('primary')}>
+            <Link
+              to="/workspaces/new"
+              className={buttonVariants({ variant: 'primary' })}
+            >
               New workspace
             </Link>
           </>
@@ -90,7 +104,7 @@ export function Workspaces(): React.ReactElement {
       {grouping === 'project' ? <ErrorNotice error={projects.error} /> : null}
       {query.isLoading ? (
         <div className="flex items-center gap-2 text-sm text-text-faint">
-          <Spinner label="Loading workspaces" className="size-4" />
+          <Spinner label="Loading workspaces" size="sm" />
           Loading workspaces
         </div>
       ) : (
@@ -117,7 +131,11 @@ export function Workspaces(): React.ReactElement {
   );
 }
 
-/** The controls over the list, then the list flat or by project, or an invitation to create the first one. */
+/**
+ * The controls over the list, then the list flat or by project, or an invitation to create the first one.
+ *
+ * @returns The controls over the list, then the list flat or by project, or an invitation to create the first one.
+ */
 function WorkspaceListing({
   workspaces,
   projects,
@@ -143,7 +161,10 @@ function WorkspaceListing({
         title="No workspaces yet."
         hint="Connect a repository, or upload configuration from the CLI or the API."
         action={
-          <Link to="/workspaces/new" className={buttonClass('primary')}>
+          <Link
+            to="/workspaces/new"
+            className={buttonVariants({ variant: 'primary' })}
+          >
             Create the first workspace
           </Link>
         }
@@ -178,7 +199,7 @@ function WorkspaceListing({
       ) : grouping === 'project' ? (
         projects === null ? (
           <div className="flex items-center gap-2 text-sm text-text-faint">
-            <Spinner label="Loading projects" className="size-4" />
+            <Spinner label="Loading projects" size="sm" />
             Loading projects
           </div>
         ) : (
@@ -195,7 +216,11 @@ function WorkspaceListing({
   );
 }
 
-/** The list grouped by project, each project with its workspaces and their latest runs. */
+/**
+ * The list grouped by project, each project with its workspaces and their latest runs.
+ *
+ * @returns The list grouped by project, each project with its workspaces and their latest runs.
+ */
 function ProjectGroups({
   workspaces,
   projects,

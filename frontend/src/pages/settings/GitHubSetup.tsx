@@ -1,10 +1,11 @@
 /** Where GitHub returns after an install: confirm it with GitHub, store it, and show what it reaches. */
 
+import { Spinner } from '@webbpulse/ui';
 import { useCallback } from 'react';
 import { Link } from 'react-router-dom';
 
 import { api, type Installation } from '../../api';
-import { ErrorNotice, PageHeader, Spinner } from '../../components';
+import { ErrorNotice, PageHeader } from '../../components';
 import { repositoryAccess } from './repositoryAccess';
 import { RepositoryListing } from './RepositoryListing';
 import { useCallbackOnce } from './useCallbackOnce';
@@ -20,7 +21,11 @@ const CRUMBS = [
 const PRIMARY_LINK_CLASS =
   'inline-flex h-8 items-center rounded-md bg-accent px-3 text-sm font-medium text-accent-contrast hover:bg-accent-hover';
 
-/** The setup callback page. */
+/**
+ * The setup callback page.
+ *
+ * @returns The setup callback page.
+ */
 export function GitHubSetup(): React.ReactElement {
   const params = useInitialParams();
   const installationId = Number(params.get('installation_id') ?? '');
@@ -46,7 +51,7 @@ export function GitHubSetup(): React.ReactElement {
       <PageHeader title="Install the GitHub App" crumbs={CRUMBS} />
       {result.isLoading ? (
         <div className="flex items-center gap-2 text-sm text-text-faint">
-          <Spinner label="Confirming the installation" className="size-4" />
+          <Spinner label="Confirming the installation" size="sm" />
           Confirming the installation with GitHub
         </div>
       ) : result.data !== null ? (
@@ -81,7 +86,11 @@ export function GitHubSetup(): React.ReactElement {
   );
 }
 
-/** The confirmed installation, its repositories and what to do next. */
+/**
+ * The confirmed installation, its repositories and what to do next.
+ *
+ * @returns The confirmed installation, its repositories and what to do next.
+ */
 function Installed({
   installation,
   updated,

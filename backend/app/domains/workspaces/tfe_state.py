@@ -18,19 +18,30 @@ import base64
 import binascii
 import hashlib
 import json
-from typing import Any, Final
+from typing import TYPE_CHECKING, Any, Final
 
-from ...common.composition.settings import Settings, get_settings
-from ...common.workspaces.reads import get_workspace
+import boto3
+from botocore.exceptions import ClientError
+
+from app.common.composition.settings import Settings, get_settings
+from app.common.workspaces.reads import get_workspace
+
 from . import locks
 from .state_versions import (
     METADATA_READ_CEILING,
     STATE_CONTENT_TYPE,
-    StateBucketMissing,
-    StateVersionNotFound,
+    StateBucketMissingError,
+    StateVersionNotFoundError,
     get_state_version,
     state_key,
 )
+
+if TYPE_CHECKING:
+    from mypy_boto3_s3.client import S3Client
+    from mypy_boto3_s3.type_defs import PutObjectRequestTypeDef
+
+OUTPUT_ID_PARTS: Final = 3
+"""The fields an encoded state version output id carries."""
 
 STATE_VERSION_PREFIX: Final = "sv-"
 """What every `tfe.v2` state version id starts with."""
@@ -45,22 +56,20 @@ STATE_CREATE_CEILING: Final = 4 * 1024 * 1024
 """The largest state accepted inline: base64 of it still fits Lambda's 6 MB request."""
 
 
-class StateRejected(Exception):
+class StateRejectedError(Exception):
     """The state cannot be written as sent: a 422 the CLI shows verbatim."""
 
 
-class StateConflict(Exception):
+class StateConflictError(Exception):
     """The state would overwrite newer or unrelated state, or the caller lacks the lock: a 409."""
 
 
-class OutputNotFound(Exception):
+class OutputNotFoundError(Exception):
     """No such output on that state version."""
 
 
-def _s3(settings: Settings) -> Any:
+def _s3(settings: Settings) -> S3Client:
     """An S3 client. Imported late so nothing connects at import."""
-    import boto3
-
     return boto3.client(
         "s3",
         region_name=settings.AWS_REGION_NAME or None,
@@ -69,9 +78,10 @@ def _s3(settings: Settings) -> Any:
 
 
 def _bucket(settings: Settings) -> str:
-    """The state bucket, or `StateBucketMissing`."""
+    """The state bucket, or `StateBucketMissingError`."""
     if not settings.STATE_BUCKET:
-        raise StateBucketMissing("STATE_BUCKET is unset, so there is no state.")
+        msg = "STATE_BUCKET is unset, so there is no state."
+        raise StateBucketMissingError(msg)
     return settings.STATE_BUCKET
 
 
@@ -89,10 +99,10 @@ def state_version_id(workspace_id: str, version_id: str) -> str:
 
 
 def parse_state_version_id(value: str) -> tuple[str, str]:
-    """The workspace id and S3 version id an `sv-` id names, or `StateVersionNotFound`."""
+    """The workspace id and S3 version id an `sv-` id names, or `StateVersionNotFoundError`."""
     body = value.removeprefix(STATE_VERSION_PREFIX)
     if body == value or len(body) <= ULID_LENGTH:
-        raise StateVersionNotFound(value)
+        raise StateVersionNotFoundError(value)
     return f"ws-{body[:ULID_LENGTH]}", body[ULID_LENGTH:]
 
 
@@ -103,23 +113,23 @@ def output_id(workspace_id: str, version_id: str, name: str) -> str:
 
 
 def parse_output_id(value: str) -> tuple[str, str, str]:
-    """The workspace, version and output name a `wsout-` id names, or `OutputNotFound`."""
+    """The workspace, version and output name a `wsout-` id names, or `OutputNotFoundError`."""
     body = value.removeprefix(OUTPUT_PREFIX)
     if body == value:
-        raise OutputNotFound(value)
+        raise OutputNotFoundError(value)
     try:
         decoded = json.loads(base64.urlsafe_b64decode(body + "=" * (-len(body) % 4)))
     except (ValueError, binascii.Error) as error:
-        raise OutputNotFound(value) from error
-    if not (isinstance(decoded, list) and len(decoded) == 3 and all(isinstance(part, str) for part in decoded)):
-        raise OutputNotFound(value)
+        raise OutputNotFoundError(value) from error
+    if not (
+        isinstance(decoded, list) and len(decoded) == OUTPUT_ID_PARTS and all(isinstance(part, str) for part in decoded)
+    ):
+        raise OutputNotFoundError(value)
     return decoded[0], decoded[1], decoded[2]
 
 
 def current_version_id(workspace_id: str, *, settings: Settings | None = None) -> str | None:
     """The S3 version id of the workspace's current state, or None when it has none."""
-    from botocore.exceptions import ClientError
-
     resolved = settings or get_settings()
     get_workspace(workspace_id, settings=resolved)
     try:
@@ -143,8 +153,6 @@ def _read(workspace_id: str, version_id: str | None, settings: Settings) -> tupl
     A body over `METADATA_READ_CEILING` is returned truncated by one byte past the
     ceiling, which callers treat as unreadable.
     """
-    from botocore.exceptions import ClientError
-
     kwargs: dict[str, Any] = {"Bucket": _bucket(settings), "Key": state_key(workspace_id)}
     if version_id is not None:
         kwargs["VersionId"] = version_id
@@ -170,7 +178,7 @@ def _parse(content: bytes) -> dict[str, Any] | None:
     return parsed if isinstance(parsed, dict) else None
 
 
-def _value_type(value: Any) -> str:
+def _value_type(value: object) -> str:
     """HCP's coarse `type` for an output value, from its JSON shape."""
     if isinstance(value, bool):
         return "boolean"
@@ -192,13 +200,13 @@ def outputs(workspace_id: str, version_id: str, *, settings: Settings | None = N
     decode a value without reading the whole state.
 
     Raises:
-        StateVersionNotFound: No such state version on this workspace.
+        StateVersionNotFoundError: No such state version on this workspace.
     """
     resolved = settings or get_settings()
     get_workspace(workspace_id, settings=resolved)
     read = _read(workspace_id, version_id, resolved)
     if read is None:
-        raise StateVersionNotFound(version_id)
+        raise StateVersionNotFoundError(version_id)
     parsed = _parse(read[1]) or {}
     found = parsed.get("outputs")
     rendered = []
@@ -223,33 +231,36 @@ def output(output_ref: str, *, settings: Settings | None = None) -> tuple[str, s
     """One output by its `wsout-` id, with the workspace and version it belongs to.
 
     Raises:
-        OutputNotFound: The id does not name an output of a state version.
+        OutputNotFoundError: The id does not name an output of a state version.
     """
     workspace_id, version_id, name = parse_output_id(output_ref)
     try:
         found = outputs(workspace_id, version_id, settings=settings)
-    except StateVersionNotFound as error:
-        raise OutputNotFound(output_ref) from error
+    except StateVersionNotFoundError as error:
+        raise OutputNotFoundError(output_ref) from error
     for item in found:
         if item["name"] == name:
             return workspace_id, version_id, item
-    raise OutputNotFound(output_ref)
+    raise OutputNotFoundError(output_ref)
 
 
-def _decode(encoded: Any) -> bytes:
-    """The state bytes out of the request's base64, or `StateRejected`."""
+def _decode(encoded: object) -> bytes:
+    """The state bytes out of the request's base64, or `StateRejectedError`."""
     if not isinstance(encoded, str) or not encoded:
-        raise StateRejected("param is missing or the value is empty: state")
+        msg = "param is missing or the value is empty: state"
+        raise StateRejectedError(msg)
     try:
         content = base64.b64decode(encoded, validate=True)
     except (ValueError, binascii.Error) as error:
-        raise StateRejected("The state is not valid base64.") from error
+        msg = "The state is not valid base64."
+        raise StateRejectedError(msg) from error
     if len(content) > STATE_CREATE_CEILING:
-        raise StateRejected("The state is larger than the 4 MB an inline state version may carry.")
+        msg = "The state is larger than the 4 MB an inline state version may carry."
+        raise StateRejectedError(msg)
     return content
 
 
-def create(
+def create(  # noqa: PLR0915, PLR0912, C901
     workspace_id: str,
     subject: str,
     attributes: dict[str, Any],
@@ -265,8 +276,8 @@ def create(
     so no run's engine is writing at the same time.
 
     Raises:
-        StateRejected: The request is malformed or the bytes do not match it.
-        StateConflict: The caller lacks the lock, or the state would go backwards.
+        StateRejectedError: The request is malformed or the bytes do not match it.
+        StateConflictError: The caller lacks the lock, or the state would go backwards.
     """
     resolved = settings or get_settings()
     get_workspace(workspace_id, settings=resolved)
@@ -274,62 +285,73 @@ def create(
 
     md5 = attributes.get("md5")
     if not isinstance(md5, str) or hashlib.md5(content, usedforsecurity=False).hexdigest() != md5.lower():
-        raise StateRejected("The state does not match its md5.")
+        msg = "The state does not match its md5."
+        raise StateRejectedError(msg)
     serial = attributes.get("serial")
     if type(serial) is not int or serial < 0:
-        raise StateRejected("The serial must be a whole number.")
+        msg = "The serial must be a whole number."
+        raise StateRejectedError(msg)
     lineage = attributes.get("lineage")
     if lineage is not None and not isinstance(lineage, str):
-        raise StateRejected("The lineage must be a string.")
+        msg = "The lineage must be a string."
+        raise StateRejectedError(msg)
     force = attributes.get("force") is True
 
     parsed = _parse(content)
     if parsed is None:
-        raise StateRejected("The state is not a Terraform state document.")
+        msg = "The state is not a Terraform state document."
+        raise StateRejectedError(msg)
     if parsed.get("serial") != serial:
-        raise StateRejected("The state's serial does not match the serial sent.")
+        msg = "The state's serial does not match the serial sent."
+        raise StateRejectedError(msg)
     if lineage and parsed.get("lineage") != lineage:
-        raise StateRejected("The state's lineage does not match the lineage sent.")
+        msg = "The state's lineage does not match the lineage sent."
+        raise StateRejectedError(msg)
 
     if locks.lock_holder(workspace_id, settings=resolved) != subject:
-        raise StateConflict("The workspace must be locked by you before its state can be written.")
+        msg = "The workspace must be locked by you before its state can be written."
+        raise StateConflictError(msg)
 
     current = _read(workspace_id, None, resolved)
     if current is not None and not force:
         current_version, current_content = current
         current_state = _parse(current_content)
         if current_state is None:
-            raise StateConflict("The current state cannot be read, so only a forced write may replace it.")
+            msg = "The current state cannot be read, so only a forced write may replace it."
+            raise StateConflictError(msg)
         if current_state.get("lineage") != parsed.get("lineage"):
-            raise StateConflict("The state's lineage differs from the current state's. Use -force to replace it.")
+            msg = "The state's lineage differs from the current state's. Use -force to replace it."
+            raise StateConflictError(msg)
         current_serial = current_state.get("serial")
         if type(current_serial) is int:
             if serial < current_serial:
-                raise StateConflict(f"The state's serial {serial} is older than the current serial {current_serial}.")
+                msg = f"The state's serial {serial} is older than the current serial {current_serial}."
+                raise StateConflictError(msg)
             if serial == current_serial:
                 if content == current_content:
                     return current_version
-                raise StateConflict(f"The state differs from the current state at the same serial {serial}.")
+                msg = f"The state differs from the current state at the same serial {serial}."
+                raise StateConflictError(msg)
 
-    encryption: dict[str, str] = {"ServerSideEncryption": "aws:kms"}
+    request: PutObjectRequestTypeDef = {
+        "Bucket": _bucket(resolved),
+        "Key": state_key(workspace_id),
+        "Body": content,
+        "ContentType": STATE_CONTENT_TYPE,
+        "ServerSideEncryption": "aws:kms",
+    }
     if resolved.STATE_KMS_KEY_ARN:
-        encryption["SSEKMSKeyId"] = resolved.STATE_KMS_KEY_ARN
-    written = _s3(resolved).put_object(
-        Bucket=_bucket(resolved),
-        Key=state_key(workspace_id),
-        Body=content,
-        ContentType=STATE_CONTENT_TYPE,
-        **encryption,
-    )
+        request["SSEKMSKeyId"] = resolved.STATE_KMS_KEY_ARN
+    written = _s3(resolved).put_object(**request)
     return str(written.get("VersionId") or "")
 
 
 __all__ = [
     "OUTPUT_PREFIX",
     "STATE_VERSION_PREFIX",
-    "OutputNotFound",
-    "StateConflict",
-    "StateRejected",
+    "OutputNotFoundError",
+    "StateConflictError",
+    "StateRejectedError",
     "create",
     "current_version_id",
     "describe",

@@ -1,11 +1,13 @@
 /** The project select a workspace's create form and settings share. */
 
+import { Field } from '@webbpulse/ui';
 import { usePolledQuery } from '@webbpulse/api-client/react';
 import { useQueryAuth } from '@webbpulse/auth/react';
 
-import { api, type ProjectList } from '../api';
-import { Field, INPUT_CLASS } from '../components';
+import { api } from '../api';
+import { INPUT_CLASS } from '../components';
 import { PROJECTS_KEY } from './Workspaces';
+import { contract } from '../api/contract';
 
 /** Props for {@link ProjectPicker}. */
 export interface ProjectPickerProps {
@@ -19,6 +21,8 @@ export interface ProjectPickerProps {
  * A select over every project, the default first. It renders nothing until the
  * projects load, or when they cannot, so the workspace stays in the project it
  * is in and the rest of the form still works.
+ *
+ * @returns A select over every project, the default first.
  */
 export function ProjectPicker({
   value,
@@ -27,9 +31,14 @@ export function ProjectPicker({
   disabled = false,
 }: ProjectPickerProps): React.ReactElement | null {
   const auth = useQueryAuth();
-  const projects = usePolledQuery<ProjectList>(
+  const projects = usePolledQuery(
     ({ signal }) => api.listProjects({ signal }),
-    { intervalMs: 60_000, queryKey: PROJECTS_KEY, auth }
+    {
+      parse: contract('ProjectList'),
+      intervalMs: 60_000,
+      queryKey: PROJECTS_KEY,
+      auth,
+    }
   );
   const items = projects.data?.items ?? [];
   if (items.length === 0) {

@@ -11,12 +11,14 @@ from __future__ import annotations
 import json
 import logging
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import pytest
 
-from app.common.composition.settings import Settings
 from app.worker import handler as worker
+
+if TYPE_CHECKING:
+    from app.common.composition.settings import Settings
 
 FUNCTION_ARN = "arn:aws:lambda:us-west-2:123456789012:function:webbpulse-terraform-staging-worker"
 
@@ -43,7 +45,7 @@ class FakeContext:
 @pytest.fixture(autouse=True)
 def _quiet_bootstrap(monkeypatch: pytest.MonkeyPatch) -> None:
     """Leave the suite's logging configuration alone when the handler bootstraps."""
-    monkeypatch.setattr(worker, "configure_logging", lambda *args, **kwargs: None)
+    monkeypatch.setattr(worker, "configure_logging", lambda *_args, **_kwargs: None)
 
 
 def _context(alias: str | None) -> FakeContext:
@@ -83,7 +85,8 @@ def test_every_alias_names_its_consumer() -> None:
     assert {route.source for alias, route in worker.ROUTES.items() if alias != "vcs-run-reports"} == {"aws:sqs"}
 
 
-def test_a_batch_goes_to_the_consumer_its_alias_names(settings: Settings) -> None:
+@pytest.mark.usefixtures("settings")
+def test_a_batch_goes_to_the_consumer_its_alias_names() -> None:
     """A cleanup is handled through the cleanup alias and fails through the registry's."""
     event = {"Records": [_cleanup("m-1")]}
 
@@ -101,21 +104,24 @@ def test_the_registry_alias_reaches_the_registry_consumer(caplog: pytest.LogCapt
     assert "runs.events.batch" not in events
 
 
-def test_only_the_failing_records_are_retried(settings: Settings) -> None:
+@pytest.mark.usefixtures("settings")
+def test_only_the_failing_records_are_retried() -> None:
     """A partial failure names the record that raised and only that one."""
     event = {"Records": [_cleanup("m-1"), _sqs("m-2", {"kind": "nonsense"}), _cleanup("m-3")]}
 
     assert _failed(worker.handler(event, _context("workspace-cleanup"))) == ["m-2"]
 
 
-def test_a_stream_batch_reaches_the_runs_stream_consumers(settings: Settings) -> None:
+@pytest.mark.usefixtures("settings")
+def test_a_stream_batch_reaches_the_runs_stream_consumers() -> None:
     """Records from the runs table's stream are handled through the reports alias."""
     event = {"Records": [_stream("1"), _stream("2", "INSERT")]}
 
     assert _failed(worker.handler(event, _context("vcs-run-reports"))) == []
 
 
-def test_an_empty_batch_retries_nothing(settings: Settings) -> None:
+@pytest.mark.usefixtures("settings")
+def test_an_empty_batch_retries_nothing() -> None:
     """A batch with no records is acknowledged."""
     assert worker.handler({"Records": []}, _context("run-confirmations")) == {"batchItemFailures": []}
 
@@ -123,15 +129,15 @@ def test_an_empty_batch_retries_nothing(settings: Settings) -> None:
 @pytest.mark.parametrize("alias", ["live", "$LATEST", "registry", "", None])
 def test_an_unknown_or_missing_alias_is_refused(alias: str | None) -> None:
     """An invocation through no consumer's alias raises, so the whole batch is retried."""
-    with pytest.raises(worker.UnknownAlias):
+    with pytest.raises(worker.UnknownAliasError):
         worker.handler({"Records": [_cleanup("m-1")]}, _context(alias))
 
 
 def test_a_record_from_the_wrong_kind_of_source_is_refused() -> None:
     """A queue message on the stream's alias, or a stream record on a queue's, raises."""
-    with pytest.raises(worker.UnexpectedEventSource):
+    with pytest.raises(worker.UnexpectedEventSourceError):
         worker.handler({"Records": [_cleanup("m-1")]}, _context("vcs-run-reports"))
-    with pytest.raises(worker.UnexpectedEventSource):
+    with pytest.raises(worker.UnexpectedEventSourceError):
         worker.handler({"Records": [_stream("1")]}, _context("run-notifications"))
 
 
@@ -139,7 +145,7 @@ def test_a_refused_batch_changes_nothing_first(settings: Settings) -> None:
     """The source check runs over every record before any is handled."""
     event = {"Records": [_stream("1"), _cleanup("m-1")]}
 
-    with pytest.raises(worker.UnexpectedEventSource):
+    with pytest.raises(worker.UnexpectedEventSourceError):
         worker.dispatch(event, f"{FUNCTION_ARN}:vcs-run-reports", settings=settings)
 
 

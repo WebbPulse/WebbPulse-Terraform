@@ -38,12 +38,12 @@ from webbpulse.dynamodb import now_iso
 from webbpulse.identity.api_keys import ApiKeyRecord, ApiKeyStore, MintedApiKey, mint
 from webbpulse.identity.scopes import claims_scopes
 
-from ...common.core.auth import ALL_SCOPES, RUN_TOKEN_TENANT, RUNNER_SCOPE, api_key_store
+from app.common.core.auth import ALL_SCOPES, RUN_TOKEN_TENANT, RUNNER_SCOPE, api_key_store
 
 if TYPE_CHECKING:  # pragma: no cover
     from collections.abc import Iterable, Mapping
 
-    from ...common.composition.settings import Settings
+    from app.common.composition.settings import Settings
 
 DEFAULT_EXPIRY_DAYS: Final = 90
 """How long a key minted without an expiry lasts, in days."""
@@ -64,7 +64,7 @@ than an unbounded table.
 """
 
 
-class KeyNotFound(Exception):
+class KeyNotFoundError(Exception):
     """No live key with this id, or it belongs to somebody else.
 
     One exception for both, deliberately. Telling a caller that a key exists but
@@ -72,7 +72,7 @@ class KeyNotFound(Exception):
     """
 
 
-class ScopesExceeded(Exception):
+class ScopesExceededError(Exception):
     """The requested scopes are not a subset of what the caller holds.
 
     Carries the scopes that were refused, for a message that says which ones,
@@ -86,15 +86,15 @@ class ScopesExceeded(Exception):
         super().__init__(", ".join(excess))
 
 
-class ExpiryOutOfRange(Exception):
+class ExpiryOutOfRangeError(Exception):
     """The requested expiry is in the past, beyond `MAX_EXPIRY_DAYS`, or contradicts `no_expiry`."""
 
 
-class TooManyKeys(Exception):
+class TooManyKeysError(Exception):
     """This caller already holds `MAX_KEYS_PER_USER` live keys."""
 
 
-def _store(settings: "Settings | None" = None) -> ApiKeyStore:
+def _store(settings: Settings | None = None) -> ApiKeyStore:
     """The `api-keys` table, resolved per call rather than captured.
 
     Resolved per call for the same reason `auth.api_key_store` does it: a test
@@ -104,7 +104,7 @@ def _store(settings: "Settings | None" = None) -> ApiKeyStore:
     return api_key_store(settings)
 
 
-def caller_user_id(claims: "Mapping[str, Any]") -> str:
+def caller_user_id(claims: Mapping[str, Any]) -> str:
     """The `sub` a key will be minted under, or `""` when the claims carry none.
 
     A key acts as the person who minted it, so the subject is the whole of its
@@ -113,7 +113,7 @@ def caller_user_id(claims: "Mapping[str, Any]") -> str:
     return str(claims.get("sub", "") or "").strip()
 
 
-def caller_scopes(claims: "Mapping[str, Any]") -> tuple[str, ...]:
+def caller_scopes(claims: Mapping[str, Any]) -> tuple[str, ...]:
     """The scopes the caller presented, with `runner` removed.
 
     `runner` is a run token's scope and never a person's, so it should never be
@@ -124,7 +124,7 @@ def caller_scopes(claims: "Mapping[str, Any]") -> tuple[str, ...]:
     return tuple(scope for scope in claims_scopes(claims) if scope and scope != RUNNER_SCOPE)
 
 
-def narrowed_scopes(requested: "Iterable[str] | None", held: "Iterable[str]") -> tuple[str, ...]:
+def narrowed_scopes(requested: Iterable[str] | None, held: Iterable[str]) -> tuple[str, ...]:
     """The scopes a key may carry: what was asked for, bounded by what is held.
 
     `None` or an empty request means the caller's whole set, which is the
@@ -138,7 +138,7 @@ def narrowed_scopes(requested: "Iterable[str] | None", held: "Iterable[str]") ->
         The sorted, de-duplicated scope set, always a subset of `held`.
 
     Raises:
-        ScopesExceeded: The request names a scope the caller does not hold. A
+        ScopesExceededError: The request names a scope the caller does not hold. A
             refusal rather than a silent intersection, because a key quietly
             minted narrower than asked for fails later, somewhere else, in a way
             nobody connects back to this call.
@@ -151,7 +151,7 @@ def narrowed_scopes(requested: "Iterable[str] | None", held: "Iterable[str]") ->
         return available
     excess = tuple(scope for scope in wanted if scope not in available)
     if excess:
-        raise ScopesExceeded(excess)
+        raise ScopesExceededError(excess)
     return wanted
 
 
@@ -167,25 +167,28 @@ def checked_expiry(
     an end when `no_expiry` asks for that, which stores `0`.
 
     Raises:
-        ExpiryOutOfRange: The moment has already passed, it is further than
+        ExpiryOutOfRangeError: The moment has already passed, it is further than
             `MAX_EXPIRY_DAYS` ahead, or a date was given alongside `no_expiry`.
     """
     if no_expiry:
         if expires_at is not None:
-            raise ExpiryOutOfRange("A key cannot have both an expiry and no expiry.")
+            msg = "A key cannot have both an expiry and no expiry."
+            raise ExpiryOutOfRangeError(msg)
         return 0
     reference = now or datetime.now(UTC)
     if expires_at is None:
         return int((reference + timedelta(days=DEFAULT_EXPIRY_DAYS)).timestamp())
     moment = expires_at if expires_at.tzinfo is not None else expires_at.replace(tzinfo=UTC)
     if moment <= reference:
-        raise ExpiryOutOfRange("The expiry has already passed.")
+        msg = "The expiry has already passed."
+        raise ExpiryOutOfRangeError(msg)
     if moment - reference > timedelta(days=MAX_EXPIRY_DAYS):
-        raise ExpiryOutOfRange(f"A key may not last longer than {MAX_EXPIRY_DAYS} days.")
+        msg = f"A key may not last longer than {MAX_EXPIRY_DAYS} days."
+        raise ExpiryOutOfRangeError(msg)
     return int(moment.timestamp())
 
 
-def list_keys(user_id: str, *, settings: "Settings | None" = None) -> list[ApiKeyRecord]:
+def list_keys(user_id: str, *, settings: Settings | None = None) -> list[ApiKeyRecord]:
     """One person's keys, newest first, revoked and expired ones included.
 
     Revoked and expired ones are kept in the list on purpose: a key a person can
@@ -205,15 +208,15 @@ def list_keys(user_id: str, *, settings: "Settings | None" = None) -> list[ApiKe
     )
 
 
-def mint_key(
+def mint_key(  # noqa: PLR0913
     *,
     user_id: str,
     name: str,
-    requested_scopes: "Iterable[str] | None",
-    held_scopes: "Iterable[str]",
+    requested_scopes: Iterable[str] | None,
+    held_scopes: Iterable[str],
     expires_at: datetime | None = None,
     no_expiry: bool = False,
-    settings: "Settings | None" = None,
+    settings: Settings | None = None,
 ) -> MintedApiKey:
     """Mint one key for `user_id`, returning the plaintext once.
 
@@ -235,10 +238,10 @@ def mint_key(
         The plaintext and the stored record, together, once.
 
     Raises:
-        ScopesExceeded: The request names a scope the minter does not hold.
-        ExpiryOutOfRange: The expiry is in the past, too far ahead, or given
+        ScopesExceededError: The request names a scope the minter does not hold.
+        ExpiryOutOfRangeError: The expiry is in the past, too far ahead, or given
             alongside `no_expiry`.
-        TooManyKeys: The minter already holds `MAX_KEYS_PER_USER` live keys.
+        TooManyKeysError: The minter already holds `MAX_KEYS_PER_USER` live keys.
     """
     scopes = narrowed_scopes(requested_scopes, held_scopes)
     expiry = checked_expiry(expires_at, no_expiry=no_expiry)
@@ -246,7 +249,8 @@ def mint_key(
     store = _store(settings)
     live = [record for record in list_keys(user_id, settings=settings) if record.is_usable()]
     if len(live) >= MAX_KEYS_PER_USER:
-        raise TooManyKeys(f"This account already holds {MAX_KEYS_PER_USER} live keys.")
+        msg = f"This account already holds {MAX_KEYS_PER_USER} live keys."
+        raise TooManyKeysError(msg)
 
     return mint(
         user_id=user_id,
@@ -263,7 +267,7 @@ def revoke_key(
     *,
     user_id: str,
     is_admin: bool,
-    settings: "Settings | None" = None,
+    settings: Settings | None = None,
 ) -> ApiKeyRecord:
     """Revoke one key by its id, which is the stored hash.
 
@@ -284,18 +288,18 @@ def revoke_key(
         The key as it now stands, carrying its `revoked_at`.
 
     Raises:
-        KeyNotFound: No such key, it is a run token, it belongs to somebody else
+        KeyNotFoundError: No such key, it is a run token, it belongs to somebody else
             and the caller is not an admin, or it was already revoked.
     """
     store = _store(settings)
     existing = store.get(key_id)
     if existing is None or RUNNER_SCOPE in existing.scopes:
-        raise KeyNotFound(key_id)
+        raise KeyNotFoundError(key_id)
     if not is_admin and existing.user_id != user_id:
-        raise KeyNotFound(key_id)
+        raise KeyNotFoundError(key_id)
     stamp = now_iso()
     if store.revoke(key_id, revoked_at=stamp) is None:
-        raise KeyNotFound(key_id)
+        raise KeyNotFoundError(key_id)
     return replace(existing, revoked_at=stamp)
 
 
@@ -325,11 +329,11 @@ __all__ = [
     "MAX_EXPIRY_DAYS",
     "MAX_KEYS_PER_USER",
     "ApiKeyRecord",
-    "ExpiryOutOfRange",
-    "KeyNotFound",
+    "ExpiryOutOfRangeError",
+    "KeyNotFoundError",
     "MintedApiKey",
-    "ScopesExceeded",
-    "TooManyKeys",
+    "ScopesExceededError",
+    "TooManyKeysError",
     "caller_scopes",
     "caller_user_id",
     "checked_expiry",

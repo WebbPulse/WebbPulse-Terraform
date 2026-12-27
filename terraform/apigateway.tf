@@ -50,6 +50,14 @@ locals {
       "POST /api/v1/workspaces/{workspace_id}/notification-configurations/{notification_id}/actions/verify" = { integration = "workspaces" }
     },
     {
+      "GET /api/v1/workspaces/{workspace_id}/run-triggers"  = { integration = "workspaces" }
+      "POST /api/v1/workspaces/{workspace_id}/run-triggers" = { integration = "workspaces" }
+    },
+    {
+      for method in ["GET", "PATCH", "DELETE"] :
+      "${method} /api/v1/workspaces/{workspace_id}/run-triggers/{trigger_id}" => { integration = "workspaces" }
+    },
+    {
       "GET /api/v1/projects"  = { integration = "workspaces" }
       "POST /api/v1/projects" = { integration = "workspaces" }
     },
@@ -311,27 +319,36 @@ locals {
 
 module "api" {
   source  = "terraform.webbpulse.com/WebbPulse/platform-modules/aws//modules/http-api"
-  version = "~> 2.49"
+  version = "2.95.2"
 
   name = "${local.prefix}-api"
 
-  integrations = {
-    for name in keys(local.lambda_domains) : name => {
-      lambda_function_name = module.lambda_domain[name].function_name
-      lambda_invoke_arn    = module.lambda_domain[name].invoke_arn
-    }
-  }
+  integrations = merge(
+    {
+      for name in keys(local.lambda_domains) : name => {
+        lambda_function_name = module.lambda_domain[name].function_name
+        lambda_invoke_arn    = module.lambda_domain[name].invoke_arn
+      }
+    },
+    local.lambda_api_enabled ? {
+      api = merge(module.lambda_api[0].http_api_integration, {
+        lambda_permission_statement_id = "AllowAPIGatewayInvokeApi"
+      })
+    } : {},
+  )
 
   default_integration = null
 
-  routes = local.domain_functions_enabled ? merge(
-    { "GET /health" = { integration = "workspaces" } },
-    local.product_routes,
-    local.auth_routes,
-  ) : {}
+  routes = local.domain_functions_enabled ? {
+    for key, route in merge(
+      { "GET /health" = { integration = "workspaces" } },
+      local.product_routes,
+      local.auth_routes,
+    ) : key => merge(route, local.lambda_api_routes_enabled ? { integration = "api" } : {})
+  } : {}
 
-  throttling_burst_limit = 100
-  throttling_rate_limit  = 50
+  throttling_burst_limit = 5000
+  throttling_rate_limit  = 5500
 
   access_log_retention_days = 7
 

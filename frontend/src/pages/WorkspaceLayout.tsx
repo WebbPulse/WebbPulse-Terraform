@@ -1,5 +1,6 @@
 /** The frame every workspace page shares: its header, its queries and its routes. */
 
+import { Button, Spinner } from '@webbpulse/ui';
 import { useEffect, useRef, useState } from 'react';
 import { Outlet, useParams } from 'react-router-dom';
 import { invalidateQueries, usePolledQuery } from '@webbpulse/api-client/react';
@@ -11,26 +12,27 @@ import {
   accountStatusLabel,
   api,
   hasRunRole,
-  type ConfigVersionList,
   type RunRoleCheck,
-  type RunList,
   type Workspace,
 } from '../api';
 import {
-  Button,
   CopyButton,
   ErrorNotice,
   PageHeader,
   RelativeTime,
-  Spinner,
   useWorkspaceNav,
 } from '../components';
 import { useRunRoleCheck, useSwitchToVerifiedRole } from './useRunRoleCheck';
 import { NewRunDialog } from './workspace/NewRunDialog';
 import { isSetupComplete, setupSteps } from './workspace/setup';
 import { workspaceKeys, type WorkspaceContext } from './workspaceContext';
+import { contract } from '../api/contract';
 
-/** The workspace frame: header above, the routed section below. */
+/**
+ * The workspace frame: header above, the routed section below.
+ *
+ * @returns The workspace frame: header above, the routed section below.
+ */
 export function WorkspaceLayout(): React.ReactElement {
   const { workspaceId = '' } = useParams<{ workspaceId: string }>();
   const auth = useQueryAuth();
@@ -38,17 +40,35 @@ export function WorkspaceLayout(): React.ReactElement {
   const [newRun, setNewRun] = useState(false);
   const enabled = workspaceId !== '';
   const keys = workspaceKeys(workspaceId);
-  const query = usePolledQuery<Workspace>(
+  const query = usePolledQuery(
     ({ signal }) => api.getWorkspace(workspaceId, { signal }),
-    { intervalMs: 60_000, queryKey: keys.workspace, auth, enabled }
+    {
+      parse: contract('Workspace'),
+      intervalMs: 60_000,
+      queryKey: keys.workspace,
+      auth,
+      enabled,
+    }
   );
-  const versions = usePolledQuery<ConfigVersionList>(
+  const versions = usePolledQuery(
     ({ signal }) => api.listConfigVersions(workspaceId, { signal }),
-    { intervalMs: 30_000, queryKey: keys.versions, auth, enabled }
+    {
+      parse: contract('ConfigVersionList'),
+      intervalMs: 30_000,
+      queryKey: keys.versions,
+      auth,
+      enabled,
+    }
   );
-  const runs = usePolledQuery<RunList>(
+  const runs = usePolledQuery(
     ({ signal }) => api.listRuns({ workspace_id: workspaceId }, { signal }),
-    { intervalMs: 10_000, queryKey: keys.runs, auth, enabled }
+    {
+      parse: contract('RunList'),
+      intervalMs: 10_000,
+      queryKey: keys.runs,
+      auth,
+      enabled,
+    }
   );
   const runRoleCheck = useRunRoleCheck(query.data);
   useSwitchToVerifiedRole(query.data, runRoleCheck);
@@ -89,7 +109,7 @@ export function WorkspaceLayout(): React.ReactElement {
   if (query.isLoading) {
     return (
       <div className="flex items-center gap-2 text-sm text-text-faint">
-        <Spinner label="Loading the workspace" className="size-4" />
+        <Spinner label="Loading the workspace" size="sm" />
         Loading the workspace
       </div>
     );
@@ -148,7 +168,11 @@ export function WorkspaceLayout(): React.ReactElement {
   );
 }
 
-/** The header every workspace page opens with. */
+/**
+ * The header every workspace page opens with.
+ *
+ * @returns The header every workspace page opens with.
+ */
 function WorkspaceHeader({
   workspace,
   runRoleCheck,
@@ -235,7 +259,11 @@ function WorkspaceHeader({
   );
 }
 
-/** One fact in the header's meta line. */
+/**
+ * One fact in the header's meta line.
+ *
+ * @returns One fact in the header's meta line.
+ */
 function Fact({
   label,
   children,

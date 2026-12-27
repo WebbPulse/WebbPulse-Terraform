@@ -17,6 +17,7 @@ from app.common.composition import settings as settings_module
 from app.common.db import repositories
 from app.common.workspaces import cleanup
 from app.domains.runs.consumers import dispatch
+from app.domains.workspaces import service
 from tests.conftest import ARTIFACTS_BUCKET, REGION, STATE_BUCKET
 
 BASE = "/api/v1/workspaces"
@@ -137,8 +138,8 @@ def drain(url: str) -> list[dict]:
         if not batch:
             return records
         for message in batch:
-            records.append({"body": message["Body"]})
-            client.delete_message(QueueUrl=url, ReceiptHandle=message["ReceiptHandle"])
+            records.append({"body": message.get("Body", "")})
+            client.delete_message(QueueUrl=url, ReceiptHandle=message.get("ReceiptHandle", ""))
 
 
 def test_inline_delete_removes_rows_and_every_object_version(auth_client, workspace):
@@ -182,21 +183,21 @@ def test_queued_delete_removes_rows_now_and_objects_on_consume(auth_client, work
 
 def test_consumer_refuses_while_a_failed_delete_left_the_workspace(auth_client, workspace, cleanup_queue, monkeypatch):
     """A delete that fails after sending leaves the workspace, and its message purges nothing."""
-    from app.domains.workspaces import service
 
     workspace_id = workspace["workspace_id"]
     seed_objects(workspace_id, [RUN_ONE])
 
-    def failing(*args, **kwargs):
+    def failing(*_args, **_kwargs):
         """Fail the runs delete, as a run turning active mid delete would."""
-        raise RuntimeError("simulated")
+        msg = "simulated"
+        raise RuntimeError(msg)
 
     monkeypatch.setattr(service, "delete_workspace_runs", failing)
     with pytest.raises(RuntimeError):
         auth_client.delete(f"{BASE}/{workspace_id}", params={"force": "true"})
     records = drain(cleanup_queue)
     assert len(records) == 1
-    with pytest.raises(cleanup.WorkspaceStillPresent):
+    with pytest.raises(cleanup.WorkspaceStillPresentError):
         dispatch.route_record(records[0])
     assert remaining(STATE_BUCKET, f"workspaces/{workspace_id}/") > 0
     assert remaining(ARTIFACTS_BUCKET, f"runs/{RUN_ONE}/") > 0
@@ -249,7 +250,7 @@ def test_consumer_continues_in_a_new_message_when_the_budget_runs_out(cleanup_qu
 )
 def test_malformed_bodies_are_refused(body):
     """A body the consumer cannot act on raises, so it parks on the dead letter queue."""
-    with pytest.raises(cleanup.MalformedCleanup):
+    with pytest.raises(cleanup.MalformedCleanupError):
         cleanup.handle_record({"body": body})
 
 

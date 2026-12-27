@@ -11,16 +11,20 @@ nothing here derives a name the Terraform stack did not choose.
 from __future__ import annotations
 
 import uuid
-from datetime import datetime, timezone
-from typing import Any, Final, Mapping, Sequence
+from datetime import UTC, datetime
+from typing import TYPE_CHECKING, Any, Final
 
 from boto3.dynamodb.conditions import Key
 from pydantic import BaseModel, Field, field_validator
 from webbpulse.dynamodb import Repository
 
-from ..composition.settings import Settings, get_settings
-from ..legal import LegalAcceptance, LegalDocument, acceptances_at
+from app.common.composition.settings import Settings, get_settings
+from app.common.legal import LegalAcceptance, LegalDocument, acceptances_at
+
 from .tables import USERS, local_table_name
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping, Sequence
 
 EMAIL_INDEX: Final = "email_lower-index"
 """The GSI resolving a lowercased address to its user, which is how sign-in looks one up."""
@@ -28,7 +32,7 @@ EMAIL_INDEX: Final = "email_lower-index"
 
 def utc_now() -> datetime:
     """The current UTC time, as a timezone-aware datetime."""
-    return datetime.now(timezone.utc)
+    return datetime.now(UTC)
 
 
 def new_user_id() -> str:
@@ -52,11 +56,14 @@ def validate_email(value: str) -> str:
     address = value.strip()
     local, separator, domain = address.partition("@")
     if not separator or not local or "@" in domain:
-        raise ValueError("value is not a valid email address")
+        msg = "value is not a valid email address"
+        raise ValueError(msg)
     if "." not in domain or domain.startswith(".") or domain.endswith("."):
-        raise ValueError("value is not a valid email address")
+        msg = "value is not a valid email address"
+        raise ValueError(msg)
     if any(character.isspace() for character in address):
-        raise ValueError("value is not a valid email address")
+        msg = "value is not a valid email address"
+        raise ValueError(msg)
     return address
 
 
@@ -132,7 +139,7 @@ class UserRepository:
         self._repository.put(_as_item(user))
         return user
 
-    def update(self, user_id: str, **attributes: Any) -> User:
+    def update(self, user_id: str, **attributes: object) -> User:
         """Apply `attributes` to one user row and return the stored result.
 
         Every attribute name is aliased, because DynamoDB reserves ordinary words

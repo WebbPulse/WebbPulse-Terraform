@@ -15,16 +15,21 @@ SPA host that serves `/.well-known/terraform.json`.
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timedelta, timezone
-from typing import Any, Final, Mapping
+from datetime import UTC, datetime, timedelta
+from typing import TYPE_CHECKING, Any, Final
 from urllib.parse import urlparse
 
 from boto3.dynamodb.conditions import Attr
 from webbpulse.dynamodb import ConditionFailed
+from webbpulse.identity import api_keys
 
-from ...common.composition.settings import Settings
-from ...common.core.auth import RUN_TOKEN_TENANT, RUNNER_REGISTRY_SCOPE, api_key_store, revoke_run_key
-from ...common.db import repositories
+from app.common.core.auth import RUN_TOKEN_TENANT, RUNNER_REGISTRY_SCOPE, api_key_store, revoke_run_key
+from app.common.db import repositories
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
+
+    from app.common.composition.settings import Settings
 
 REGISTRY_TOKEN_TTL: Final = timedelta(hours=1)
 """Long enough for `init` at the start of a phase, which is the only time it is set."""
@@ -50,15 +55,13 @@ def issue(run: Mapping[str, Any], *, settings: Settings) -> dict[str, Any] | Non
     `None` when no registry host is configured, or when the run left its phase
     between the bundle read and the swap, in which case the fresh key is revoked.
     """
-    from webbpulse.identity.api_keys import mint
-
     hosts = registry_hosts(settings)
     if not hosts:
         return None
     run_id = str(run["run_id"])
     store = api_key_store(settings)
-    expires_at = datetime.now(timezone.utc) + REGISTRY_TOKEN_TTL
-    minted = mint(
+    expires_at = datetime.now(UTC) + REGISTRY_TOKEN_TTL
+    minted = api_keys.mint(
         user_id=run_id,
         tenant_id=RUN_TOKEN_TENANT,
         scopes=(RUNNER_REGISTRY_SCOPE,),

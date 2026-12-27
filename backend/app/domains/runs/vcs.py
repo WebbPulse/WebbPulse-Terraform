@@ -11,7 +11,7 @@ from __future__ import annotations
 from datetime import timedelta
 from typing import Final
 
-from ...common.github.webhooks import MAX_DELIVERY_AGE
+from app.common.github.webhooks import MAX_DELIVERY_AGE
 
 UPLOAD_ID_PREFIX: Final = "up-"
 UPLOAD_ID_PATTERN: Final = r"up-[0-9A-HJKMNP-TV-Z]{26}"

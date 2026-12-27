@@ -9,7 +9,6 @@ import {
   stubAuthClient,
 } from '../test-helpers/renderWithAuth';
 import { RequireAuth, RequireGuest } from './RequireAuth';
-import { returnPath } from './returnPath';
 
 /** The routes both guards are exercised through. */
 function guardedRoutes(): React.ReactElement {
@@ -102,31 +101,50 @@ describe('RequireGuest', () => {
   });
 });
 
-describe('returnPath', () => {
-  it('returns to the page and query the visitor was sent away from', () => {
-    expect(
-      returnPath({
-        from: {
-          pathname: '/oauth/authorize',
-          search: '?client_id=terraform-cli',
-        },
-      })
-    ).toBe('/oauth/authorize?client_id=terraform-cli');
-  });
-
-  it('falls back to the workspaces list for anything but an in-app path', () => {
-    expect(returnPath(null)).toBe('/workspaces');
-    expect(
-      returnPath({ from: { pathname: '//evil.example', search: '' } })
-    ).toBe('/workspaces');
-    expect(returnPath({ from: { pathname: '/sign-in', search: '' } })).toBe(
-      '/workspaces'
+describe('the return path', () => {
+  /** Routes where the guest guard can send a visitor on to the CLI approval. */
+  function approvalRoutes(): React.ReactElement {
+    return (
+      <Routes>
+        <Route
+          path="/sign-in"
+          element={
+            <RequireGuest>
+              <p>Sign in form</p>
+            </RequireGuest>
+          }
+        />
+        <Route path="/oauth/authorize" element={<p>Approve the CLI</p>} />
+        <Route path="/workspaces" element={<p>Workspaces</p>} />
+      </Routes>
     );
+  }
+
+  it('returns a signed in visitor to the page and query they were sent from', async () => {
+    renderWithAuth(approvalRoutes(), signedInAuthClient(), [
+      {
+        pathname: '/sign-in',
+        state: {
+          from: {
+            pathname: '/oauth/authorize',
+            search: '?client_id=terraform-cli',
+          },
+        },
+      },
+    ]);
+
+    expect(await screen.findByText('Approve the CLI')).toBeInTheDocument();
   });
 
-  it('refuses a backslash path that browsers read as another origin', () => {
-    expect(
-      returnPath({ from: { pathname: '/\\evil.example', search: '' } })
-    ).toBe('/workspaces');
+  it('refuses a return path on another origin or back onto the sign-in page', async () => {
+    for (const pathname of ['//evil.example', '/\\evil.example', '/sign-in']) {
+      const { unmount } = renderWithAuth(
+        approvalRoutes(),
+        signedInAuthClient(),
+        [{ pathname: '/sign-in', state: { from: { pathname, search: '' } } }]
+      );
+      expect(await screen.findByText('Workspaces')).toBeInTheDocument();
+      unmount();
+    }
   });
 });

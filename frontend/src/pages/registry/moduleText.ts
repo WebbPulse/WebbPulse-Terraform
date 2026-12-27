@@ -1,11 +1,20 @@
 /** The addresses, snippets and labels the registry pages share. */
 
+import type { BadgeVariant } from '@webbpulse/ui';
+
 import type { Module, ModuleVersion, ModuleVersionStatus } from '../../api';
 
 /** The refetch key of the module list. */
 export const MODULES_KEY = 'registry-modules';
 
-/** The refetch key of one module and its versions. */
+/**
+ * The refetch key of one module and its versions.
+ *
+ * @param namespace - The registry namespace.
+ * @param name - The name.
+ * @param provider - The provider.
+ * @returns The refetch key of one module and its versions.
+ */
 export function moduleKey(
   namespace: string,
   name: string,
@@ -14,7 +23,13 @@ export function moduleKey(
   return ['registry-module', namespace, name, provider];
 }
 
-/** The page of one module, optionally at one version. */
+/**
+ * The page of one module, optionally at one version.
+ *
+ * @param module - The module.
+ * @param version - The version.
+ * @returns The page of one module, optionally at one version.
+ */
 export function modulePagePath(
   module: Pick<Module, 'namespace' | 'name' | 'provider'>,
   version?: string
@@ -27,12 +42,23 @@ export function modulePagePath(
     : `${path}?version=${encodeURIComponent(version)}`;
 }
 
-/** The host a module source names: the host serving this page, which serves the registry protocol. */
+/**
+ * The host a module source names: the host serving this page, which serves the registry protocol.
+ *
+ * @returns The host a module source names: the host serving this page, which serves the registry protocol.
+ */
 export function registryHost(): string {
   return window.location.host;
 }
 
-/** The full source address a module block names, with a `//modules/<name>` suffix for a submodule. */
+/**
+ * The full source address a module block names, with a `//modules/<name>` suffix for a submodule.
+ *
+ * @param host - The host.
+ * @param module - The module.
+ * @param submodule - The submodule.
+ * @returns The full source address a module block names, with a `//modules/<name>` suffix for a submodule.
+ */
 export function sourceAddress(
   host: string,
   module: Pick<Module, 'namespace' | 'name' | 'provider'>,
@@ -42,13 +68,26 @@ export function sourceAddress(
   return submodule === undefined ? base : `${base}//modules/${submodule}`;
 }
 
-/** A module block's label, from a name that may hold characters HCL does not allow. */
+/**
+ * A module block's label, from a name that may hold characters HCL does not allow.
+ *
+ * @param name - The name.
+ * @returns A module block's label, from a name that may hold characters HCL does not allow.
+ */
 export function blockLabel(name: string): string {
   const cleaned = name.replace(/[^A-Za-z0-9_-]/g, '_');
   return /^[A-Za-z_]/.test(cleaned) ? cleaned : `m_${cleaned}`;
 }
 
-/** The module block that uses a version, with each required input left to fill in. */
+/**
+ * The module block that uses a version, with each required input left to fill in.
+ *
+ * @param source - The source.
+ * @param label - The label.
+ * @param version - The version.
+ * @param required - Whether the value is required.
+ * @returns The module block that uses a version, with each required input left to fill in.
+ */
 export function usageSnippet(
   source: string,
   label: string,
@@ -70,23 +109,33 @@ export function usageSnippet(
   return lines.join('\n');
 }
 
-/** The newest published version, the one a page opens on. */
+/**
+ * The newest published version, the one a page opens on.
+ *
+ * @param versions - The versions to show.
+ * @returns The newest published version, the one a page opens on.
+ */
 export function latestPublished(
   versions: readonly ModuleVersion[]
 ): ModuleVersion | null {
   return versions.find((version) => version.status === 'published') ?? null;
 }
 
-/** Whether any version is still being published, so the page polls faster. */
+/**
+ * Whether any version is still being published, so the page polls faster.
+ *
+ * @param versions - The versions to show.
+ * @returns Whether any version is still being published, so the page polls faster.
+ */
 export function hasPending(versions: readonly ModuleVersion[]): boolean {
   return versions.some((version) => version.status === 'pending');
 }
 
-/** The pill classes for each version status. */
-export const STATUS_CLASSES: Record<ModuleVersionStatus, string> = {
-  published: 'border-success-line bg-success-soft text-success',
-  pending: 'border-running-line bg-running-soft text-running',
-  failed: 'border-danger-line bg-danger-soft text-danger',
+/** The shared badge variant for each version status. */
+export const STATUS_VARIANTS: Record<ModuleVersionStatus, BadgeVariant> = {
+  published: 'success',
+  pending: 'info',
+  failed: 'destructive',
 };
 
 /** The label for each version status. */
@@ -96,13 +145,23 @@ export const STATUS_LABELS: Record<ModuleVersionStatus, string> = {
   failed: 'Failed',
 };
 
-/** The environment variable Terraform reads a registry host's token from. */
+/**
+ * The environment variable Terraform reads a registry host's token from.
+ *
+ * @param host - The host.
+ * @returns The environment variable Terraform reads a registry host's token from.
+ */
 export function tokenVariable(host: string): string {
   const hostname = host.replace(/:\d+$/, '');
   return `TF_TOKEN_${hostname.replace(/-/g, '__').replace(/\./g, '_')}`;
 }
 
-/** The name and provider a `terraform-<provider>-<name>` repository implies, as the API derives them. */
+/**
+ * The name and provider a `terraform-<provider>-<name>` repository implies, as the API derives them.
+ *
+ * @param fullName - The full name.
+ * @returns The name and provider a `terraform-<provider>-<name>` repository implies, as the API derives them.
+ */
 export function addressFromRepository(
   fullName: string
 ): { name: string; provider: string } | null {

@@ -49,7 +49,7 @@ class LegalAcceptance(BaseModel):
     """When it was accepted, timezone aware."""
 
 
-class LegalAcceptanceRequired(ValueError):
+class LegalAcceptanceRequiredError(ValueError):
     """Raised when the versions offered as accepted are not exactly the current ones."""
 
     def __init__(self) -> None:
@@ -72,16 +72,16 @@ def require_current_versions(accepted: object) -> dict[LegalDocument, str]:
         Each document mapped to the version that is now recorded as accepted.
 
     Raises:
-        LegalAcceptanceRequired: When a document is missing, extra or at another version.
+        LegalAcceptanceRequiredError: When a document is missing, extra or at another version.
     """
     if not isinstance(accepted, Mapping):
-        raise LegalAcceptanceRequired()
+        raise LegalAcceptanceRequiredError
     offered: dict[object, object] = dict(accepted)
     if set(offered) != set(LEGAL_DOCUMENTS):
-        raise LegalAcceptanceRequired()
+        raise LegalAcceptanceRequiredError
     for document in LEGAL_DOCUMENTS:
         if offered[document] != CURRENT_LEGAL_VERSIONS[document]:
-            raise LegalAcceptanceRequired()
+            raise LegalAcceptanceRequiredError
     return {document: CURRENT_LEGAL_VERSIONS[document] for document in LEGAL_DOCUMENTS}
 
 

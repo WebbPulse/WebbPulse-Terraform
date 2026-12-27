@@ -42,7 +42,8 @@ def test_create_stores_the_binding(bound, settings):
     assert _stored(settings, bound["workspace_id"])["vcs_repo_key"] == "webbpulse/example"
 
 
-def test_an_unbound_workspace_has_no_index_key(auth_client, workspace, settings):
+@pytest.mark.usefixtures("auth_client")
+def test_an_unbound_workspace_has_no_index_key(workspace, settings):
     """A sparse index: an unbound workspace never appears in it."""
     assert workspace["vcs_repo"] is None
     assert workspace["trigger_patterns"] == []
@@ -93,7 +94,8 @@ def test_clearing_the_repository_removes_the_binding(auth_client, bound, setting
     assert "vcs_repo_key" not in row
 
 
-def test_the_other_vcs_fields_clear_with_a_null(auth_client, bound, settings):
+@pytest.mark.usefixtures("settings")
+def test_the_other_vcs_fields_clear_with_a_null(auth_client, bound):
     """The branch and the patterns read back as their defaults."""
     response = auth_client.patch(
         f"{BASE}/{bound['workspace_id']}", json={"tracked_branch": None, "trigger_patterns": None}

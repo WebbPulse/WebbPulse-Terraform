@@ -8,9 +8,8 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import httpx
 import pytest
@@ -20,6 +19,9 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from app.common.composition import settings as settings_module
 from app.common.github import loader
 from app.domains.github import service
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Iterator
 
 FRONTEND = "https://staging.terraform.example.com"
 APP_ID = 424242
@@ -49,7 +51,7 @@ class FakeGitHub:
     requests: list[httpx.Request] = field(default_factory=list)
     failure: int | None = None
 
-    def handle(self, request: httpx.Request) -> httpx.Response:
+    def handle(self, request: httpx.Request) -> httpx.Response:  # noqa: PLR0911
         """Answer one request as GitHub would."""
         self.requests.append(request)
         if self.failure is not None:
@@ -97,11 +99,11 @@ def installation_body(installation_id: int, *, login: str = "WebbPulse", suspend
 
 
 @pytest.fixture
-def github(monkeypatch: pytest.MonkeyPatch) -> Iterator[FakeGitHub]:
+def github(monkeypatch: pytest.MonkeyPatch) -> FakeGitHub:
     """A fake GitHub every client in the domain talks to."""
     fake = FakeGitHub()
     monkeypatch.setattr(service, "http_client", lambda: httpx.Client(transport=httpx.MockTransport(fake.handle)))
-    yield fake
+    return fake
 
 
 @pytest.fixture(autouse=True)

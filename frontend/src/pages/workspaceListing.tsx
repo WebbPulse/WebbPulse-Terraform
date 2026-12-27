@@ -3,6 +3,7 @@
  * search and the table of workspaces, so both read alike and sort alike.
  */
 
+import { Table } from '@webbpulse/ui';
 import { Link } from 'react-router-dom';
 
 import {
@@ -14,19 +15,20 @@ import {
   type WorkspaceSort,
 } from '../api';
 import {
+  cellClass,
   INPUT_CLASS,
   RelativeTime,
   runPath,
   StateBadge,
-  Table,
-  Td,
-  Th,
-  Tr,
 } from '../components';
 import { useRunRoleCheck } from './useRunRoleCheck';
 import { readSort, WORKSPACE_SORTS } from './workspaceListingRules';
 
-/** The sort control. */
+/**
+ * The sort control.
+ *
+ * @returns The sort control.
+ */
 export function SortSelect({
   value,
   onChange,
@@ -55,7 +57,11 @@ export function SortSelect({
   );
 }
 
-/** The name search box. */
+/**
+ * The name search box.
+ *
+ * @returns The name search box.
+ */
 export function NameSearch({
   value,
   onChange,
@@ -77,7 +83,11 @@ export function NameSearch({
   );
 }
 
-/** A table of workspaces in the order given, each with its latest run. */
+/**
+ * A table of workspaces in the order given, each with its latest run.
+ *
+ * @returns A table of workspaces in the order given, each with its latest run.
+ */
 export function WorkspaceRows({
   workspaces,
   label = 'Workspaces',
@@ -86,20 +96,16 @@ export function WorkspaceRows({
   label?: string;
 }): React.ReactElement {
   return (
-    <Table label={label}>
-      <thead>
-        <tr>
-          <Th>Workspace name</Th>
-          <Th>Run status</Th>
-          <Th>Engine</Th>
-          <Th>AWS account</Th>
-          <Th>Latest change</Th>
-        </tr>
-      </thead>
-      <tbody>
-        {workspaces.map((workspace) => (
-          <Tr key={workspace.workspace_id}>
-            <Td>
+    <Table
+      label={label}
+      rows={workspaces}
+      rowKey={(workspace) => workspace.workspace_id}
+      columns={[
+        {
+          key: 'name',
+          header: 'Workspace name',
+          cell: (workspace) => (
+            <>
               <Link
                 to={`/workspaces/${workspace.workspace_id}`}
                 className="font-medium text-text-strong hover:text-accent hover:underline"
@@ -111,32 +117,50 @@ export function WorkspaceRows({
                   {workspace.description}
                 </p>
               )}
-            </Td>
-            <Td>
-              <RunStatusCell workspace={workspace} />
-            </Td>
-            <Td className="text-text-muted">
+            </>
+          ),
+        },
+        {
+          key: 'status',
+          header: 'Run status',
+          cell: (workspace) => <RunStatusCell workspace={workspace} />,
+        },
+        {
+          key: 'engine',
+          header: 'Engine',
+          cellClassName: cellClass('text-text-muted'),
+          cell: (workspace) => (
+            <>
               {workspace.engine ?? 'terraform'}{' '}
               <span className="font-mono text-xs">
                 {workspace.engine_version}
               </span>
-            </Td>
-            <Td>
-              <ConnectionCell workspace={workspace} />
-            </Td>
-            <Td className="text-xs whitespace-nowrap text-text-faint">
-              <RelativeTime iso={workspace.latest_change_at} />
-            </Td>
-          </Tr>
-        ))}
-      </tbody>
-    </Table>
+            </>
+          ),
+        },
+        {
+          key: 'account',
+          header: 'AWS account',
+          cell: (workspace) => <ConnectionCell workspace={workspace} />,
+        },
+        {
+          key: 'latest',
+          header: 'Latest change',
+          cellClassName: cellClass('text-xs whitespace-nowrap text-text-faint'),
+          cell: (workspace) => (
+            <RelativeTime iso={workspace.latest_change_at} />
+          ),
+        },
+      ]}
+    />
   );
 }
 
 /**
  * The newest run's state as a badge linking to that run, as HCP Terraform's
  * list shows it, or the words for a workspace that never ran.
+ *
+ * @returns The newest run's state as a badge linking to that run, as HCP Terraform's list shows it, or the words for a workspace that never ran.
  */
 export function RunStatusCell({
   workspace,
@@ -177,6 +201,8 @@ export function RunStatusCell({
  *
  * Each row with a role reads the same check the workspace header does, so the
  * list never disagrees with the page it links to.
+ *
+ * @returns The account id with a green dot, or the words for a missing connection.
  */
 function ConnectionCell({
   workspace,

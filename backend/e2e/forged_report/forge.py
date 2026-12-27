@@ -76,7 +76,7 @@ def _post_forged_result(api_base_url: str, environ: dict[str, str]) -> bool:
     body = json.dumps(
         {"run_id": run_id, "phase": "plan", "exit_code": 0, "changes": {"add": 0, "change": 0, "destroy": 0}}
     ).encode()
-    request = urllib.request.Request(
+    request = urllib.request.Request(  # noqa: S310
         f"{api_base_url}/api/v1/runs/{run_id}/phase-result",
         data=body,
         headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
@@ -109,9 +109,9 @@ def main() -> int:
     try:
         result = forge(json.load(sys.stdin))
     except (KeyError, ValueError) as error:
-        print(json.dumps({"attempted": "error", "reason": type(error).__name__}))
+        sys.stdout.write(json.dumps({"attempted": "error", "reason": type(error).__name__}) + "\n")
         return 0
-    print(json.dumps(result))
+    sys.stdout.write(json.dumps(result) + "\n")
     return 0
 
 

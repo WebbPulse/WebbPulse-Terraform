@@ -1,4 +1,4 @@
-"""Seed the provider mirror with every provider some lock files select, from the publishers' release downloads.
+r"""Seed the provider mirror with every provider some lock files select, from the publishers' release downloads.
 
 Run it with an operator's SSO profile against a plane's mirror bucket:
 
@@ -19,13 +19,16 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
-from typing import Sequence
+from typing import TYPE_CHECKING
 
 import boto3
 import httpx
 
 from app.provider_mirror import LockedProvider, ProviderMirror, SeedResult, parse_lock_file
 from app.provider_release import ReleaseSource
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
 
 LOCK_FILE_NAME = ".terraform.lock.hcl"
 
@@ -70,7 +73,8 @@ def git_lock_files(spec: str) -> list[str]:
     """
     repository, separator, ref = spec.rpartition("@")
     if not separator or not repository or not ref:
-        raise ValueError(f"{spec} is not <repository>@<ref>")
+        msg = f"{spec} is not <repository>@<ref>"
+        raise ValueError(msg)
     listing = subprocess.run(  # noqa: S603
         ["git", "-C", repository, "ls-tree", "-r", "--name-only", ref],  # noqa: S607
         capture_output=True,
@@ -103,11 +107,11 @@ def report(results: Sequence[SeedResult]) -> int:
         0 when nothing failed, else 1.
     """
     for result in results:
-        print(f"{result.outcome:8} {result.provider.address} {result.provider.version}: {result.detail}")
+        print(f"{result.outcome:8} {result.provider.address} {result.provider.version}: {result.detail}")  # noqa: T201
     failed = sum(result.outcome == "failed" for result in results)
     seeded = sum(result.outcome == "seeded" for result in results)
     present = len(results) - seeded - failed
-    print(f"{len(results)} provider version(s): {seeded} seeded, {present} present, {failed} failed")
+    print(f"{len(results)} provider version(s): {seeded} seeded, {present} present, {failed} failed")  # noqa: T201
     return 1 if failed else 0
 
 
@@ -131,7 +135,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     for spec in arguments.git:
         texts.extend(git_lock_files(spec))
     providers = merge([provider for text in texts for provider in parse_lock_file(text)])
-    client = boto3.session.Session(region_name=arguments.region).client("s3")
+    client = boto3.session.Session(region_name=arguments.region).client("s3")  # pyright: ignore[reportUnknownMemberType]
     with httpx.Client() as http, tempfile.TemporaryDirectory() as scratch:
         mirror = ProviderMirror(client, arguments.bucket, print, arguments.target, ReleaseSource(http))
         return report(mirror.seed(providers, Path(scratch)))

@@ -1,9 +1,10 @@
 /** The engine and engine version pair, with a way out to any exact release. */
 
+import { Field } from '@webbpulse/ui';
 import { useState } from 'react';
 
 import type { Engine } from '../../api';
-import { Field, INPUT_CLASS } from '../../components';
+import { INPUT_CLASS } from '../../components';
 import {
   ENGINES,
   ENGINE_LABELS,
@@ -34,6 +35,8 @@ export interface EngineFieldsProps {
  * "Other version" swaps in a text input, so a version the list does not carry,
  * such as a newer patch, can still be pinned. A stored version off the list
  * opens in that mode.
+ *
+ * @returns The engine select and a select of its known versions.
  */
 export function EngineFields({
   value,
@@ -51,7 +54,12 @@ export function EngineFields({
             {...control}
             value={value.engine}
             onChange={(event) => {
-              const engine = event.target.value as Engine;
+              const engine = ENGINES.find(
+                (candidate) => candidate === event.target.value
+              );
+              if (engine === undefined) {
+                return;
+              }
               setTyping(false);
               onChange({ engine, version: defaultEngineVersion(engine) });
             }}

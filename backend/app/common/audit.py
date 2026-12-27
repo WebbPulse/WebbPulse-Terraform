@@ -15,11 +15,9 @@ hands in.
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterable, Mapping
 from datetime import timedelta
-from typing import Any, Final, Optional
+from typing import TYPE_CHECKING, Any, Final
 
-from fastapi import Request
 from webbpulse.audit import (
     AuditAction,
     AuditActor,
@@ -33,10 +31,16 @@ from webbpulse.audit import (
 from webbpulse.http import client_ip
 from webbpulse.identity.scopes import is_api_key_actor
 
-from .composition.settings import Settings
 from .core.auth import is_run_api_claims
 from .db import repositories
 from .db.tables import AUDIT_TARGET_INDEX
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable, Mapping
+
+    from fastapi import Request
+
+    from .composition.settings import Settings
 
 _log = logging.getLogger(__name__)
 
@@ -61,6 +65,7 @@ AUTO_APPLY_CHANGED: Final = "workspace.auto_apply_changed"
 PLAN_ACCESS_CHANGED: Final = "workspace.plan_access_changed"
 REMOTE_STATE_CHANGED: Final = "workspace.remote_state_changed"
 RUN_API_SCOPES_CHANGED: Final = "workspace.run_api_scopes_changed"
+RUN_API_SCOPES_REFUSED: Final = "workspace.run_api_scopes_refused"
 API_KEY_CREATED: Final = "api_key.created"
 API_KEY_REVOKED: Final = "api_key.revoked"
 VARIABLE_WRITTEN: Final = "variable.written"
@@ -79,6 +84,7 @@ AUTO_APPLY_FIELDS: Final = frozenset({"auto_apply"})
 PLAN_ACCESS_FIELDS: Final = frozenset({"plan_role_arn", "plan_assume_role_arns", "plan_secret_arns"})
 REMOTE_STATE_FIELDS: Final = frozenset({"global_remote_state", "remote_state_consumer_ids"})
 RUN_API_SCOPES_FIELDS: Final = frozenset({"run_api_token_scopes"})
+RUN_API_GRANT_AUTHORITY_FIELDS: Final = frozenset({"authorized_as", "run_id", "source_workspace_id"})
 
 SETTINGS_ACTIONS: Final[tuple[tuple[str, frozenset[str]], ...]] = (
     (AUTO_APPLY_CHANGED, AUTO_APPLY_FIELDS),
@@ -103,6 +109,7 @@ WORKSPACE_FIELDS: Final = frozenset(
         "speculative_plans",
         "file_triggers_enabled",
         "pr_plans_ignore_triggers",
+        "max_concurrent_speculative_plans",
         "project_id",
     }
 )
@@ -119,7 +126,12 @@ CATALOGUE: Final = AuditCatalogue(
         AUTO_APPLY_CHANGED: AuditAction("Auto-apply changed", AUTO_APPLY_FIELDS),
         PLAN_ACCESS_CHANGED: AuditAction("Plan access changed", PLAN_ACCESS_FIELDS),
         REMOTE_STATE_CHANGED: AuditAction("Remote state sharing changed", REMOTE_STATE_FIELDS),
-        RUN_API_SCOPES_CHANGED: AuditAction("Run API token scopes changed", RUN_API_SCOPES_FIELDS),
+        RUN_API_SCOPES_CHANGED: AuditAction(
+            "Run API token scopes changed", RUN_API_SCOPES_FIELDS | RUN_API_GRANT_AUTHORITY_FIELDS
+        ),
+        RUN_API_SCOPES_REFUSED: AuditAction(
+            "Run API token scopes change refused", RUN_API_SCOPES_FIELDS | RUN_API_GRANT_AUTHORITY_FIELDS
+        ),
         API_KEY_CREATED: AuditAction("API key created", frozenset({"scopes", "expires_at", "no_expiry"})),
         API_KEY_REVOKED: AuditAction("API key revoked", frozenset({"owner_id"})),
         VARIABLE_WRITTEN: AuditAction("Variable written", frozenset({"key", "category"})),
@@ -158,7 +170,7 @@ def _amr(claims: Mapping[str, Any]) -> tuple[str, ...]:
     return ()
 
 
-def actor_from(request: Optional[Request], claims: Optional[Mapping[str, Any]]) -> AuditActor:
+def actor_from(request: Request | None, claims: Mapping[str, Any] | None) -> AuditActor:
     """Who made this request: the subject, its credential kind, the client and the address.
 
     A run's API token is `run_token`, any other `wpk_` key `api_key`, and a signed-in
@@ -189,17 +201,17 @@ def workspace_target(workspace_id: str, name: str = "") -> AuditTarget:
     return AuditTarget(type=WORKSPACE, id=workspace_id, label=name)
 
 
-def record(
+def record(  # noqa: PLR0913
     action: str,
     *,
-    request: Optional[Request],
-    claims: Optional[Mapping[str, Any]],
+    request: Request | None,
+    claims: Mapping[str, Any] | None,
     target: AuditTarget,
-    payload: Optional[Mapping[str, Any]] = None,
-    before: Optional[Mapping[str, Any]] = None,
-    after: Optional[Mapping[str, Any]] = None,
-    actor: Optional[AuditActor] = None,
-) -> Optional[AuditEvent]:
+    payload: Mapping[str, Any] | None = None,
+    before: Mapping[str, Any] | None = None,
+    after: Mapping[str, Any] | None = None,
+    actor: AuditActor | None = None,
+) -> AuditEvent | None:
     """Record one event after its change landed, answering `None` when it could not be built or written.
 
     `actor` names who acted when there is no signed-in request to read it from, such
@@ -215,7 +227,7 @@ def record(
             before=before,
             after=after,
         )
-    except Exception:
+    except Exception:  # noqa: BLE001
         _log.exception("audit_write_failed", extra={"audit_action": action, "tenant_id": AUDIT_TENANT})
         return None
 
@@ -223,10 +235,10 @@ def record(
 def record_run_decision(
     action: str,
     *,
-    request: Optional[Request],
-    claims: Optional[Mapping[str, Any]],
+    request: Request | None,
+    claims: Mapping[str, Any] | None,
     run: Mapping[str, Any],
-) -> Optional[AuditEvent]:
+) -> AuditEvent | None:
     """Record a run's confirm or discard against its workspace, naming the run but never its free text comment."""
     return record(
         action,
@@ -237,24 +249,27 @@ def record_run_decision(
     )
 
 
-def _comparable(value: Any) -> Any:
+def _comparable(value: object) -> object:
     """A stored value as an edit compares it, a null and an empty value being the same."""
     return value or None
 
 
-def record_workspace_changes(
+def record_workspace_changes(  # noqa: PLR0913
     *,
-    request: Optional[Request],
-    claims: Optional[Mapping[str, Any]],
+    request: Request | None,
+    claims: Mapping[str, Any] | None,
     workspace_id: str,
     name: str,
     before: Mapping[str, Any],
     after: Mapping[str, Any],
     fields: Iterable[str],
+    payloads: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> None:
     """Record a workspace edit: the general fields as one update, each settings group as its own action.
 
     Only a field whose value moved is recorded, so resending the stored value writes nothing.
+    `payloads` adds a payload to the event of the action it names, such as which path
+    authorized a run API token grant change.
     """
     moved = [field for field in fields if _comparable(before.get(field)) != _comparable(after.get(field))]
     target = workspace_target(workspace_id, name)
@@ -268,6 +283,7 @@ def record_workspace_changes(
             request=request,
             claims=claims,
             target=target,
+            payload=(payloads or {}).get(action),
             before={field: before.get(field) for field in changed},
             after={field: after.get(field) for field in changed},
         )
@@ -292,6 +308,7 @@ __all__ = [
     "REMOTE_STATE_CHANGED",
     "RETENTION",
     "RUN_API_SCOPES_CHANGED",
+    "RUN_API_SCOPES_REFUSED",
     "RUN_CONFIRMED",
     "RUN_DISCARDED",
     "STATE_DOWNLOADED",

@@ -1,14 +1,20 @@
 /** The inputs, outputs, resources and providers of a module version, as tables. */
 
+import { Table } from '@webbpulse/ui';
+
 import type {
   ModuleInput,
   ModuleOutput,
   ModuleProvider,
   ModuleResource,
 } from '../../api';
-import { Table, Td, Th, Tr } from '../../components';
+import { cellClass } from '../../components';
 
-/** The line a table shows when a list is empty. */
+/**
+ * The line a table shows when a list is empty.
+ *
+ * @returns The line a table shows when a list is empty.
+ */
 function Nothing({ children }: { children: string }): React.ReactElement {
   return (
     <p className="rounded-lg border border-dashed border-line px-4 py-6 text-center text-sm text-text-faint">
@@ -17,7 +23,11 @@ function Nothing({ children }: { children: string }): React.ReactElement {
   );
 }
 
-/** A small pill beside a name. */
+/**
+ * A small pill beside a name.
+ *
+ * @returns A small pill beside a name.
+ */
 function Tag({
   children,
   tone = 'neutral',
@@ -38,7 +48,11 @@ function Tag({
   );
 }
 
-/** The inputs, required ones first, with type, default and description. */
+/**
+ * The inputs, required ones first, with type, default and description.
+ *
+ * @returns The inputs, required ones first, with type, default and description.
+ */
 export function InputsTable({
   inputs,
 }: {
@@ -48,48 +62,61 @@ export function InputsTable({
     return <Nothing>This module takes no inputs.</Nothing>;
   }
   return (
-    <Table label="Inputs">
-      <thead>
-        <tr>
-          <Th>Name</Th>
-          <Th>Type</Th>
-          <Th>Default</Th>
-          <Th>Description</Th>
-        </tr>
-      </thead>
-      <tbody>
-        {inputs.map((input) => (
-          <Tr key={input.name}>
-            <Td>
-              <span className="flex flex-wrap items-center gap-1.5">
-                <span className="font-mono text-xs text-text-strong">
-                  {input.name}
-                </span>
-                {input.required ? <Tag tone="warning">required</Tag> : null}
-                {input.sensitive === true ? <Tag>sensitive</Tag> : null}
+    <Table
+      label="Inputs"
+      rows={inputs}
+      rowKey={(input) => input.name}
+      columns={[
+        {
+          key: 'name',
+          header: 'Name',
+          cell: (input) => (
+            <span className="flex flex-wrap items-center gap-1.5">
+              <span className="font-mono text-xs text-text-strong">
+                {input.name}
               </span>
-            </Td>
-            <Td className="font-mono text-xs text-text-muted">
-              <pre className="whitespace-pre-wrap">{input.type ?? 'any'}</pre>
-            </Td>
-            <Td className="font-mono text-xs text-text-muted">
-              {input.default === null || input.default === undefined ? (
-                <span className="font-sans text-text-faint">None</span>
-              ) : (
-                <pre className="max-w-xs overflow-x-auto whitespace-pre">
-                  {input.default}
-                </pre>
-              )}
-            </Td>
-            <Td className="text-sm text-text">{input.description ?? ''}</Td>
-          </Tr>
-        ))}
-      </tbody>
-    </Table>
+              {input.required ? <Tag tone="warning">required</Tag> : null}
+              {input.sensitive === true ? <Tag>sensitive</Tag> : null}
+            </span>
+          ),
+        },
+        {
+          key: 'type',
+          header: 'Type',
+          cellClassName: cellClass('font-mono text-xs text-text-muted'),
+          cell: (input) => (
+            <pre className="whitespace-pre-wrap">{input.type ?? 'any'}</pre>
+          ),
+        },
+        {
+          key: 'default',
+          header: 'Default',
+          cellClassName: cellClass('font-mono text-xs text-text-muted'),
+          cell: (input) =>
+            input.default === null || input.default === undefined ? (
+              <span className="font-sans text-text-faint">None</span>
+            ) : (
+              <pre className="max-w-xs overflow-x-auto whitespace-pre">
+                {input.default}
+              </pre>
+            ),
+        },
+        {
+          key: 'description',
+          header: 'Description',
+          cellClassName: cellClass('text-sm text-text'),
+          cell: (input) => input.description ?? '',
+        },
+      ]}
+    />
   );
 }
 
-/** The outputs with their descriptions. */
+/**
+ * The outputs with their descriptions.
+ *
+ * @returns The outputs with their descriptions.
+ */
 export function OutputsTable({
   outputs,
 }: {
@@ -99,33 +126,39 @@ export function OutputsTable({
     return <Nothing>This module has no outputs.</Nothing>;
   }
   return (
-    <Table label="Outputs">
-      <thead>
-        <tr>
-          <Th>Name</Th>
-          <Th>Description</Th>
-        </tr>
-      </thead>
-      <tbody>
-        {outputs.map((output) => (
-          <Tr key={output.name}>
-            <Td>
-              <span className="flex flex-wrap items-center gap-1.5">
-                <span className="font-mono text-xs text-text-strong">
-                  {output.name}
-                </span>
-                {output.sensitive === true ? <Tag>sensitive</Tag> : null}
+    <Table
+      label="Outputs"
+      rows={outputs}
+      rowKey={(output) => output.name}
+      columns={[
+        {
+          key: 'name',
+          header: 'Name',
+          cell: (output) => (
+            <span className="flex flex-wrap items-center gap-1.5">
+              <span className="font-mono text-xs text-text-strong">
+                {output.name}
               </span>
-            </Td>
-            <Td className="text-sm text-text">{output.description ?? ''}</Td>
-          </Tr>
-        ))}
-      </tbody>
-    </Table>
+              {output.sensitive === true ? <Tag>sensitive</Tag> : null}
+            </span>
+          ),
+        },
+        {
+          key: 'description',
+          header: 'Description',
+          cellClassName: cellClass('text-sm text-text'),
+          cell: (output) => output.description ?? '',
+        },
+      ]}
+    />
   );
 }
 
-/** The resources the module declares, by type and name. */
+/**
+ * The resources the module declares, by type and name.
+ *
+ * @returns The resources the module declares, by type and name.
+ */
 export function ResourcesTable({
   resources,
 }: {
@@ -135,30 +168,33 @@ export function ResourcesTable({
     return <Nothing>This module declares no resources.</Nothing>;
   }
   return (
-    <Table label="Resources">
-      <thead>
-        <tr>
-          <Th>Type</Th>
-          <Th>Name</Th>
-        </tr>
-      </thead>
-      <tbody>
-        {resources.map((resource) => (
-          <Tr key={`${resource.type}.${resource.name}`}>
-            <Td className="font-mono text-xs text-text-strong">
-              {resource.type}
-            </Td>
-            <Td className="font-mono text-xs text-text-muted">
-              {resource.name}
-            </Td>
-          </Tr>
-        ))}
-      </tbody>
-    </Table>
+    <Table
+      label="Resources"
+      rows={resources}
+      rowKey={(resource) => `${resource.type}.${resource.name}`}
+      columns={[
+        {
+          key: 'type',
+          header: 'Type',
+          cellClassName: cellClass('font-mono text-xs text-text-strong'),
+          cell: (resource) => resource.type,
+        },
+        {
+          key: 'name',
+          header: 'Name',
+          cellClassName: cellClass('font-mono text-xs text-text-muted'),
+          cell: (resource) => resource.name,
+        },
+      ]}
+    />
   );
 }
 
-/** The provider requirements with source and version constraint. */
+/**
+ * The provider requirements with source and version constraint.
+ *
+ * @returns The provider requirements with source and version constraint.
+ */
 export function ProvidersTable({
   providers,
 }: {
@@ -168,29 +204,30 @@ export function ProvidersTable({
     return <Nothing>This module declares no provider requirements.</Nothing>;
   }
   return (
-    <Table label="Providers">
-      <thead>
-        <tr>
-          <Th>Name</Th>
-          <Th>Source</Th>
-          <Th>Version</Th>
-        </tr>
-      </thead>
-      <tbody>
-        {providers.map((provider) => (
-          <Tr key={provider.name}>
-            <Td className="font-mono text-xs text-text-strong">
-              {provider.name}
-            </Td>
-            <Td className="font-mono text-xs text-text-muted">
-              {provider.source ?? ''}
-            </Td>
-            <Td className="font-mono text-xs text-text-muted">
-              {provider.version ?? 'any'}
-            </Td>
-          </Tr>
-        ))}
-      </tbody>
-    </Table>
+    <Table
+      label="Providers"
+      rows={providers}
+      rowKey={(provider) => provider.name}
+      columns={[
+        {
+          key: 'name',
+          header: 'Name',
+          cellClassName: cellClass('font-mono text-xs text-text-strong'),
+          cell: (provider) => provider.name,
+        },
+        {
+          key: 'source',
+          header: 'Source',
+          cellClassName: cellClass('font-mono text-xs text-text-muted'),
+          cell: (provider) => provider.source ?? '',
+        },
+        {
+          key: 'version',
+          header: 'Version',
+          cellClassName: cellClass('font-mono text-xs text-text-muted'),
+          cell: (provider) => provider.version ?? 'any',
+        },
+      ]}
+    />
   );
 }

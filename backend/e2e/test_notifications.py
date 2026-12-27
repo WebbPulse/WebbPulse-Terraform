@@ -12,11 +12,14 @@ from __future__ import annotations
 import json
 import secrets
 import time
-from collections.abc import Callable
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
+import boto3
 import pytest
 from test_product_flows import PLAN_TERMINAL, PLAN_TIMEOUT_SECONDS, POLL_SECONDS, _create_run, _upload, _wait_for
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 DELIVERY_TIMEOUT_SECONDS = 180
 
@@ -25,7 +28,6 @@ def _receiver_url(e2e_env: Any) -> str:
     """The receiver's function URL, skipping where the stage has no receiver."""
     if str(e2e_env.environment).strip().lower() != "staging":
         pytest.skip("the notification receiver exists in staging only")
-    import boto3
 
     client = boto3.session.Session(region_name=e2e_env.aws_region).client("lambda")
     try:
@@ -60,7 +62,8 @@ def _create(api: Any, workspace_id: str, url: str, token: str, triggers: list[st
     )
     created = dict(response.json())
     assert token not in json.dumps(created), "the configuration response carried the token"
-    assert "url" not in created and created["url_masked"].endswith("/****")
+    assert "url" not in created
+    assert created["url_masked"].endswith("/****")
     return created
 
 
@@ -81,7 +84,8 @@ def test_send_test_reaches_the_receiver_signed(
     assert delivery["status"] == "succeeded", delivery
     verdict = _excerpt(delivery)
     assert verdict.get("signature_valid") is True, verdict
-    assert verdict.get("trigger") == "verification" and verdict.get("payload_version") == 1, verdict
+    assert verdict.get("trigger") == "verification", verdict
+    assert verdict.get("payload_version") == 1, verdict
 
     listed = api.get(f"/api/v1/workspaces/{workspace_id}/notification-configurations")
     assert listed.status_code == 200, listed.text[:400]
@@ -116,7 +120,9 @@ def test_a_finished_plan_notifies_through_the_queue(
             break
         time.sleep(POLL_SECONDS)
     assert delivery.get("run_id") == run_id, f"no delivery for {run_id} within {DELIVERY_TIMEOUT_SECONDS}s: {delivery}"
-    assert delivery["status"] == "succeeded" and delivery["trigger"] == "run:completed", delivery
+    assert delivery["status"] == "succeeded", delivery
+    assert delivery["trigger"] == "run:completed", delivery
     verdict = _excerpt(delivery)
     assert verdict.get("signature_valid") is True, verdict
-    assert verdict.get("run_id") == run_id and verdict.get("trigger") == "run:completed", verdict
+    assert verdict.get("run_id") == run_id, verdict
+    assert verdict.get("trigger") == "run:completed", verdict

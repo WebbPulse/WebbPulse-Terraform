@@ -5,6 +5,8 @@ stored value alone, an explicit null clears a clearable field, and a clear remov
 the attribute rather than writing a null into the row.
 """
 
+import pytest
+
 from app.common.db import repositories
 from app.common.db.tables import RUNS_COLLECTION
 from app.domains.workspaces import service
@@ -48,13 +50,15 @@ def test_create_rejects_an_unknown_engine(auth_client):
     assert response.status_code == 422
 
 
-def test_create_rejects_a_duplicate_name(auth_client, workspace):
+@pytest.mark.usefixtures("workspace")
+def test_create_rejects_a_duplicate_name(auth_client):
     """The `by_name` uniqueness claim renders as a 409, not a second row."""
     response = auth_client.post(BASE, json=WORKSPACE_PAYLOAD)
     assert response.status_code == 409, response.text
 
 
-def test_create_allows_a_second_distinct_name(auth_client, workspace):
+@pytest.mark.usefixtures("workspace")
+def test_create_allows_a_second_distinct_name(auth_client):
     """Uniqueness is per name, not a single workspace limit."""
     response = auth_client.post(BASE, json={**WORKSPACE_PAYLOAD, "name": "another"})
     assert response.status_code == 201, response.text
@@ -85,7 +89,8 @@ def test_get_is_422_for_a_malformed_id(auth_client):
     assert response.status_code == 422
 
 
-def test_list_returns_every_workspace(auth_client, workspace):
+@pytest.mark.usefixtures("workspace")
+def test_list_returns_every_workspace(auth_client):
     """The list carries the created workspace."""
     auth_client.post(BASE, json={**WORKSPACE_PAYLOAD, "name": "second"})
     response = auth_client.get(BASE)

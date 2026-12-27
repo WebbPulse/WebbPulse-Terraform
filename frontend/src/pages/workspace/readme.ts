@@ -8,6 +8,9 @@ import type { UrlResolver } from '../../components';
  *
  * A pull request's version runs plan only and may never merge, so like HCP
  * Terraform the overview describes what the workspace actually tracks.
+ *
+ * @param versions - The versions to show.
+ * @returns The newest uploaded configuration version that is not a pull request's.
  */
 export function readmeVersion(
   versions: readonly ConfigVersion[]
@@ -30,18 +33,33 @@ const ABSOLUTE = /^(?:[a-z][a-z0-9+.-]*:|\/\/)/i;
 /** The schemes a link may keep. */
 const SAFE_SCHEMES = new Set(['http:', 'https:', 'mailto:']);
 
-/** The parent directory of a path inside the repository, with a trailing slash. */
+/**
+ * The parent directory of a path inside the repository, with a trailing slash.
+ *
+ * @param path - The path.
+ * @returns The parent directory of a path inside the repository, with a trailing slash.
+ */
 function directoryOf(path: string): string {
   const slash = path.lastIndexOf('/');
   return slash === -1 ? '' : path.slice(0, slash + 1);
 }
 
-/** Encodes each segment of a repository path for a URL. */
+/**
+ * Encodes each segment of a repository path for a URL.
+ *
+ * @param path - The path.
+ * @returns The path with each segment encoded.
+ */
 function encodePath(path: string): string {
   return path.split('/').map(encodeURIComponent).join('/');
 }
 
-/** An absolute URL kept as written when its scheme is safe, else dropped. */
+/**
+ * An absolute URL kept as written when its scheme is safe, else dropped.
+ *
+ * @param url - The URL.
+ * @returns An absolute URL kept as written when its scheme is safe, else dropped.
+ */
 function keepAbsolute(url: string): string | null {
   try {
     const parsed = new URL(url, 'https://example.invalid/');
@@ -59,6 +77,10 @@ function keepAbsolute(url: string): string | null {
  * ingested from: links to the `blob` view, images to `raw`. A version with no
  * repository, an API upload, has nowhere to resolve them, so they are dropped
  * and the link text or image alt text stands alone.
+ *
+ * @param vcs - The VCS settings.
+ * @param readmePath - The README path.
+ * @returns How a README's links and images resolve.
  */
 export function readmeResolvers(
   vcs: ConfigVersionVcs | null | undefined,
@@ -97,7 +119,13 @@ export function readmeResolvers(
   return { resolveHref: resolve('blob'), resolveSrc: resolve('raw') };
 }
 
-/** Where the README itself is viewed on GitHub, or null for an API upload. */
+/**
+ * Where the README itself is viewed on GitHub, or null for an API upload.
+ *
+ * @param vcs - The VCS settings.
+ * @param readmePath - The README path.
+ * @returns Where the README itself is viewed on GitHub, or null for an API upload.
+ */
 export function readmeSourceUrl(
   vcs: ConfigVersionVcs | null | undefined,
   readmePath: string

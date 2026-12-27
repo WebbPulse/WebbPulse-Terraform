@@ -17,10 +17,13 @@ from __future__ import annotations
 
 import json
 import logging
-from typing import Any, Final, Mapping
+from collections.abc import Mapping
+from typing import TYPE_CHECKING, Any, Final
 
-from ....common.composition.settings import Settings
-from .. import service
+from app.domains.runs import service
+
+if TYPE_CHECKING:
+    from app.common.composition.settings import Settings
 
 _log = logging.getLogger(__name__)
 
@@ -34,7 +37,7 @@ CANCELLED_ERROR: Final = "RunCancelled"
 """The error name an execution stopped by the API's cancel carries."""
 
 
-class MalformedExecutionEnding(Exception):
+class MalformedExecutionEndingError(Exception):
     """The message body is not an execution status change this consumer can act on."""
 
 
@@ -42,25 +45,30 @@ def parse_body(record: Mapping[str, Any]) -> tuple[str, str, str]:
     """The run id, execution status and error name one queue record carries.
 
     Raises:
-        MalformedExecutionEnding: The body is not JSON, is not a `run_execution_ended`,
+        MalformedExecutionEndingError: The body is not JSON, is not a `run_execution_ended`,
             or carries no execution name and status.
     """
     raw = record.get("body")
     if not isinstance(raw, str) or not raw.strip():
-        raise MalformedExecutionEnding("The record carries no body.")
+        msg = "The record carries no body."
+        raise MalformedExecutionEndingError(msg)
     try:
         body = json.loads(raw)
     except ValueError as error:
-        raise MalformedExecutionEnding("The body is not JSON.") from error
+        msg = "The body is not JSON."
+        raise MalformedExecutionEndingError(msg) from error
     if not isinstance(body, Mapping) or body.get("kind") != KIND:
-        raise MalformedExecutionEnding(f"The body is not a {KIND}.")
+        msg = f"The body is not a {KIND}."
+        raise MalformedExecutionEndingError(msg)
     detail = body.get("detail")
     if not isinstance(detail, Mapping):
-        raise MalformedExecutionEnding("The body carries no execution detail.")
+        msg = "The body carries no execution detail."
+        raise MalformedExecutionEndingError(msg)
     run_id = str(detail.get("name", "") or "")
     status = str(detail.get("status", "") or "")
     if not run_id or not status:
-        raise MalformedExecutionEnding("The detail carries no execution name and status.")
+        msg = "The detail carries no execution name and status."
+        raise MalformedExecutionEndingError(msg)
     return run_id, status, str(detail.get("error", "") or "")
 
 
@@ -68,7 +76,7 @@ def handle_record(record: Mapping[str, Any], *, settings: Settings | None = None
     """Finish the run one execution ending left live, and drop its semaphore slot.
 
     Raises:
-        MalformedExecutionEnding: The body is not a usable execution ending, so the
+        MalformedExecutionEndingError: The body is not a usable execution ending, so the
             message parks on the dead letter queue.
     """
     run_id, status, error = parse_body(record)
@@ -76,7 +84,7 @@ def handle_record(record: Mapping[str, Any], *, settings: Settings | None = None
         return
     try:
         run = service.get_run(run_id, consistent=True, settings=settings)
-    except service.RunNotFound:
+    except service.RunNotFoundError:
         _log.info(
             "Ignoring an execution ending for a run that does not exist.",
             extra={"event": "runs.execution_ending.ignored", "run_id": run_id},
@@ -98,4 +106,4 @@ def handle_record(record: Mapping[str, Any], *, settings: Settings | None = None
     )
 
 
-__all__ = ["CANCELLED_ERROR", "ENDED_STATUSES", "KIND", "MalformedExecutionEnding", "handle_record", "parse_body"]
+__all__ = ["CANCELLED_ERROR", "ENDED_STATUSES", "KIND", "MalformedExecutionEndingError", "handle_record", "parse_body"]

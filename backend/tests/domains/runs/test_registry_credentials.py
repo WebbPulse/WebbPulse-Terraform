@@ -3,6 +3,7 @@
 import pytest
 from fastapi.testclient import TestClient
 
+from app.common.composition.settings import get_settings
 from app.domains.runs import registry_credentials
 from app.domains.runs import service as runs_service
 
@@ -28,7 +29,8 @@ def _registry(app, token):
     return TestClient(app, headers={"Authorization": f"Bearer {token}"})
 
 
-def test_the_bundle_carries_a_registry_credential_for_the_spa_host(frontend, runner_client, created_run):
+@pytest.mark.usefixtures("frontend")
+def test_the_bundle_carries_a_registry_credential_for_the_spa_host(runner_client, created_run):
     """The module source host gets a `wpk_` token that expires."""
     registry = _bundle(runner_client, created_run["run_id"])["registry"]
 
@@ -42,7 +44,8 @@ def test_no_registry_host_means_no_credential(runner_client, created_run):
     assert _bundle(runner_client, created_run["run_id"])["registry"] is None
 
 
-def test_the_credential_reads_the_registry(frontend, app, runner_client, created_run):
+@pytest.mark.usefixtures("frontend")
+def test_the_credential_reads_the_registry(app, runner_client, created_run):
     """Terraform's versions call gets past the guard: an unknown module is a 404, not a 401."""
     token = _bundle(runner_client, created_run["run_id"])["registry"]["token"]
 
@@ -50,7 +53,8 @@ def test_the_credential_reads_the_registry(frontend, app, runner_client, created
         assert client.get(VERSIONS).status_code == 404
 
 
-def test_the_credential_opens_nothing_else(frontend, app, runner_client, created_run):
+@pytest.mark.usefixtures("frontend")
+def test_the_credential_opens_nothing_else(app, runner_client, created_run):
     """Not the bundle, not a workspace listing, not the registry's own management routes."""
     run_id = created_run["run_id"]
     token = _bundle(runner_client, run_id)["registry"]["token"]
@@ -67,7 +71,8 @@ def test_the_run_token_itself_cannot_read_the_registry(app, created_run):
         assert client.get(VERSIONS).status_code in (401, 403)
 
 
-def test_a_newer_bundle_revokes_the_previous_credential(frontend, app, runner_client, created_run):
+@pytest.mark.usefixtures("frontend")
+def test_a_newer_bundle_revokes_the_previous_credential(app, runner_client, created_run):
     """Only the newest registry credential of a run is live."""
     run_id = created_run["run_id"]
     first = _bundle(runner_client, run_id)["registry"]["token"]
@@ -79,7 +84,8 @@ def test_a_newer_bundle_revokes_the_previous_credential(frontend, app, runner_cl
         assert client.get(VERSIONS).status_code == 404
 
 
-def test_the_runs_ending_revokes_the_credential(frontend, app, runner_client, created_run):
+@pytest.mark.usefixtures("frontend")
+def test_the_runs_ending_revokes_the_credential(app, runner_client, created_run):
     """A finished run's registry credential is dead at once, not at its expiry."""
     run_id = created_run["run_id"]
     token = _bundle(runner_client, run_id)["registry"]["token"]
@@ -90,16 +96,17 @@ def test_the_runs_ending_revokes_the_credential(frontend, app, runner_client, cr
         assert client.get(VERSIONS).status_code == 401
 
 
-def test_a_run_outside_its_phase_gets_no_credential(frontend, created_run):
+@pytest.mark.usefixtures("frontend")
+def test_a_run_outside_its_phase_gets_no_credential(created_run):
     """A run that left its phase before the swap is refused a credential."""
-    from app.common.composition.settings import get_settings
 
     run = runs_service.finish_run(created_run["run_id"], "errored", error="stopped")
 
     assert registry_credentials.issue(run, settings=get_settings()) is None
 
 
-def test_the_hash_never_leaves_the_service(frontend, auth_client, runner_client, created_run):
+@pytest.mark.usefixtures("frontend")
+def test_the_hash_never_leaves_the_service(auth_client, runner_client, created_run):
     """The run as the API shows it carries no registry token hash."""
     run_id = created_run["run_id"]
     _bundle(runner_client, run_id)

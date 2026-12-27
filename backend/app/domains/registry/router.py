@@ -9,19 +9,22 @@ connecting or resyncing imports what the repository already holds.
 
 from __future__ import annotations
 
-from collections.abc import Iterator
 from contextlib import contextmanager
-from typing import Annotated, Any, Optional
+from typing import TYPE_CHECKING, Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Response, status
 from webbpulse.identity.claims import AuthorizerClaims
 from webbpulse.integrations.github import GitHubError, GitHubRateLimited
 
-from ...common.core.auth import REGISTRY_READ, REGISTRY_WRITE, claims, run_api_workspace_binding, scopes, sudo
-from ...common.github.repositories import RepositoryNotInstalled
+from app.common.core.auth import REGISTRY_READ, REGISTRY_WRITE, claims, run_api_workspace_binding, scopes, sudo
+from app.common.github.repositories import RepositoryNotInstalledError
+
 from . import providers, service
 from .schemas.providers import Provider, ProviderCreate, ProviderList, ProviderSync
 from .schemas.registry import Module, ModuleCreate, ModuleList, ModuleSync, ModuleVersionDetail
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
 router = APIRouter(prefix="/registry", dependencies=[Depends(run_api_workspace_binding)])
 
@@ -44,7 +47,7 @@ def _error(status_code: int, message: str, error_code: str) -> HTTPException:
     return HTTPException(status_code=status_code, detail={"message": message, "error_code": error_code})
 
 
-def _actor(current: Optional[AuthorizerClaims]) -> Optional[str]:
+def _actor(current: AuthorizerClaims | None) -> str | None:
     """The caller's subject, recorded on what they create."""
     subject = str((current or {}).get("sub", "") or "").strip()
     return subject or None
@@ -58,13 +61,13 @@ def _connect_errors() -> Iterator[None]:
     """
     try:
         yield
-    except service.RegistryUnavailable as error:
+    except service.RegistryUnavailableError as error:
         raise _error(
             status.HTTP_409_CONFLICT,
             "Create the GitHub App before connecting a repository.",
             GITHUB_NOT_CONFIGURED_CODE,
         ) from error
-    except RepositoryNotInstalled as error:
+    except RepositoryNotInstalledError as error:
         raise _error(
             status.HTTP_422_UNPROCESSABLE_ENTITY,
             f"The GitHub App is not installed on {error}. Install it on the repository first.",
@@ -92,7 +95,7 @@ def _connect_errors() -> Iterator[None]:
         422: {"description": "The App is not installed on the repository, or the address is not valid."},
     },
 )
-def create_module(payload: ModuleCreate, current: AuthorizerClaims = Depends(claims)) -> dict[str, Any]:
+def create_module(payload: ModuleCreate, current: Annotated[AuthorizerClaims, Depends(claims)]) -> dict[str, Any]:
     """Connect a module to a repository; each `vX.Y.Z` or `X.Y.Z` tag pushed there publishes it.
 
     The repository's existing semantic version tags are imported in the
@@ -103,9 +106,9 @@ def create_module(payload: ModuleCreate, current: AuthorizerClaims = Depends(cla
             return service.create_module(
                 payload.vcs_repo, payload.name, payload.provider, _actor(current), import_tags=payload.import_tags
             )
-        except service.InvalidModuleName as error:
+        except service.InvalidModuleNameError as error:
             raise _error(status.HTTP_422_UNPROCESSABLE_ENTITY, str(error), INVALID_MODULE_NAME_CODE) from error
-        except service.ModuleExists as error:
+        except service.ModuleExistsError as error:
             raise _error(status.HTTP_409_CONFLICT, f"{error} already exists.", MODULE_EXISTS_CODE) from error
 
 
@@ -125,7 +128,7 @@ def get_module(namespace: Segment, name: Segment, provider: Segment) -> dict[str
     """One module and every version of it."""
     try:
         return service.get_module(namespace, name, provider)
-    except service.ModuleNotFound as error:
+    except service.RegistryModuleNotFoundError as error:
         raise _error(status.HTTP_404_NOT_FOUND, f"{error} was not found.", NOT_FOUND_CODE) from error
 
 
@@ -139,7 +142,7 @@ def get_version(namespace: Segment, name: Segment, provider: Segment, version: V
     """One version with its readme, inputs, outputs, provider requirements, resources and submodules."""
     try:
         return service.get_version(namespace, name, provider, version)
-    except service.ModuleNotFound as error:
+    except service.RegistryModuleNotFoundError as error:
         raise _error(status.HTTP_404_NOT_FOUND, f"{error} was not found.", NOT_FOUND_CODE) from error
 
 
@@ -154,7 +157,7 @@ def get_version(namespace: Segment, name: Segment, provider: Segment, version: V
     },
 )
 def resync_module(
-    namespace: Segment, name: Segment, provider: Segment, current: AuthorizerClaims = Depends(claims)
+    namespace: Segment, name: Segment, provider: Segment, current: Annotated[AuthorizerClaims, Depends(claims)]
 ) -> dict[str, str]:
     """Queue an import of every semantic version tag in the module's repository.
 
@@ -163,9 +166,9 @@ def resync_module(
     """
     try:
         return service.resync_module(namespace, name, provider, _actor(current))
-    except service.ModuleNotFound as error:
+    except service.RegistryModuleNotFoundError as error:
         raise _error(status.HTTP_404_NOT_FOUND, f"{error} was not found.", NOT_FOUND_CODE) from error
-    except service.SyncUnavailable as error:
+    except service.SyncUnavailableError as error:
         raise _error(
             status.HTTP_503_SERVICE_UNAVAILABLE, "The tag sync could not be queued.", SYNC_UNAVAILABLE_CODE
         ) from error
@@ -181,7 +184,7 @@ def delete_module(namespace: Segment, name: Segment, provider: Segment) -> Respo
     """Remove a module with every version and stored tarball. Configurations pinned to it stop resolving."""
     try:
         service.delete_module(namespace, name, provider)
-    except service.ModuleNotFound as error:
+    except service.RegistryModuleNotFoundError as error:
         raise _error(status.HTTP_404_NOT_FOUND, f"{error} was not found.", NOT_FOUND_CODE) from error
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
@@ -196,7 +199,7 @@ def delete_module(namespace: Segment, name: Segment, provider: Segment) -> Respo
         422: {"description": "The App is not installed on the repository, or it is not a provider repository."},
     },
 )
-def create_provider(payload: ProviderCreate, current: AuthorizerClaims = Depends(claims)) -> dict[str, Any]:
+def create_provider(payload: ProviderCreate, current: Annotated[AuthorizerClaims, Depends(claims)]) -> dict[str, Any]:
     """Connect a provider to a `terraform-provider-<type>` repository; each release published there publishes it.
 
     A release must carry GoReleaser's registry layout, its `SHA256SUMS` signed by
@@ -206,9 +209,9 @@ def create_provider(payload: ProviderCreate, current: AuthorizerClaims = Depends
     with _connect_errors():
         try:
             return providers.create_provider(payload.vcs_repo, _actor(current), import_releases=payload.import_releases)
-        except providers.InvalidProviderName as error:
+        except providers.InvalidProviderNameError as error:
             raise _error(status.HTTP_422_UNPROCESSABLE_ENTITY, str(error), INVALID_PROVIDER_NAME_CODE) from error
-        except providers.ProviderExists as error:
+        except providers.ProviderExistsError as error:
             raise _error(status.HTTP_409_CONFLICT, f"{error} already exists.", PROVIDER_EXISTS_CODE) from error
 
 
@@ -228,7 +231,7 @@ def get_provider(namespace: Segment, type: Segment) -> dict[str, Any]:  # noqa: 
     """One provider and every version of it."""
     try:
         return providers.get_provider(namespace, type)
-    except providers.ProviderNotFound as error:
+    except providers.ProviderNotFoundError as error:
         raise _error(status.HTTP_404_NOT_FOUND, f"{error} was not found.", NOT_FOUND_CODE) from error
 
 
@@ -245,14 +248,14 @@ def get_provider(namespace: Segment, type: Segment) -> dict[str, Any]:  # noqa: 
 def resync_provider(
     namespace: Segment,
     type: Segment,  # noqa: A002
-    current: AuthorizerClaims = Depends(claims),
+    current: Annotated[AuthorizerClaims, Depends(claims)],
 ) -> dict[str, str]:
     """Queue an import of every release in the provider's repository. Published versions are left alone."""
     try:
         return providers.resync_provider(namespace, type, _actor(current))
-    except providers.ProviderNotFound as error:
+    except providers.ProviderNotFoundError as error:
         raise _error(status.HTTP_404_NOT_FOUND, f"{error} was not found.", NOT_FOUND_CODE) from error
-    except service.SyncUnavailable as error:
+    except service.SyncUnavailableError as error:
         raise _error(
             status.HTTP_503_SERVICE_UNAVAILABLE, "The release sync could not be queued.", SYNC_UNAVAILABLE_CODE
         ) from error
@@ -268,7 +271,7 @@ def delete_provider(namespace: Segment, type: Segment) -> Response:  # noqa: A00
     """Remove a provider with every version and stored file. Configurations requiring it stop installing."""
     try:
         providers.delete_provider(namespace, type)
-    except providers.ProviderNotFound as error:
+    except providers.ProviderNotFoundError as error:
         raise _error(status.HTTP_404_NOT_FOUND, f"{error} was not found.", NOT_FOUND_CODE) from error
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 

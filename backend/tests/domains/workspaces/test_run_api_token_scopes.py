@@ -4,7 +4,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.common.core.auth import ADMIN, ALL_SCOPES, STEP_UP_MAX_AGE_SECONDS
-from tests.conftest import person_headers, seed_user
+from tests.conftest import WORKSPACE_PAYLOAD, person_headers, seed_user
 
 PERSON = "user-grant"
 
@@ -78,6 +78,16 @@ def test_an_admin_with_a_stale_login_must_step_up(app, auth_client, workspace):
     assert auth_client.get(_path(workspace)).json()["run_api_token_scopes"] == []
 
 
+def test_an_admin_with_a_stale_login_cannot_grant_a_write_scope(app, auth_client, workspace):
+    """The factory's read-only exemption leaves a person's write grant behind the step-up."""
+    with _person(app, admin=True, auth_age=STEP_UP_MAX_AGE_SECONDS + 60) as client:
+        response = client.patch(_path(workspace), json={"run_api_token_scopes": ["workspaces:write"]})
+
+    assert response.status_code == 401, response.text
+    assert response.json()["error_code"] == "STEP_UP_REQUIRED"
+    assert auth_client.get(_path(workspace)).json()["run_api_token_scopes"] == []
+
+
 def test_a_patch_response_reports_an_empty_grant_as_an_empty_list(app, workspace):
     """An edit to another field echoes the stored empty grant as `[]`, never null."""
     with _person(app, admin=False) as client:
@@ -139,7 +149,6 @@ def test_null_or_empty_clears_the_grant(auth_client, workspace, cleared):
 
 def test_the_grant_cannot_be_set_at_create(auth_client):
     """Opting in is an edit, so it always passes the admin gate."""
-    from tests.conftest import WORKSPACE_PAYLOAD
 
     response = auth_client.post(
         "/api/v1/workspaces",

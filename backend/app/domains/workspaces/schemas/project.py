@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-from typing import Any, Final, Optional
+from typing import Final
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from ....common.workspaces.projects import PROJECT_ID_PATTERN
+from app.common.workspaces.projects import PROJECT_ID_PATTERN
 
 PROJECT_NAME_PATTERN: Final = r"^[A-Za-z0-9][A-Za-z0-9 _-]*$"
 """Letters, digits, spaces, hyphens and underscores, starting with a letter or digit."""
@@ -19,7 +19,8 @@ def _clean_name(value: str) -> str:
     """The name without surrounding whitespace, refused when nothing is left."""
     cleaned = " ".join(value.split())
     if not cleaned:
-        raise ValueError("A project name cannot be blank.")
+        msg = "A project name cannot be blank."
+        raise ValueError(msg)
     return cleaned
 
 
@@ -43,26 +44,27 @@ class ProjectUpdate(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    name: Optional[str] = Field(
+    name: str | None = Field(
         default=None,
         min_length=1,
         max_length=PROJECT_NAME_MAX_LENGTH,
         pattern=PROJECT_NAME_PATTERN,
     )
-    description: Optional[str] = Field(default=None, max_length=PROJECT_DESCRIPTION_MAX_LENGTH)
+    description: str | None = Field(default=None, max_length=PROJECT_DESCRIPTION_MAX_LENGTH)
 
     @field_validator("name")
     @classmethod
-    def _normalize_name(cls, value: Optional[str]) -> Optional[str]:
+    def _normalize_name(cls, value: str | None) -> str | None:
         """Collapse runs of whitespace, as a create does."""
         return None if value is None else _clean_name(value)
 
     @model_validator(mode="before")
     @classmethod
-    def _refuse_a_null_name(cls, data: Any) -> Any:
+    def _refuse_a_null_name(cls, data: object) -> object:
         """A project always has a name, so a null on it is refused rather than read as a clear."""
         if isinstance(data, dict) and "name" in data and data["name"] is None:
-            raise ValueError("name cannot be cleared, so null is not an accepted value")
+            msg = "name cannot be cleared, so null is not an accepted value"
+            raise ValueError(msg)
         return data
 
 
@@ -76,9 +78,9 @@ class Project(BaseModel):
     """True for the default project, which holds every workspace not moved elsewhere
     and can be neither renamed nor deleted."""
     workspace_count: int = 0
-    created_at: Optional[str] = None
+    created_at: str | None = None
     """Absent on the default project, which is never stored."""
-    updated_at: Optional[str] = None
+    updated_at: str | None = None
 
 
 class ProjectList(BaseModel):

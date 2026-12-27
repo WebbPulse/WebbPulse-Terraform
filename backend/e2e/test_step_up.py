@@ -16,6 +16,7 @@ import time
 from typing import Any
 
 import pytest
+from webbpulse.e2e.identity import step_up
 
 STEP_UP_REQUIRED = "STEP_UP_REQUIRED"
 MAX_AGE_SECONDS = 15 * 60
@@ -102,7 +103,6 @@ def test_a_refused_call_goes_through_once_the_login_steps_up(
     api: Any, minted_token: Any, user_session: Any, credentials: Any
 ) -> None:
     """The browser's retry path: a stale login is refused, steps up in place, and the replay is let through."""
-    from webbpulse.e2e.identity import step_up
 
     stale = minted_token({"auth_time": int(time.time()) - MAX_AGE_SECONDS - 300})
     _assert_step_up_required(api.with_token(stale).delete(f"{API_KEYS}/{MISSING_KEY_ID}"))

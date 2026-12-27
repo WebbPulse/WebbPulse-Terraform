@@ -8,11 +8,12 @@
  * as `Content-Length`, and S3 enforces that at the header.
  */
 
+import { Button, Field } from '@webbpulse/ui';
 import { useRef, useState } from 'react';
 import { invalidateQueries } from '@webbpulse/api-client/react';
 
 import { api, uploadConfigTarball } from '../../api';
-import { Button, ErrorNotice, Field } from '../../components';
+import { ErrorNotice } from '../../components';
 
 /** Props for {@link UploadConfigForm}. */
 export interface UploadConfigFormProps {
@@ -46,6 +47,8 @@ const NO_FILE = new Error('Choose a .tar.gz configuration archive first.');
  * stalled PUT, and success. A ref guards against a second submit landing before
  * the busy state renders, and the whole attempt runs under a deadline so a hung
  * request cannot leave the form spinning.
+ *
+ * @returns The form that mints a version and PUTs the file to its presigned URL.
  */
 export function UploadConfigForm({
   workspaceId,
@@ -128,7 +131,7 @@ export function UploadConfigForm({
         <Button
           type="submit"
           variant="primary"
-          busy={busy}
+          loading={busy}
           busyLabel="Uploading the configuration"
         >
           Upload

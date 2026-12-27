@@ -15,7 +15,7 @@ the download refuses before it signs anything rather than after.
 from __future__ import annotations
 
 import json
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from io import BytesIO
 from typing import Any
 from unittest.mock import Mock
@@ -25,11 +25,16 @@ import boto3
 import pytest
 from botocore.exceptions import ClientError
 from botocore.response import StreamingBody
+from fastapi.testclient import TestClient
+from webbpulse.audit import AuditQuery
 
+from app.common import audit
+from app.common.composition.wiring import build_domain_app
 from app.common.core.auth import ALL_SCOPES, RUNNER_SCOPE, RUNS_READ, STATE_DOWNLOAD, WORKSPACES_READ
 from app.common.identity.identity_hooks import ADMIN_ROLE, READ_SCOPES, scope_claim_for_roles
+from app.domains.workspaces import router as workspaces_router
 from app.domains.workspaces import state_versions
-from tests.conftest import REGION, STATE_BUCKET, WORKSPACE_PAYLOAD
+from tests.conftest import REGION, STATE_BUCKET, WORKSPACE_PAYLOAD, mint_key
 
 
 def storage_error(code: str, status: int, operation: str) -> ClientError:
@@ -274,7 +279,7 @@ def test_download_url_signature_binds_the_key_and_the_version(auth_client, versi
     """
     workspace_id = versioned_state["workspace_id"]
     oldest, newest = versioned_state["versions"][0], versioned_state["versions"][-1]
-    monkeypatch.setattr("botocore.auth.get_current_datetime", lambda: datetime(2026, 9, 21, tzinfo=timezone.utc))
+    monkeypatch.setattr("botocore.auth.get_current_datetime", lambda: datetime(2026, 9, 21, tzinfo=UTC))
 
     def signature_for(version_id: str) -> str:
         """Read only the signature from a mocked state download."""
@@ -350,7 +355,8 @@ def test_download_checks_authorization_before_minting_any_url(scoped_client, ver
 
     def forbidden_presigner(*_args: Any, **_kwargs: Any) -> Any:
         """Fail loudly: reaching this means a URL was minted before the guard ran."""
-        raise AssertionError("A state download URL was minted before authorization was checked.")
+        msg = "A state download URL was minted before authorization was checked."
+        raise AssertionError(msg)
 
     monkeypatch.setattr(state_versions, "_presigner", forbidden_presigner)
 
@@ -370,7 +376,8 @@ def test_download_checks_the_version_belongs_to_the_workspace_before_signing(aut
 
     def forbidden_presigner(*_args: Any, **_kwargs: Any) -> Any:
         """Fail loudly: reaching this means an unknown version was signed."""
-        raise AssertionError("A state download URL was minted for an unknown version.")
+        msg = "A state download URL was minted for an unknown version."
+        raise AssertionError(msg)
 
     monkeypatch.setattr(state_versions, "_presigner", forbidden_presigner)
 
@@ -384,9 +391,6 @@ def test_download_records_the_access(auth_client, versioned_state, caplog):
 
     The URL itself never appears in either.
     """
-    from webbpulse.audit import AuditQuery
-
-    from app.common import audit
 
     workspace_id = versioned_state["workspace_id"]
     version = versioned_state["versions"][0]
@@ -399,9 +403,9 @@ def test_download_records_the_access(auth_client, versioned_state, caplog):
         record for record in caplog.records if getattr(record, "event", "") == "workspaces.state_version.download"
     ]
     assert len(recorded) == 1
-    assert getattr(recorded[0], "workspace_id") == workspace_id
-    assert getattr(recorded[0], "state_version_id") == version
-    assert getattr(recorded[0], "subject")
+    assert recorded[0].workspace_id == workspace_id
+    assert recorded[0].state_version_id == version
+    assert recorded[0].subject
     assert "X-Amz-Signature" not in caplog.text
     events = audit.store().list_events(audit.AUDIT_TENANT, AuditQuery(action=audit.STATE_DOWNLOADED)).events
     assert len(events) == 1
@@ -458,7 +462,6 @@ def test_metadata_tolerates_a_body_that_is_not_state(auth_client, workspace):
 
 def test_the_scope_is_the_same_one_that_reads_the_workspace():
     """Every history route requires workspace read, including raw downloads."""
-    from app.domains.workspaces import router as workspaces_router
 
     routes = [route for route in workspaces_router.router.routes if "state-versions" in getattr(route, "path", "")]
     assert routes
@@ -524,7 +527,7 @@ def test_download_scope_is_admin_only_by_default():
     assert STATE_DOWNLOAD in scope_claim_for_roles([ADMIN_ROLE]).split()
 
 
-@pytest.mark.parametrize("method,suffix", [("GET", ""), ("GET", "/version"), ("POST", "/version/download")])
+@pytest.mark.parametrize(("method", "suffix"), [("GET", ""), ("GET", "/version"), ("POST", "/version/download")])
 def test_state_routes_reject_anonymous_access(client, workspace, method, suffix):
     """Every state route authenticates before touching state storage."""
     path = f"/api/v1/workspaces/{workspace['workspace_id']}/state-versions{suffix}"
@@ -644,10 +647,6 @@ def test_storage_rejects_an_invalid_version_cursor(auth_client, workspace, monke
 
 def test_scopes_hold_in_the_deployed_workspaces_composition(settings, versioned_state):
     """The isolated Lambda composition enforces the same raw state boundary."""
-    from fastapi.testclient import TestClient
-
-    from app.common.composition.wiring import build_domain_app
-    from tests.conftest import mint_key
 
     app = build_domain_app("workspaces", settings=settings)
     path = f"/api/v1/workspaces/{versioned_state['workspace_id']}/state-versions/{versioned_state['versions'][0]}"

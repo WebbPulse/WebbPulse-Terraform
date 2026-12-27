@@ -7,9 +7,8 @@ and an agent holding a `wpk_` key reach them through the same check.
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterator
 from contextlib import contextmanager
-from typing import Any, Optional
+from typing import TYPE_CHECKING, Annotated, Any, Final, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, Response, status
 from webbpulse.identity.claims import AuthorizerClaims
@@ -17,9 +16,9 @@ from webbpulse.identity.scopes import FORBIDDEN_ERROR_CODE, missing_scopes
 from webbpulse.integrations.github import GitHubError, GitHubRateLimited
 from webbpulse.messages import forbidden
 
-from ...common import audit
-from ...common.composition.settings import get_settings
-from ...common.core.auth import (
+from app.common import audit
+from app.common.composition.settings import get_settings
+from app.common.core.auth import (
     ADMIN,
     CONFIGS_READ,
     CONFIGS_WRITE,
@@ -31,15 +30,17 @@ from ...common.core.auth import (
     bound_workspace_id,
     ensure_recent_auth,
     holds_factory_grant,
+    run_api_binding,
     run_api_workspace_binding,
     scopes,
     sudo,
 )
-from ...common.core.auth import claims as auth_claims
-from ...common.core.variable_cipher import MasterKeyUnavailable
-from ...common.runs import session_policy
-from ...common.workspaces import hcl, run_role_check
-from ...common.workspaces.projects import PROJECT_ID_PATTERN
+from app.common.core.auth import claims as auth_claims
+from app.common.core.variable_cipher import MasterKeyUnavailableError
+from app.common.runs import session_policy
+from app.common.workspaces import hcl, run_role_check
+from app.common.workspaces.projects import PROJECT_ID_PATTERN
+
 from . import quick_setup, service, state_versions
 from .schemas.workspace import (
     ConfigVersionCreate,
@@ -60,6 +61,9 @@ from .schemas.workspace import (
     WorkspaceList,
     WorkspaceUpdate,
 )
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
 RUN_ROLE_MISSING_CODE = "RUN_ROLE_MISSING"
 """The stable code a caller matches on when a workspace has no run role yet."""
@@ -95,8 +99,20 @@ ORGANIZATION_ID_UNSET_CODE = "ORGANIZATION_ID_UNSET"
 """The stable code a create or edit refuses with when it names an organization wide reader role on a
 deployment with no organization id to bound it."""
 
-RUN_API_TOKEN_FIELD = "run_api_token_scopes"
-"""The PATCH field that grants a workspace's runs control plane API scopes, admin and step-up only."""
+RUN_API_TOKEN_FIELD = "run_api_token_scopes"  # noqa: S105
+"""The PATCH field that grants a workspace's runs control plane API scopes, admin and step-up but for read-only."""
+
+FACTORY_RUN_API_TOKEN_SCOPES: Final = frozenset({WORKSPACES_READ})
+"""The one grant the factory may set, or clear, on a workspace without admin and step-up."""
+
+RUN_API_SCOPES_FACTORY_READ_ONLY_CODE = "RUN_API_SCOPES_FACTORY_READ_ONLY"
+"""The stable code the factory is refused with when a grant change reaches past `workspaces:read`."""
+
+RUN_API_SCOPES_CHANGED_CODE = "RUN_API_SCOPES_CHANGED"
+"""The stable code a grant change conflicts with when the stored grant moved after it was authorized."""
+
+GrantAuthority = Literal["admin", "factory"]
+"""Which path authorized a change to a workspace's run API token grant."""
 
 AUTO_APPLY_FIELD = "auto_apply"
 """The field that lets a plan apply without a confirmation, admin only."""
@@ -188,7 +204,7 @@ def _is_sensitive(workspace_id: str, key: str) -> bool:
     """Whether the stored variable is sensitive; an absent one is not."""
     try:
         return bool(service.get_variable(workspace_id, key).get("sensitive"))
-    except service.VariableNotFound:
+    except service.VariableNotFoundError:
         return False
 
 
@@ -200,7 +216,7 @@ def _connect_errors() -> Iterator[None]:
     """
     try:
         yield
-    except service.RepositoryNotInstalled as error:
+    except service.RepositoryNotInstalledError as error:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail={
@@ -230,25 +246,27 @@ def _connect_errors() -> Iterator[None]:
 )
 def list_workspaces(
     request: Request,
-    project_id: Optional[str] = Query(
-        default=None,
-        max_length=64,
-        pattern=PROJECT_ID_PATTERN,
-        description="Only the workspaces in this project. `prj-default` is the default project.",
-    ),
-    search: Optional[str] = Query(
-        default=None,
-        max_length=90,
-        description="Only the workspaces whose name contains this, ignoring case.",
-    ),
-    sort: Optional[service.WorkspaceSort] = Query(
-        default=None,
-        description=(
-            "`name` or `-name`, `-latest_run` (newest run first, never run last), `-updated_at` "
-            "(latest change first), `-created_at`, or `status` (runs that need attention first). "
-            "Without it the list is oldest first."
+    project_id: Annotated[
+        str | None,
+        Query(
+            max_length=64,
+            pattern=PROJECT_ID_PATTERN,
+            description="Only the workspaces in this project. `prj-default` is the default project.",
         ),
-    ),
+    ] = None,
+    search: Annotated[
+        str | None, Query(max_length=90, description="Only the workspaces whose name contains this, ignoring case.")
+    ] = None,
+    sort: Annotated[
+        service.WorkspaceSort | None,
+        Query(
+            description=(
+                "`name` or `-name`, `-latest_run` (newest run first, never run last), `-updated_at` "
+                "(latest change first), `-created_at`, or `status` (runs that need attention first). "
+                "Without it the list is oldest first."
+            )
+        ),
+    ] = None,
 ) -> dict[str, Any]:
     """Workspaces in this environment, each with its run role setup and newest run.
 
@@ -272,7 +290,7 @@ def list_workspaces(
 def create_workspace(
     request: Request,
     payload: WorkspaceCreate,
-    current: AuthorizerClaims = Depends(auth_claims),
+    current: Annotated[AuthorizerClaims, Depends(auth_claims)],
 ) -> dict[str, Any]:
     """Create a workspace. The name has to be free.
 
@@ -300,12 +318,12 @@ def create_workspace(
     try:
         with _connect_errors():
             created = service.create_workspace(payload.model_dump())
-    except service.WorkspaceNameTaken as error:
+    except service.WorkspaceNameTakenError as error:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail=f"A workspace named '{error}' already exists.",
         ) from error
-    except service.ProjectNotFound as error:
+    except service.ProjectNotFoundError as error:
         raise _project_not_found() from error
     audit.record(
         audit.WORKSPACE_CREATED,
@@ -326,8 +344,9 @@ def get_workspace(workspace_id: str = WorkspaceId) -> dict[str, Any]:
     """One workspace by id, with its run role setup."""
     try:
         return service.render_workspace(service.get_workspace(workspace_id))
-    except service.WorkspaceNotFound as error:
-        raise _not_found("No such workspace.") from error
+    except service.WorkspaceNotFoundError as error:
+        msg = "No such workspace."
+        raise _not_found(msg) from error
 
 
 @router.patch(
@@ -338,8 +357,9 @@ def get_workspace(workspace_id: str = WorkspaceId) -> dict[str, Any]:
 def update_workspace(
     request: Request,
     payload: WorkspaceUpdate,
+    *,
     workspace_id: str = WorkspaceId,
-    current: AuthorizerClaims = Depends(auth_claims),
+    current: Annotated[AuthorizerClaims, Depends(auth_claims)],
 ) -> dict[str, Any]:
     """Edit one workspace. The name and the id are not editable.
 
@@ -367,7 +387,12 @@ def update_workspace(
     `ORGANIZATION_ID_UNSET`.
 
     Changing `run_api_token_scopes` hands every later run of this workspace a key on
-    this API, so it takes `admin` as well as the step-up.
+    this API, so it takes `admin` as well as the step-up. The one exception is a run
+    token holding the factory grant and `workspaces:write`, which may move a grant
+    between values within `["workspaces:read"]`, the empty grant included; any other
+    change from it is a 403 `RUN_API_SCOPES_FACTORY_READ_ONLY`. The grant is written only
+    if it still holds the value the change was authorized against, or the edit is a 409
+    `RUN_API_SCOPES_CHANGED`; a resent grant is held to the same condition.
 
     Changing `auto_apply` turns `runs:write` into the power to apply, so it takes
     `admin`, or a run token holding the factory grant, and is recorded as the
@@ -379,32 +404,31 @@ def update_workspace(
     exist, or the edit is a 422 `REMOTE_STATE_CONSUMER_NOT_FOUND`.
     """
     changes = payload.model_dump(exclude_unset=True)
+    expected_grant: list[str] | None = None
+    grant_authority: GrantAuthority | None = None
     try:
-        existing = service.get_workspace(workspace_id)
-        gated = (*RUN_ROLE_FIELDS, *PLAN_ACCESS_FIELDS, RUN_API_TOKEN_FIELD, AUTO_APPLY_FIELD)
-        if any(field in changes for field in gated):
-            if _changes(changes, existing, RUN_API_TOKEN_FIELD):
-                _require_admin(current)
-                ensure_recent_auth(current)
-            if any(_changes(changes, existing, field) for field in PLAN_ACCESS_FIELDS):
-                _require_admin_or_factory(current)
-                ensure_recent_auth(current)
-                _ensure_plan_policy_fits(
-                    _after(changes, existing, "plan_assume_role_arns"), _after(changes, existing, "plan_secret_arns")
-                )
-            if any(_changes(changes, existing, field) for field in RUN_ROLE_FIELDS):
-                ensure_recent_auth(current)
-            if AUTO_APPLY_FIELD in changes and bool(changes[AUTO_APPLY_FIELD]) != bool(existing.get(AUTO_APPLY_FIELD)):
-                _require_admin_or_factory(current)
-                if changes[AUTO_APPLY_FIELD]:
-                    ensure_recent_auth(current)
+        existing = service.get_workspace(workspace_id, consistent=RUN_API_TOKEN_FIELD in changes)
+        if RUN_API_TOKEN_FIELD in changes:
+            expected_grant = _granted(existing)
+        if _changes(changes, existing, RUN_API_TOKEN_FIELD):
+            grant_authority = _authorize_run_api_grant(request, current, workspace_id, existing, changes)
+        _authorize_access_changes(current, changes, existing)
         with _connect_errors():
-            updated = service.update_workspace(workspace_id, changes)
-    except service.WorkspaceNotFound as error:
-        raise _not_found("No such workspace.") from error
-    except service.ProjectNotFound as error:
+            updated = service.update_workspace(workspace_id, changes, expected_run_api_token_scopes=expected_grant)
+    except service.WorkspaceNotFoundError as error:
+        msg = "No such workspace."
+        raise _not_found(msg) from error
+    except service.RunApiTokenScopesChangedError as error:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "message": "The workspace's run API token grant changed while this edit was being made. Read it again.",
+                "error_code": RUN_API_SCOPES_CHANGED_CODE,
+            },
+        ) from error
+    except service.ProjectNotFoundError as error:
         raise _project_not_found() from error
-    except service.RemoteStateConsumerNotFound as error:
+    except service.RemoteStateConsumerNotFoundError as error:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail={
@@ -420,8 +444,125 @@ def update_workspace(
         before=existing,
         after=updated,
         fields=changes,
+        payloads=(
+            {audit.RUN_API_SCOPES_CHANGED: _grant_audit_payload(request, current, grant_authority)}
+            if grant_authority is not None
+            else None
+        ),
     )
     return service.render_workspace(updated)
+
+
+def _authorize_access_changes(current: AuthorizerClaims, changes: dict[str, Any], existing: dict[str, Any]) -> None:
+    """Authorize each change to a workspace's plan access, run roles and auto-apply on its own path.
+
+    Args:
+        current: The caller's verified claims.
+        changes: The edit.
+        existing: The workspace as stored.
+
+    Raises:
+        HTTPException: 403 for a caller the changed field's path refuses, 401 for a stale
+            login, 422 for plan access overflowing the plan's session policy.
+    """
+    if any(_changes(changes, existing, field) for field in PLAN_ACCESS_FIELDS):
+        _require_admin_or_factory(current)
+        ensure_recent_auth(current)
+        _ensure_plan_policy_fits(
+            _after(changes, existing, "plan_assume_role_arns"), _after(changes, existing, "plan_secret_arns")
+        )
+    if any(_changes(changes, existing, field) for field in RUN_ROLE_FIELDS):
+        ensure_recent_auth(current)
+    if AUTO_APPLY_FIELD in changes and bool(changes[AUTO_APPLY_FIELD]) != bool(existing.get(AUTO_APPLY_FIELD)):
+        _require_admin_or_factory(current)
+        if changes[AUTO_APPLY_FIELD]:
+            ensure_recent_auth(current)
+
+
+def _granted(workspace: dict[str, Any]) -> list[str]:
+    """The run API token grant a workspace row holds, as stored."""
+    return [str(scope) for scope in workspace.get(RUN_API_TOKEN_FIELD) or []]
+
+
+def _authorize_run_api_grant(
+    request: Request,
+    current: AuthorizerClaims,
+    workspace_id: str,
+    existing: dict[str, Any],
+    changes: dict[str, Any],
+) -> GrantAuthority:
+    """Authorize a change to a workspace's run API token grant, naming the path that allowed it.
+
+    A run token holding the factory grant may move a grant only between values within
+    `workspaces:read`, the empty grant included, and only while its live claims also hold
+    `workspaces:write`, which a plan's token never carries. Any other change from the
+    factory is a 403 `RUN_API_SCOPES_FACTORY_READ_ONLY`, recorded as a refused attempt,
+    and any other caller needs `admin` and the step-up.
+
+    Args:
+        request: The request, to name the calling run's workspace in the audit trail.
+        current: The caller's verified claims.
+        workspace_id: The workspace being edited.
+        existing: The workspace as stored, read consistently.
+        changes: The edit, its grant already validated and normalized by the schema.
+
+    Returns:
+        `factory` when the read-only path allowed it, otherwise `admin`.
+
+    Raises:
+        HTTPException: 403 for a caller neither path allows, 401 for a stale login.
+    """
+    if not holds_factory_grant(current):
+        _require_admin(current)
+        ensure_recent_auth(current)
+        return "admin"
+    before = frozenset(_granted(existing))
+    after = frozenset(str(scope) for scope in changes[RUN_API_TOKEN_FIELD] or [])
+    read_only = before <= FACTORY_RUN_API_TOKEN_SCOPES and after <= FACTORY_RUN_API_TOKEN_SCOPES
+    if read_only and not missing_scopes(current, (WORKSPACES_WRITE,)):
+        return "factory"
+    audit.record(
+        audit.RUN_API_SCOPES_REFUSED,
+        request=request,
+        claims=current,
+        target=audit.workspace_target(workspace_id, str(existing.get("name", ""))),
+        payload=_grant_audit_payload(request, current, "factory"),
+        before={RUN_API_TOKEN_FIELD: sorted(before)},
+        after={RUN_API_TOKEN_FIELD: sorted(after)},
+    )
+    _log.warning(
+        "Refused a factory change to a run API token grant beyond workspaces:read.",
+        extra={"event": "workspaces.run_api_scopes.factory_refused", "workspace_id": workspace_id},
+    )
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail={
+            "message": (
+                'The factory may set run_api_token_scopes only to ["workspaces:read"] or [], and only on a '
+                "workspace whose grant is already within that. Any other grant takes admin and step-up."
+            ),
+            "error_code": RUN_API_SCOPES_FACTORY_READ_ONLY_CODE,
+        },
+    )
+
+
+def _grant_audit_payload(request: Request, current: AuthorizerClaims, authority: GrantAuthority) -> dict[str, str]:
+    """What a grant change's audit event adds to its actor: the path that allowed it and the calling run.
+
+    Args:
+        request: The request, whose run API token names the calling run's workspace.
+        current: The caller's verified claims, whose subject is the run for a run token.
+        authority: The path that authorized the change.
+
+    Returns:
+        `authorized_as`, plus `run_id` and `source_workspace_id` for the factory path.
+    """
+    payload = {"authorized_as": str(authority)}
+    if authority == "factory":
+        binding = run_api_binding(request)
+        payload["run_id"] = str(current.get("sub", "") or "")
+        payload["source_workspace_id"] = binding.workspace_id if binding is not None else ""
+    return payload
 
 
 def _require_admin(current: AuthorizerClaims) -> None:
@@ -466,7 +607,7 @@ def _ensure_plan_policy_fits(plan_assume_role_arns: list[str], plan_secret_arns:
         fits = session_policy.plan_policy_fits(
             plan_assume_role_arns, plan_secret_arns, organization_id=get_settings().ORGANIZATION_ID
         )
-    except session_policy.OrganizationIdRequired as error:
+    except session_policy.OrganizationIdRequiredError as error:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail={
@@ -517,9 +658,10 @@ def read_run_role_check(workspace_id: str = WorkspaceId) -> dict[str, Any]:
     """
     try:
         return run_role_check.probe_run_role(workspace_id)
-    except service.WorkspaceNotFound as error:
-        raise _not_found("No such workspace.") from error
-    except service.RunRoleMissing as error:
+    except service.WorkspaceNotFoundError as error:
+        msg = "No such workspace."
+        raise _not_found(msg) from error
+    except service.RunRoleMissingError as error:
         raise _run_role_missing() from error
 
 
@@ -541,9 +683,10 @@ def check_run_role(workspace_id: str = WorkspaceId) -> dict[str, Any]:
     """
     try:
         return run_role_check.check_run_role(workspace_id)
-    except service.WorkspaceNotFound as error:
-        raise _not_found("No such workspace.") from error
-    except service.RunRoleMissing as error:
+    except service.WorkspaceNotFoundError as error:
+        msg = "No such workspace."
+        raise _not_found(msg) from error
+    except service.RunRoleMissingError as error:
         raise _run_role_missing() from error
 
 
@@ -572,9 +715,10 @@ def start_run_role_quick_setup(payload: RunRoleQuickSetupCreate, workspace_id: s
         return quick_setup.start_quick_setup(
             workspace_id, payload.account_id, payload.permissions, plan_role=payload.plan_role
         )
-    except service.WorkspaceNotFound as error:
-        raise _not_found("No such workspace.") from error
-    except quick_setup.QuickSetupUnavailable as error:
+    except service.WorkspaceNotFoundError as error:
+        msg = "No such workspace."
+        raise _not_found(msg) from error
+    except quick_setup.QuickSetupUnavailableError as error:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="AWS quick setup is not available in this environment.",
@@ -588,12 +732,12 @@ def start_run_role_quick_setup(payload: RunRoleQuickSetupCreate, workspace_id: s
 )
 def delete_workspace(
     request: Request,
+    *,
     workspace_id: str = WorkspaceId,
-    force: bool = Query(
-        False,
-        description="Skip the managed resources check and delete even though state still tracks resources.",
-    ),
-    current: AuthorizerClaims = Depends(auth_claims),
+    force: Annotated[
+        bool, Query(description="Skip the managed resources check and delete even though state still tracks resources.")
+    ] = False,
+    current: Annotated[AuthorizerClaims, Depends(auth_claims)],
 ) -> None:
     """Delete one workspace with its finished runs, current state and variables.
 
@@ -606,9 +750,10 @@ def delete_workspace(
     try:
         name = str(service.get_workspace(workspace_id).get("name", ""))
         service.delete_workspace(workspace_id, force=force)
-    except service.WorkspaceNotFound as error:
-        raise _not_found("No such workspace.") from error
-    except service.RunStillActive as error:
+    except service.WorkspaceNotFoundError as error:
+        msg = "No such workspace."
+        raise _not_found(msg) from error
+    except service.RunStillActiveError as error:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail={
@@ -619,7 +764,7 @@ def delete_workspace(
                 "error_code": WORKSPACE_HAS_ACTIVE_RUN_CODE,
             },
         ) from error
-    except service.WorkspaceManagesResources as error:
+    except service.WorkspaceManagesResourcesError as error:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail={
@@ -648,8 +793,9 @@ def list_variables(workspace_id: str = WorkspaceId) -> dict[str, Any]:
     """Every variable on one workspace. A sensitive value is never returned."""
     try:
         items = service.list_variables(workspace_id)
-    except service.WorkspaceNotFound as error:
-        raise _not_found("No such workspace.") from error
+    except service.WorkspaceNotFoundError as error:
+        msg = "No such workspace."
+        raise _not_found(msg) from error
     return {"items": [service.render_variable(item) for item in items]}
 
 
@@ -662,8 +808,9 @@ def get_variable(workspace_id: str = WorkspaceId, key: str = VariableKey) -> dic
     """One variable by key. A sensitive value is never returned."""
     try:
         return service.render_variable(service.get_variable(workspace_id, key))
-    except service.VariableNotFound as error:
-        raise _not_found("No such variable.") from error
+    except service.VariableNotFoundError as error:
+        msg = "No such variable."
+        raise _not_found(msg) from error
 
 
 @router.put(
@@ -674,9 +821,10 @@ def get_variable(workspace_id: str = WorkspaceId, key: str = VariableKey) -> dic
 def put_variable(
     request: Request,
     payload: VariableWrite,
+    *,
     workspace_id: str = WorkspaceId,
     key: str = VariableKey,
-    current: AuthorizerClaims = Depends(auth_claims),
+    current: Annotated[AuthorizerClaims, Depends(auth_claims)],
 ) -> dict[str, Any]:
     """Set one variable. A sensitive value is sealed before it is stored.
 
@@ -690,9 +838,10 @@ def put_variable(
         ensure_recent_auth(current)
     try:
         stored = service.put_variable(workspace_id, key, payload.model_dump())
-    except service.WorkspaceNotFound as error:
-        raise _not_found("No such workspace.") from error
-    except service.HclNotAllowed as error:
+    except service.WorkspaceNotFoundError as error:
+        msg = "No such workspace."
+        raise _not_found(msg) from error
+    except service.HclNotAllowedError as error:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail=(
@@ -701,12 +850,12 @@ def put_variable(
                 "false, or set category to terraform."
             ),
         ) from error
-    except hcl.InvalidHcl as error:
+    except hcl.InvalidHclError as error:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail=f"The value is not a usable HCL expression. {error}",
         ) from error
-    except MasterKeyUnavailable as error:
+    except MasterKeyUnavailableError as error:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Sensitive variables cannot be stored: no encryption key is configured.",
@@ -728,21 +877,24 @@ def put_variable(
 )
 def delete_variable(
     request: Request,
+    *,
     workspace_id: str = WorkspaceId,
     key: str = VariableKey,
-    current: AuthorizerClaims = Depends(auth_claims),
+    current: Annotated[AuthorizerClaims, Depends(auth_claims)],
 ) -> None:
     """Delete one variable. A sensitive one needs a login within the step-up window."""
     try:
         existing = service.get_variable(workspace_id, key)
-    except service.VariableNotFound as error:
-        raise _not_found("No such variable.") from error
+    except service.VariableNotFoundError as error:
+        msg = "No such variable."
+        raise _not_found(msg) from error
     if existing.get("sensitive"):
         ensure_recent_auth(current)
     try:
         service.delete_variable(workspace_id, key)
-    except service.VariableNotFound as error:
-        raise _not_found("No such variable.") from error
+    except service.VariableNotFoundError as error:
+        msg = "No such variable."
+        raise _not_found(msg) from error
     audit.record(
         audit.VARIABLE_DELETED,
         request=request,
@@ -762,11 +914,21 @@ def create_config_version(
     payload: ConfigVersionCreate,
     workspace_id: str = WorkspaceId,
 ) -> dict[str, Any]:
-    """Create a config version and return the presigned PUT for its tarball."""
+    """Create a config version and return the presigned PUT for its tarball.
+
+    A workspace bound to a repository takes no upload here: a v1 upload is never
+    speculative, and that workspace applies only what its tracked branch holds.
+    """
     try:
         item, upload = service.create_config_version(workspace_id, payload.size_bytes)
-    except service.WorkspaceNotFound as error:
-        raise _not_found("No such workspace.") from error
+    except service.WorkspaceNotFoundError as error:
+        msg = "No such workspace."
+        raise _not_found(msg) from error
+    except service.ConfigVersionVcsWorkspaceError as error:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail={"message": str(error), "error_code": service.CONFIG_VERSION_VCS_WORKSPACE_CODE},
+        ) from error
     return {
         "config_version": item,
         "upload_url": upload.url,
@@ -784,8 +946,9 @@ def list_config_versions(workspace_id: str = WorkspaceId) -> dict[str, Any]:
     """One workspace's config versions, oldest first."""
     try:
         return {"items": service.list_config_versions(workspace_id)}
-    except service.WorkspaceNotFound as error:
-        raise _not_found("No such workspace.") from error
+    except service.WorkspaceNotFoundError as error:
+        msg = "No such workspace."
+        raise _not_found(msg) from error
 
 
 @router.get(
@@ -800,8 +963,9 @@ def get_config_version(
     """One config version by id, with the README its workspace's overview shows."""
     try:
         return service.get_config_version_detail(workspace_id, config_version_id)
-    except service.ConfigVersionNotFound as error:
-        raise _not_found("No such config version.") from error
+    except service.ConfigVersionNotFoundError as error:
+        msg = "No such config version."
+        raise _not_found(msg) from error
 
 
 @router.get(
@@ -811,8 +975,8 @@ def get_config_version(
 )
 def list_state_versions(
     workspace_id: str = WorkspaceId,
-    page_size: int = Query(default=state_versions.DEFAULT_PAGE_SIZE, ge=1, le=state_versions.MAX_PAGE_SIZE),
-    page_token: Optional[str] = Query(default=None, max_length=2048),
+    page_size: Annotated[int, Query(ge=1, le=state_versions.MAX_PAGE_SIZE)] = state_versions.DEFAULT_PAGE_SIZE,
+    page_token: Annotated[str | None, Query(max_length=2048)] = None,
 ) -> dict[str, Any]:
     """One page of a workspace's state history, newest first.
 
@@ -826,14 +990,15 @@ def list_state_versions(
             page_size=page_size,
             page_token=page_token,
         )
-    except service.WorkspaceNotFound as error:
-        raise _not_found("No such workspace.") from error
-    except state_versions.StateBucketMissing as error:
+    except service.WorkspaceNotFoundError as error:
+        msg = "No such workspace."
+        raise _not_found(msg) from error
+    except state_versions.StateBucketMissingError as error:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="State history is unavailable: no state bucket is configured.",
         ) from error
-    except state_versions.InvalidPageToken as error:
+    except state_versions.InvalidPageTokenError as error:
         raise HTTPException(status_code=400, detail="Invalid state history page token.") from error
 
 
@@ -849,11 +1014,13 @@ def get_state_version(
     """One state version's metadata. Never its resources or its outputs."""
     try:
         return state_versions.get_state_version(workspace_id, state_version_id)
-    except service.WorkspaceNotFound as error:
-        raise _not_found("No such workspace.") from error
-    except state_versions.StateVersionNotFound as error:
-        raise _not_found("No such state version.") from error
-    except state_versions.StateBucketMissing as error:
+    except service.WorkspaceNotFoundError as error:
+        msg = "No such workspace."
+        raise _not_found(msg) from error
+    except state_versions.StateVersionNotFoundError as error:
+        msg = "No such state version."
+        raise _not_found(msg) from error
+    except state_versions.StateBucketMissingError as error:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="State history is unavailable: no state bucket is configured.",
@@ -868,9 +1035,10 @@ def get_state_version(
 def download_state_version(
     request: Request,
     response: Response,
+    *,
     workspace_id: str = WorkspaceId,
     state_version_id: str = StateVersionId,
-    claims: AuthorizerClaims = Depends(auth_claims),
+    claims: Annotated[AuthorizerClaims, Depends(auth_claims)],
 ) -> dict[str, Any]:
     """Mint a short lived URL with workspaces:read and explicit state:download access.
 
@@ -893,11 +1061,13 @@ def download_state_version(
             state_version_id=state_version_id,
         )
         return state_versions.state_version_download(workspace_id, state_version_id)
-    except service.WorkspaceNotFound as error:
-        raise _not_found("No such workspace.") from error
-    except state_versions.StateVersionNotFound as error:
-        raise _not_found("No such state version.") from error
-    except state_versions.StateBucketMissing as error:
+    except service.WorkspaceNotFoundError as error:
+        msg = "No such workspace."
+        raise _not_found(msg) from error
+    except state_versions.StateVersionNotFoundError as error:
+        msg = "No such state version."
+        raise _not_found(msg) from error
+    except state_versions.StateBucketMissingError as error:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="State history is unavailable: no state bucket is configured.",
