@@ -19,6 +19,7 @@ is minted. No key, token or presigned URL is ever printed.
 
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import os
@@ -42,6 +43,7 @@ FIXTURE_REPOSITORY = "WebbPulse/webbpulse-terraform-staging-e2e"
 FIXTURE_SHA = "a8e56530de047bac44a2b5404dadd461a254f3e2"
 FIXTURE_TAG = f"v{VERSION}"
 FIXTURE_DIRECTORY = "registry-proof"
+FIXTURE_MAIN_TF_SHA256 = "76a7940e7cae6081a3b7a8c84571d4ab6b3ae3eb51f4917c510aa66d1450f1a1"
 REGISTRY_READ = "registry:read"
 OTHER_SCOPE = "workspaces:read"
 TOKEN_VARIABLE = "TF_TOKEN_" + REGISTRY_HOST.replace(".", "_").replace("-", "__")
@@ -108,12 +110,16 @@ def _download_url(key: str) -> str:
     return location
 
 
-def _fixture_source() -> bytes:
-    """The fixture's `main.tf` as the tagged commit holds it."""
-    url = f"https://raw.githubusercontent.com/{FIXTURE_REPOSITORY}/{FIXTURE_TAG}/{FIXTURE_DIRECTORY}/main.tf"
-    response = httpx.get(url, timeout=TIMEOUT_SECONDS, follow_redirects=True)
-    assert response.status_code == 200, f"reading the fixture source answered {response.status_code}"
-    return response.content
+def _matches_fixture(content: bytes) -> bool:
+    """Whether `content` is the fixture's `main.tf` at commit `FIXTURE_SHA`.
+
+    Args:
+        content: The bytes of a `main.tf` read from a tarball or an installed module.
+
+    Returns:
+        True when its SHA-256 equals the pinned digest of the tagged fixture file.
+    """
+    return hashlib.sha256(content).hexdigest() == FIXTURE_MAIN_TF_SHA256
 
 
 def _terraform_files(payload: bytes) -> dict[str, bytes]:
@@ -174,7 +180,7 @@ def test_download_serves_the_published_bytes(api: Any, registry_keys: dict[str, 
     )
     files = _terraform_files(tarball.content)
     assert sorted(files) == ["main.tf"], f"the tarball holds {sorted(files)}"
-    assert files["main.tf"] == _fixture_source(), "the tarball's main.tf differs from the tagged fixture"
+    assert _matches_fixture(files["main.tf"]), "the tarball's main.tf differs from the tagged fixture"
 
 
 @pytest.mark.parametrize("route", ["versions", f"{VERSION}/download"])
@@ -233,4 +239,4 @@ def test_terraform_init_resolves_the_module(
     assert module_dir.is_relative_to(modules_root), f"the module landed at {installed[0]['Dir']}"
     tf_files = sorted(path.relative_to(module_dir).as_posix() for path in module_dir.rglob("*.tf"))
     assert tf_files == ["main.tf"], f"the installed module holds {tf_files}"
-    assert (module_dir / "main.tf").read_bytes() == _fixture_source(), "the installed main.tf differs from the fixture"
+    assert _matches_fixture((module_dir / "main.tf").read_bytes()), "the installed main.tf differs from the fixture"
