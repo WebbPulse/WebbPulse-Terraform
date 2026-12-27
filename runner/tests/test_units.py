@@ -94,6 +94,23 @@ def test_tfvars_are_written_owner_only(tmp_path: Path) -> None:
     assert path.stat().st_mode & 0o077 == 0
 
 
+def test_tfvars_replace_a_planted_link_instead_of_writing_through_it(tmp_path: Path) -> None:
+    """A tfvars path that is already a link is replaced, so no secret lands in the file it points at."""
+    elsewhere = tmp_path / "elsewhere.txt"
+    elsewhere.write_text("untouched")
+    elsewhere.chmod(0o644)
+    (tmp_path / workspace.TFVARS_FILENAME).symlink_to(elsewhere)
+    (tmp_path / workspace.HCL_TFVARS_FILENAME).symlink_to(elsewhere)
+    json_path = workspace.write_tfvars(tmp_path, {"db_password": SECRET_TFVAR})
+    hcl_path = workspace.write_hcl_tfvars(tmp_path, {"count": "2"})
+    assert json_path is not None
+    assert hcl_path is not None
+    assert elsewhere.read_text() == "untouched"
+    for path in (json_path, hcl_path):
+        assert not path.is_symlink()
+        assert path.stat().st_mode & 0o777 == 0o600
+
+
 def test_no_tfvars_file_without_variables(tmp_path: Path) -> None:
     """No variables means no tfvars file at all."""
     assert workspace.write_tfvars(tmp_path, {}) is None

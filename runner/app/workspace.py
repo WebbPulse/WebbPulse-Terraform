@@ -8,7 +8,7 @@ import tarfile
 from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
-from app.credential_files import STATE_PROFILE
+from app.credential_files import STATE_PROFILE, write_private
 
 ONE_MEGABYTE: Final = 1_000_000
 """The size above which a byte count reads in MB."""
@@ -141,8 +141,7 @@ def write_tfvars(directory: Path, variables: dict[str, object]) -> Path | None:
     if not variables:
         return None
     path = directory / TFVARS_FILENAME
-    path.write_text(json.dumps(variables, sort_keys=True))
-    path.chmod(0o600)
+    write_private(path, json.dumps(variables, sort_keys=True))
     return path
 
 
@@ -196,8 +195,7 @@ def _write_native_tfvars(path: Path, variables: dict[str, str]) -> Path | None:
             msg = f"variable name is not a valid HCL identifier: {key}"
             raise ConfigError(msg)
         lines.append(f"{key} = (\n{variables[key]}\n)")
-    path.write_text("\n".join(lines) + "\n")
-    path.chmod(0o600)
+    write_private(path, "\n".join(lines) + "\n")
     return path
 
 
