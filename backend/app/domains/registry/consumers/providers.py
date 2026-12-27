@@ -476,8 +476,11 @@ def handle_release(record: Mapping[str, Any], *, settings: Settings | None = Non
         if placement.refusal is not None or placement.repository is None:
             _refuse_release(placement, extra)
             return {}
+        verified = {**message, "repo": placement.repository}
         for provider in sorted(connected, key=lambda row: str(row["pk"])):
-            outcomes[f"{provider['namespace']}/{provider['type']}"] = publish(provider, message, app, settings=resolved)
+            outcomes[f"{provider['namespace']}/{provider['type']}"] = publish(
+                provider, verified, app, settings=resolved
+            )
     return outcomes
 
 

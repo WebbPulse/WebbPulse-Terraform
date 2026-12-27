@@ -75,6 +75,7 @@ class Releases:
         self.drafts: set[str] = set()
         self.assets: dict[int, bytes] = {}
         self.asset_fetches = 0
+        self.release_reads: list[str] = []
 
     def add(self, tag: str, files: dict[str, bytes], *, draft: bool = False) -> None:
         """Publish a release at `tag` carrying `files`."""
@@ -100,6 +101,7 @@ class Releases:
             return httpx.Response(200, content=self.assets[int(path.strip("/"))])
         if match := re.fullmatch(r"/repos/[^/]+/[^/]+/releases/tags/(.+)", path):
             tag = match.group(1)
+            self.release_reads.append(path)
             if tag not in self.releases or tag in self.drafts:
                 return httpx.Response(404, json={"message": "Not Found"})
             return httpx.Response(200, json=self._release(tag))
@@ -404,6 +406,19 @@ def test_a_release_tag_on_an_unmerged_commit_publishes_nothing(
     assert getattr(refusal, "comparison", "") == comparison
     assert getattr(refusal, "sha", "") == SHA
     assert getattr(refusal, "default_branch", "") == "main"
+
+
+@pytest.mark.usefixtures("provider")
+def test_a_release_is_read_from_the_repository_its_commit_was_checked_in(
+    settings: Any, releases: Releases, signing_parameters: SigningKey
+) -> None:
+    """A stale name in the message never swaps in another repository's release after the check."""
+    releases.add(TAG, build_release(signing_parameters))
+
+    outcome = consumer.handle_release(release_record(repo="WebbPulse/terraform-provider-old"), settings=settings)
+
+    assert outcome == {"WebbPulse/webbpulse": "published"}
+    assert releases.release_reads == [f"/repos/{REPO}/releases/tags/{TAG}"]
 
 
 @pytest.mark.usefixtures("provider")
