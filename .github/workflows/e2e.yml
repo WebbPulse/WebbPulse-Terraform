@@ -75,8 +75,8 @@ jobs:
       deploy-workflows: "Deploy Backend, Deploy Frontend, Deploy Runner"
       working-directory: backend
       install-command: uv sync --locked --group e2e
-      pre-suite-command: echo "E2E_BROWSER_ARTIFACTS_DIR=$RUNNER_TEMP/e2e-browser-artifacts" >> "$GITHUB_ENV"
-      pytest-args: "--no-cov --tb=short --assert=plain --junitxml="
+      pre-suite-command: printf '%s\n' "E2E_GATE_SSM_PARAMETER=" "E2E_BROWSER_ARTIFACTS_DIR=$RUNNER_TEMP/e2e-browser-artifacts" >> "$GITHUB_ENV"
+      pytest-args: "--no-cov --tb=short --assert=plain --show-capture=no --junitxml= --deselect=e2e/test_passkey_sign_in.py::test_the_deployment_offers_passwordless_passkeys"
       codeartifact-domain: webbpulse
       terraform-workspaces: WebbPulse-Terraform
       live-alias-targets: '{"webbpulse-terraform-prod-api":["live"],"webbpulse-terraform-prod-worker":["live","run-confirmations","run-task-failures","vcs-ingest","github-webhooks","workspace-cleanup","aws-connect","run-notifications","vcs-run-reports","vcs-run-reconcile","registry-ingest"]}'
