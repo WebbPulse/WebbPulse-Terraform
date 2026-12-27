@@ -142,6 +142,9 @@ locals {
     "GET /api/v2/organizations/{organization}/workspaces/{workspace_name}" = { integration = "api", authorization_type = "NONE" }
     "GET /api/v2/workspaces/{workspace_id}"                                = { integration = "api", authorization_type = "NONE" }
     "GET /api/v2/workspaces/{workspace_id}/all-vars"                       = { integration = "api", authorization_type = "NONE" }
+    "GET /api/v2/workspaces/{workspace_id}/vars"                           = { integration = "api", authorization_type = "NONE" }
+    "GET /api/v2/vars"                                                     = { integration = "api", authorization_type = "NONE" }
+    "GET /api/v2/organizations/{organization}/varsets"                     = { integration = "api", authorization_type = "NONE" }
     "POST /api/v2/workspaces/{workspace_id}/configuration-versions"        = { integration = "api", authorization_type = "NONE" }
     "GET /api/v2/configuration-versions/{config_version_id}"               = { integration = "api", authorization_type = "NONE" }
     "POST /api/v2/workspaces/{workspace_id}/actions/lock"                  = { integration = "api", authorization_type = "NONE" }
