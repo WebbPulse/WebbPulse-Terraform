@@ -152,8 +152,6 @@ def build_router(settings: Settings) -> APIRouter:
     from webbpulse.dynamodb import Repository  # noqa: PLC0415
     from webbpulse.identity import (  # noqa: PLC0415
         CREDENTIALS_TABLE,
-        DEVICE_CODES_TABLE,
-        DEVICE_GRANTS_TABLE,
         IDENTITY_TOKENS_TABLE,
         LOGIN_ATTEMPTS_TABLE,
         OAUTH_LINKS_TABLE,
@@ -163,10 +161,7 @@ def build_router(settings: Settings) -> APIRouter:
         REFRESH_TOKENS_TABLE,
         TOTP_FACTORS_TABLE,
         WEBAUTHN_CHALLENGES_TABLE,
-        DeviceGrantStores,
         DynamoCredentialStore,
-        DynamoDeviceCodeStore,
-        DynamoDeviceGrantStore,
         DynamoIdentityTokenStore,
         DynamoLoginAttemptStore,
         DynamoOAuthLinkStore,
@@ -178,6 +173,7 @@ def build_router(settings: Settings) -> APIRouter:
         DynamoWebAuthnChallengeStore,
         IdentityStores,
         build_identity_router,
+        dynamo_device_grant_stores,
         signing_client,
     )
     from webbpulse.identity.api_keys import API_KEYS_TABLE, DynamoApiKeyStore  # noqa: PLC0415
@@ -204,9 +200,11 @@ def build_router(settings: Settings) -> APIRouter:
 
     identity_settings = build_identity_settings(settings)
     device_stores = (
-        DeviceGrantStores(
-            codes=DynamoDeviceCodeStore(repository(DEVICE_CODES_TABLE)),
-            grants=DynamoDeviceGrantStore(repository(DEVICE_GRANTS_TABLE), events=ControlPlaneIdentityEvents()),
+        dynamo_device_grant_stores(
+            prefix,
+            region_name=settings.AWS_REGION_NAME or None,
+            endpoint_url=settings.dynamodb_endpoint_url,
+            events=ControlPlaneIdentityEvents(),
         )
         if identity_settings.device_grant_enabled
         else None
