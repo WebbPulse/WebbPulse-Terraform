@@ -42,6 +42,7 @@ MODULES_REPO = "https://github.com/WebbPulse/terraform-aws-platform-modules.git"
 REGISTRY_SOURCE = re.compile(
     r'source(\s*)= "terraform\.webbpulse\.com/WebbPulse/platform-modules/aws//(?P<path>[^"]+)"\n(?P<indent>\s*)version\s*= "~> 2\.(?P<minor>\d+)"\n'
 )
+REGISTRY_SOURCE_LEFT = re.compile(r'source\s*=\s*"terraform\.webbpulse\.com/')
 VARIABLE_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_-]*$")
 
 
@@ -113,7 +114,7 @@ def rewrite_module_sources(workdir: Path) -> str:
             return f'source{match.group(1)}= "git::{MODULES_REPO}//{match.group("path")}?ref={tag}"\n'
 
         path.write_text(REGISTRY_SOURCE.sub(to_git, text))
-    leftover = [p.name for p in workdir.glob("*.tf") if "terraform.webbpulse.com/" in p.read_text()]
+    leftover = [p.name for p in workdir.glob("*.tf") if REGISTRY_SOURCE_LEFT.search(p.read_text())]
     if leftover:
         sys.exit(f"registry sources left after the rewrite: {', '.join(leftover)}")
     return tag
