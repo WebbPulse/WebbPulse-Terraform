@@ -1,8 +1,11 @@
 """The provider consumers: a published GitHub release publishing that version of each connected provider.
 
 The webhook route queues a `provider_release` message when a release with a
-semantic version tag is published. For every provider connected to the
-repository, the version row is claimed `pending`, the release is read by its tag
+`vX.Y.Z` tag is published. A bare `X.Y.Z` tag publishes nothing, and neither does a
+tag whose commit is not on the repository's default branch; both are refused and
+logged before anything is claimed, and a GitHub fault while checking raises so SQS
+retries. For every provider connected to the repository, the version row is
+claimed `pending`, the release is read by its tag
 through the App's installation token, the signature over its `SHA256SUMS` is
 checked against this environment's signing key, each platform zip is fetched,
 hashed against that list and stored under `registry/providers/`, and the row moves
@@ -61,6 +64,7 @@ _log = logging.getLogger(__name__)
 RELEASE: Final = RELEASE_KIND
 SYNC: Final = providers.SYNC_KIND
 SKIPPED: Final = "skipped"
+RELEASE_REFUSED_EVENT: Final = "registry.release.refused"
 MAX_RELEASE_PAGES: Final = 5
 """Pages of 100 releases read per sync, newest first by GitHub's ordering."""
 MAX_SYNC_VERSIONS: Final = 50
@@ -396,19 +400,60 @@ def _app_credentials(settings: Settings, extra: Mapping[str, Any]) -> GitHubAppS
         return None
 
 
+def _refuse_release(placement: tags.Placement, extra: Mapping[str, Any]) -> None:
+    """Log the refusal of a release whose tagged commit is not known to be on the default branch.
+
+    Args:
+        placement: Where the tagged commit stands.
+        extra: The delivery, repository and tag the log carries.
+    """
+    _log.warning(
+        "Refused a release tagged on a commit off the default branch.",
+        extra={
+            "event": RELEASE_REFUSED_EVENT,
+            "reason": placement.refusal or tags.NOT_ON_DEFAULT_BRANCH,
+            "sha": placement.sha,
+            "default_branch": placement.default_branch,
+            "default_branch_sha": placement.base,
+            "comparison": placement.status,
+            **extra,
+        },
+    )
+
+
 def handle_release(record: Mapping[str, Any], *, settings: Settings | None = None) -> dict[str, str]:
     """Publish the released version of every provider connected to the repository, or only the one it names.
 
+    Only a `vX.Y.Z` release tag publishes, and only when the commit it points at is on
+    the repository's default branch; any other tag, and a commit off the default
+    branch or unknown to GitHub, publishes nothing and is logged as
+    `registry.release.refused` before any version is claimed.
+
+    Args:
+        record: The SQS record carrying the `provider_release` message.
+        settings: The settings to run under, the process's own when `None`.
+
+    Returns:
+        Each provider address against `published`, `failed` or `skipped`.
+
     Raises:
         MalformedDeliveryError: The body is not a `provider_release` message.
+        AncestryUnavailableError: GitHub did not say whether the tagged commit is on
+            the default branch, so SQS retries with nothing claimed.
         ReleaseUnavailableError: GitHub did not answer, so SQS retries.
     """
     resolved = settings or get_settings()
     message = parse_release_message(record)
+    extra = {"delivery": message["delivery"], "repository": message["repo"], "tag": message["tag"]}
+    if semver_version(str(message["tag"])) != str(message["version"]):
+        _log.warning(
+            "Refused a release tag outside the v namespace.",
+            extra={"event": RELEASE_REFUSED_EVENT, "reason": "unprefixed_tag", **extra},
+        )
+        return {}
     connected = providers.connected_providers(str(message["repository_id"]), settings=resolved)
     if message.get("provider"):
         connected = [row for row in connected if str(row["pk"]) == str(message["provider"])]
-    extra = {"delivery": message["delivery"], "repository": message["repo"], "tag": message["tag"]}
     if not connected:
         _log.info(
             "No provider is connected to the released repository.",
@@ -420,8 +465,22 @@ def handle_release(record: Mapping[str, Any], *, settings: Settings | None = Non
         return {}
     outcomes: dict[str, str] = {}
     with tags.http_client() as http, GitHubAppClient.from_settings(credentials, client=http) as app:
+        try:
+            placement = tags.ancestry(app, message)
+        except tags.AncestryUnavailableError:
+            _log.warning(
+                "Could not confirm the released commit is on the default branch.",
+                extra={"event": "registry.release.ancestry_unavailable", **extra},
+            )
+            raise
+        if placement.refusal is not None or placement.repository is None:
+            _refuse_release(placement, extra)
+            return {}
+        verified = {**message, "repo": placement.repository}
         for provider in sorted(connected, key=lambda row: str(row["pk"])):
-            outcomes[f"{provider['namespace']}/{provider['type']}"] = publish(provider, message, app, settings=resolved)
+            outcomes[f"{provider['namespace']}/{provider['type']}"] = publish(
+                provider, verified, app, settings=resolved
+            )
     return outcomes
 
 
@@ -698,7 +757,7 @@ def handle_sync(record: Mapping[str, Any], *, settings: Settings | None = None) 
             continue
         tag = release.tag_name
         version = semver_version(tag)
-        if version is not None and (version not in found or tag.startswith("v")):
+        if version is not None:
             found[version] = tag
     published = {
         str(row["version"])
@@ -742,6 +801,7 @@ def handle_sync(record: Mapping[str, Any], *, settings: Settings | None = None) 
 __all__ = [
     "MAX_SYNC_VERSIONS",
     "RELEASE",
+    "RELEASE_REFUSED_EVENT",
     "SKIPPED",
     "SYNC",
     "UPLOAD",

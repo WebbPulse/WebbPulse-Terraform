@@ -31,6 +31,7 @@ GitHub, S3 or DynamoDB raises so the message is retried and eventually parked.
 from __future__ import annotations
 
 import logging
+import re
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -76,6 +77,7 @@ ON_DEFAULT_BRANCH: Final = frozenset({"behind", "identical"})
 """The compare statuses of `default_branch_head...sha` that put the commit on the default branch."""
 NOT_ON_DEFAULT_BRANCH: Final = "not_on_default_branch"
 COMMIT_UNKNOWN: Final = "commit_unknown"
+_COMMIT_SHA: Final = re.compile(r"[0-9a-f]{40}")
 
 
 class AncestryUnavailableError(Exception):
@@ -94,6 +96,7 @@ class Placement:
             when nothing was compared.
         status: The compare status of `base...sha`, empty when nothing was compared.
         commit_known: Whether GitHub knew the tagged commit when comparing.
+        sha: The tagged commit compared, or `None` when nothing was compared.
     """
 
     repository: str | None
@@ -101,6 +104,7 @@ class Placement:
     base: str | None = None
     status: str = ""
     commit_known: bool = True
+    sha: str | None = None
 
     @property
     def refusal(self) -> str | None:
@@ -135,15 +139,19 @@ def ancestry(app: GitHubAppClient, message: Mapping[str, Any]) -> Placement:
     """Where the tagged commit stands against the repository's default branch.
 
     The default branch is resolved to its head sha through `refs/heads/<branch>` and
-    compared as `head_sha...sha`, so neither side can be read as a tag.
+    compared as `head_sha...sha`, so neither side can be read as a tag. A message with
+    no `sha`, such as a provider release, names its commit by `tag` instead, which is
+    resolved through the fully qualified `refs/tags/<tag>` before comparing.
 
     Args:
         app: The App client the installation token comes from.
-        message: The tag message naming the repository, installation and commit.
+        message: The tag or release message naming the repository, installation and
+            either the commit or the tag.
 
     Returns:
         The placement of the commit; it is on the default branch only when its
-        `refusal` is `None`. A compare GitHub answers 404 or 422 marks the commit unknown.
+        `refusal` is `None`. A tag or compare GitHub answers 404 or 422 marks the
+        commit unknown.
 
     Raises:
         AncestryUnavailableError: The API refused, rate limited or did not answer.
@@ -156,13 +164,39 @@ def ancestry(app: GitHubAppClient, message: Mapping[str, Any]) -> Placement:
         repository, branch = installed
         base = app.get_commit(repository, f"refs/heads/{branch}", installation_id=installation_id).sha
         try:
-            comparison = app.compare_commits(repository, base, str(message["sha"]), installation_id=installation_id)
+            sha = _tagged_commit(app, repository, message)
+            comparison = app.compare_commits(repository, base, sha, installation_id=installation_id)
         except (GitHubNotFound, GitHubUnprocessable):
             return Placement(repository, branch, base, commit_known=False)
     except (GitHubError, ValueError) as error:
         msg = f"comparing the tagged commit of {message['repo']} with its default branch failed: {error}"
         raise AncestryUnavailableError(msg) from error
-    return Placement(repository, branch, base, comparison.status)
+    return Placement(repository, branch, base, comparison.status, sha=sha)
+
+
+def _tagged_commit(app: GitHubAppClient, repository: str, message: Mapping[str, Any]) -> str:
+    """The commit a message names, read from its `sha` or else resolved from its tag.
+
+    Args:
+        app: The App client the installation token comes from.
+        repository: The repository's `owner/name` as the installation lists it.
+        message: The message naming the installation and either the commit or the tag.
+
+    Returns:
+        The commit's sha.
+
+    Raises:
+        GitHubNotFound: GitHub knows no tag by that name.
+        ValueError: GitHub named the tag's commit by something that is not a sha.
+    """
+    if message.get("sha"):
+        return str(message["sha"])
+    ref = f"refs/tags/{message['tag']}"
+    sha = app.get_commit(repository, ref, installation_id=message["installation_id"]).sha
+    if not _COMMIT_SHA.fullmatch(sha):
+        msg = f"{ref} resolved to {sha!r}, which is not a commit sha"
+        raise ValueError(msg)
+    return sha
 
 
 def http_client() -> httpx.Client:

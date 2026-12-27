@@ -388,6 +388,16 @@ def test_other_refs_are_not_versions(ref):
     assert tag_message("push", "d-1", push(ref=ref)) is None
 
 
+def test_a_commit_sha_with_a_trailing_newline_is_refused_at_the_boundary():
+    """`$` would let a sha ending in a newline through; the whole value must be the sha."""
+    padded = f"{SHA}\n"
+    assert tag_message("push", "d-1", push(ref="refs/tags/v1.2.3", after=padded, head_commit={"id": padded})) is None
+    message = tag_message("push", "d-1", push(ref="refs/tags/v1.2.3", head_commit={"id": SHA}))
+    assert message is not None
+    with pytest.raises(MalformedDeliveryError):
+        parse_tag_message({"body": json.dumps({**message, "sha": padded})})
+
+
 def test_a_deleted_tag_publishes_and_unpublishes_nothing(client, queue, registry_queue):
     """Deleting a tag is acknowledged and queues nothing anywhere."""
     payload = push(ref="refs/tags/v1.2.3", deleted=True, after="0" * 40)
