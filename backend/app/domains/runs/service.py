@@ -1804,9 +1804,11 @@ def record_phase_result(
 def _finish_apply(run: Mapping[str, Any], applied: dict[str, int], *, settings: Settings) -> dict[str, Any]:
     """Apply the run, recording whether the apply's counts match the plan it confirmed.
 
-    A saved plan applies exactly what it planned, so its counts are the plan's. Any
-    difference is recorded as `apply_matches_plan: False` and logged as a warning,
-    so a reviewer can see the apply diverged rather than finding it by hand.
+    The engine can apply the exact saved plan and still do less than it counted: a
+    value the plan left unknown, such as one from a data source read during apply, may
+    resolve to what the resource already holds, and the engine then skips that update
+    without a log line. Any difference is recorded as `apply_matches_plan: False` and
+    logged as a warning, so it is seen rather than found by hand.
 
     Args:
         run: The run as read before the apply was recorded.
