@@ -129,6 +129,10 @@ class RunCreate(BaseModel):
     """Verify the workspace's staged `pending_run_role_arn`: the run is plan only and
     assumes the staged role instead of the current one, and the run role check
     switches the workspace over once it connects."""
+    auto_apply: bool | None = None
+    """Whether a plan with changes applies without a confirmation, overriding the workspace's
+    `auto_apply` for this run. True needs `runs:apply`. Null or left out follows the
+    workspace, and a creator without `runs:apply` then gets a run that waits."""
 
     @model_validator(mode="after")
     def _a_role_check_only_plans(self) -> RunCreate:

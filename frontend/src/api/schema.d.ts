@@ -1132,6 +1132,11 @@ export interface paths {
          *     that is speculative or came from a pull request or an untracked branch, is a 422
          *     carrying `CONFIG_VERSION_PLAN_ONLY`.
          *
+         *     `auto_apply` overrides the workspace's setting for this run. True needs `runs:apply`,
+         *     since it is a confirmation made up front, and is otherwise a 403 carrying
+         *     `AUTO_APPLY_NOT_PERMITTED`. A caller without that scope who leaves it out on a workspace
+         *     that auto-applies gets a run that waits for a confirmation.
+         *
          *     The actor and the credential's id are taken from the verified request here,
          *     because this request is the only moment the triggering principal is known.
          */
@@ -1454,10 +1459,12 @@ export interface paths {
          *     carrying `VCS_REPO_NOT_INSTALLED`, as is a `project_id` naming no project, carrying
          *     `PROJECT_NOT_FOUND`.
          *
-         *     Creating a workspace with `auto_apply` on lets anyone who can start a run apply
-         *     it, so it takes `admin`, or a run token holding the factory grant, and the step-up,
-         *     as turning it on later does. Naming a plan role, reader roles or plan secrets takes
-         *     the same, as setting them later does, and naming a run role takes the step-up.
+         *     Creating a workspace with `auto_apply` on lets a push to the tracked branch, or a run
+         *     whose creator holds `runs:apply`, apply with nobody confirming it. A run from a creator
+         *     without that scope still waits. It takes `admin`, or a run token holding the factory
+         *     grant, and the step-up, as turning it on later does. Naming a plan role, reader roles
+         *     or plan secrets takes the same, as setting them later does, and naming a run role
+         *     takes the step-up.
          */
         post: operations["create_workspace_api_v1_workspaces_post"];
         delete?: never;
@@ -1528,7 +1535,8 @@ export interface paths {
          *     if it still holds the value the change was authorized against, or the edit is a 409
          *     `RUN_API_SCOPES_CHANGED`; a resent grant is held to the same condition.
          *
-         *     Changing `auto_apply` turns `runs:write` into the power to apply, so it takes
+         *     Changing `auto_apply` decides whether a push to the tracked branch, or a run whose
+         *     creator holds `runs:apply`, applies with nobody confirming it, so it takes
          *     `admin`, or a run token holding the factory grant, and is recorded as the
          *     `workspace.auto_apply_changed` audit event. Turning it on also
          *     takes the step-up, since it hands every later run's confirmation to the system.
@@ -3727,6 +3735,8 @@ export interface components {
          * @description A new run against one workspace and one config version.
          */
         RunCreate: {
+            /** Auto Apply */
+            auto_apply?: boolean | null;
             /** Config Version Id */
             config_version_id: string;
             /**
