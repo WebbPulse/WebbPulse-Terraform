@@ -184,6 +184,26 @@ class RunChanges(BaseModel):
     destroy: int = 0
 
 
+WaitingKind = Literal["run", "speculative_slots", "dispatch", "start"]
+"""What a pending run is waiting on: `run` another run ahead of it in its workspace's
+queue, `speculative_slots` a free plan slot on a workspace that caps its speculative
+plans, `dispatch` a start the control plane has not made, which holds the run pending
+until something starts it, and `start` an execution that has been started and has not
+picked the run up yet."""
+
+
+class RunWaitingOn(BaseModel):
+    """Why a pending run has not started, worked out when the run is read."""
+
+    kind: WaitingKind
+    run_id: str | None = None
+    """For `run`, the run this one is queued behind."""
+    run_status: RunStatus | None = None
+    """For `run`, that run's status when this one was read, `None` when the row is gone."""
+    reason: str
+    """One sentence saying what the run is waiting on, for a person or an agent to print."""
+
+
 class Run(BaseModel):
     """A stored run as the API renders it.
 
@@ -217,6 +237,9 @@ class Run(BaseModel):
     finished_at: str | None = None
     queued_behind: str | None = None
     """The run this one waits on, when it was queued rather than started."""
+    waiting_on: RunWaitingOn | None = None
+    """What this run is waiting on while it is `pending`, filled in on a read of one run.
+    `None` once the run has started, and on every run in a list."""
     changes: RunChanges | None = None
     """What the plan found. An apply never overwrites it."""
     apply_changes: RunChanges | None = None

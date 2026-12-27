@@ -1151,7 +1151,7 @@ export interface paths {
         };
         /**
          * Get Run
-         * @description One run by id.
+         * @description One run by id, with what it is waiting on while it is pending.
          */
         get: operations["get_run_api_v1_runs__run_id__get"];
         put?: never;
@@ -3461,6 +3461,7 @@ export interface components {
             /** Updated At */
             updated_at?: string | null;
             vcs?: components["schemas"]["RunVcs"] | null;
+            waiting_on?: components["schemas"]["RunWaitingOn"] | null;
             /** Workspace Id */
             workspace_id: string;
         };
@@ -3699,6 +3700,7 @@ export interface components {
             /** Updated At */
             updated_at?: string | null;
             vcs?: components["schemas"]["RunVcs"] | null;
+            waiting_on?: components["schemas"]["RunWaitingOn"] | null;
             /** Workspace Id */
             workspace_id: string;
         };
@@ -4019,6 +4021,23 @@ export interface components {
             repository_id: string;
             /** Sha */
             sha: string;
+        };
+        /**
+         * RunWaitingOn
+         * @description Why a pending run has not started, worked out when the run is read.
+         */
+        RunWaitingOn: {
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "run" | "speculative_slots" | "dispatch" | "start";
+            /** Reason */
+            reason: string;
+            /** Run Id */
+            run_id?: string | null;
+            /** Run Status */
+            run_status?: ("pending" | "planning" | "planned" | "awaiting_confirmation" | "applying" | "applied" | "planned_and_finished" | "errored" | "cancelled" | "discarded") | null;
         };
         /**
          * RunnerCredentials
