@@ -365,6 +365,30 @@ module "api" {
 
   access_log_retention_days = 7
 
+  access_log_format = {
+    requestId               = "$context.requestId"
+    requestTime             = "$context.requestTime"
+    ip                      = "$context.identity.sourceIp"
+    userAgent               = "$context.identity.userAgent"
+    httpMethod              = "$context.httpMethod"
+    routeKey                = "$context.routeKey"
+    protocol                = "$context.protocol"
+    status                  = "$context.status"
+    responseLength          = "$context.responseLength"
+    responseLatency         = "$context.responseLatency"
+    integrationLatency      = "$context.integrationLatency"
+    integrationStatus       = "$context.integrationStatus"
+    integrationErrorMessage = "$context.integrationErrorMessage"
+    authorizerError         = "$context.authorizer.error"
+    jwtSub                  = "$context.authorizer.claims.sub"
+    jwtSid                  = "$context.authorizer.claims.sid"
+    lambdaSub               = "$context.authorizer.sub"
+    lambdaSid               = "$context.authorizer.sid"
+    authSource              = "$context.authorizer.auth_source"
+    errorMessage            = "$context.error.message"
+    errorType               = "$context.error.responseType"
+  }
+
   lambda_permission_statement_id = "AllowAPIGatewayInvoke"
 
   cors_configuration = {
