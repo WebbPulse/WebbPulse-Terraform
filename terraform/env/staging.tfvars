@@ -9,4 +9,3 @@ lambda_api_enabled           = true
 lambda_api_consumers_enabled = true
 lambda_api_routes_enabled    = true
 
-stripe_billing_enabled = true

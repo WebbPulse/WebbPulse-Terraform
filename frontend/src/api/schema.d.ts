@@ -1132,8 +1132,8 @@ export interface paths {
          *     that is speculative or came from a pull request or an untracked branch, is a 422
          *     carrying `CONFIG_VERSION_PLAN_ONLY`.
          *
-         *     The actor is taken from the verified claims here, because this request is the
-         *     only moment the triggering principal is known.
+         *     The actor and the credential's id are taken from the verified request here,
+         *     because this request is the only moment the triggering principal is known.
          */
         post: operations["create_run_api_v1_runs_post"];
         delete?: never;
@@ -1225,7 +1225,7 @@ export interface paths {
         put?: never;
         /**
          * Cancel Run
-         * @description Cancel a run, stopping its execution if one is running.
+         * @description Cancel a run, stopping its execution if one is running, and record who cancelled it.
          */
         post: operations["cancel_run_api_v1_runs__run_id__cancel_post"];
         delete?: never;
@@ -1557,8 +1557,8 @@ export interface paths {
          * Create Config Version
          * @description Create a config version and return the presigned PUT for its tarball.
          *
-         *     A workspace bound to a repository takes no upload here: a v1 upload is never
-         *     speculative, and that workspace applies only what its tracked branch holds.
+         *     A workspace bound to a repository applies only what its tracked branch holds, so
+         *     it takes only a `speculative` upload here, which only a plan may use.
          */
         post: operations["create_config_version_api_v1_workspaces__workspace_id__config_versions_post"];
         delete?: never;
@@ -1810,7 +1810,8 @@ export interface paths {
          *     triggered run is still waiting, later triggers fold into it rather than queue
          *     another. A workspace triggers at most 20 others. 422 when the downstream is
          *     missing, has no repository and tracked branch, or would close a cycle; 409 when
-         *     the pair already exists or the cap is reached.
+         *     the pair already exists or the cap is reached. Needs `runs:write`, or a run's API
+         *     token holding the factory grant.
          */
         post: operations["create_run_trigger_api_v1_workspaces__workspace_id__run_triggers_post"];
         delete?: never;
@@ -1843,6 +1844,8 @@ export interface paths {
         /**
          * Update Run Trigger
          * @description Replace the trigger's watched outputs; `null` fires it on any output change.
+         *
+         *     Needs `runs:write`, or a run's API token holding the factory grant.
          */
         patch: operations["update_run_trigger_api_v1_workspaces__workspace_id__run_triggers__trigger_id__patch"];
         trace?: never;
@@ -2339,6 +2342,11 @@ export interface components {
              * @default 50000000
              */
             size_bytes?: number;
+            /**
+             * Speculative
+             * @default false
+             */
+            speculative?: boolean;
         };
         /**
          * ConfigVersionDetail

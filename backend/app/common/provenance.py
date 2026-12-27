@@ -6,6 +6,10 @@ handle a person revokes the credential by (an API key's `key_id`, a session's
 `jti`, a device grant's `sid`, a webhook's delivery id), never the secret, so a
 forensic read can name the exact key or session that put code on the plane.
 
+A run carries the same `created_by`, and `status_moved_by` for a confirm,
+discard or cancel a signed-in request made, so the audit trail of its status
+changes can name the credential behind each one.
+
 Resolving an API key's id reads its row, and that read is best effort: a failure
 records an empty id rather than failing the write it describes.
 """
@@ -32,6 +36,9 @@ _log = logging.getLogger(__name__)
 
 PROVENANCE_FIELD: Final = "created_by"
 """The attribute a record's provenance is stored under."""
+
+MOVED_BY_FIELD: Final = "status_moved_by"
+"""The attribute naming who made a run's latest status move on a signed-in request, and to which status."""
 
 TFE_PREFIX: Final = "/api/v2"
 """The path prefix the Terraform CLI and go-tfe call, which marks the surface as the CLI."""
@@ -117,6 +124,34 @@ def from_request(
     return Provenance(principal=principal, token_type=kind, token_id=token_id, surface=_surface(request, kind))
 
 
+class MovedBy(Provenance):
+    """Who moved a run to `to` on a signed-in request, written in the same update as the status."""
+
+    to: str
+
+
+def moved_by(status: str, who: Provenance) -> MovedBy:
+    """The record of a status move a signed-in request made, stored beside the status it set.
+
+    The status is kept with the principal so a later write the state machine makes,
+    which leaves this attribute in place, is never credited to the same person.
+
+    Args:
+        status: The status the request moved the run to.
+        who: The provenance of the request that moved it.
+
+    Returns:
+        The provenance with the status it applies to.
+    """
+    return MovedBy(
+        principal=who["principal"],
+        token_type=who["token_type"],
+        token_id=who["token_id"],
+        surface=who["surface"],
+        to=status,
+    )
+
+
 def system(principal: str, token_type: TokenType, token_id: str) -> Provenance:
     """The provenance of a record a consumer creates on no signed-in request.
 
@@ -131,4 +166,14 @@ def system(principal: str, token_type: TokenType, token_id: str) -> Provenance:
     return Provenance(principal=principal or "unknown", token_type=token_type, token_id=token_id, surface="system")
 
 
-__all__ = ["PROVENANCE_FIELD", "Provenance", "Surface", "TokenType", "from_request", "system"]
+__all__ = [
+    "MOVED_BY_FIELD",
+    "PROVENANCE_FIELD",
+    "MovedBy",
+    "Provenance",
+    "Surface",
+    "TokenType",
+    "from_request",
+    "moved_by",
+    "system",
+]

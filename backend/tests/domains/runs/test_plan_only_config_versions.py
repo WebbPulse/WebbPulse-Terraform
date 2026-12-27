@@ -339,11 +339,31 @@ def _v2_upload(client, workspace_id: str, *, speculative: bool):
 
 
 def test_v1_refuses_an_upload_to_a_workspace_bound_to_a_repository(auth_client, vcs_workspace):
-    """A v1 upload is never speculative, so a VCS workspace refuses it and stores nothing."""
+    """A v1 upload that is not speculative could apply, so a VCS workspace refuses it and stores nothing."""
     workspace_id = vcs_workspace["workspace_id"]
 
     _refused_upload_v1(auth_client.post(f"/api/v1/workspaces/{workspace_id}/config-versions", json={"size_bytes": 10}))
+    _refused_upload_v1(
+        auth_client.post(
+            f"/api/v1/workspaces/{workspace_id}/config-versions", json={"size_bytes": 10, "speculative": False}
+        )
+    )
     assert workspaces_service.list_config_versions(workspace_id) == []
+
+
+def test_v1_takes_a_speculative_upload_to_a_workspace_bound_to_a_repository(auth_client, vcs_workspace):
+    """`wp-tf plan` uploads a speculative version, which a VCS workspace takes and only a plan may use."""
+    workspace_id = vcs_workspace["workspace_id"]
+
+    response = auth_client.post(
+        f"/api/v1/workspaces/{workspace_id}/config-versions", json={"size_bytes": 10, "speculative": True}
+    )
+
+    assert response.status_code == 201, response.text
+    assert response.json()["config_version"]["speculative"] is True
+    [stored] = workspaces_service.list_config_versions(workspace_id)
+    assert stored["speculative"] is True
+    assert runs_service.apply_refusal(stored, vcs_workspace) is not None
 
 
 def test_v2_refuses_an_applyable_upload_to_a_workspace_bound_to_a_repository(auth_client, vcs_workspace):
