@@ -270,7 +270,10 @@ token nobody else holds.
 A workspace with `auto_apply` on (HCP's auto-apply, off by default) is confirmed by
 the system when the token lands. A run snapshots the setting at create, only for an
 `api` or `vcs_push` run that is not plan only, and the consumer reads the workspace
-again before confirming, so turning it off holds a run already planned. The
+again before confirming, so turning it off holds a run already planned. The run also
+records whether its creator could apply (`auto_apply_authorized`): a request from a
+caller without `runs:apply` gets a run that waits for a confirmation, and one that asks
+for auto-apply outright is refused. A push to the tracked branch counts as able to. The
 decision's actor is `{"kind": "system", "id": "auto-apply"}` and the confirm logs
 `runs.run.auto_applied`; a refused `SendTaskSuccess` puts the token back for a
 person. Changing the setting takes `admin`, turning it on also the step-up, and is

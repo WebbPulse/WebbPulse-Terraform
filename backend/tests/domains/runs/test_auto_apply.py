@@ -10,10 +10,12 @@ from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
+from httpx2 import Response
 from webbpulse.audit import AuditQuery
 
 from app.common import audit
-from app.common.core.auth import ADMIN, ALL_SCOPES
+from app.common.core.auth import ADMIN, ALL_SCOPES, RUNS_APPLY, RUNS_READ, RUNS_WRITE, WORKSPACES_WRITE
+from app.common.db import repositories
 from app.domains.runs import reporting
 from app.domains.runs import service as runs_service
 from app.domains.runs.consumers import confirmations
@@ -174,6 +176,7 @@ def test_a_push_run_auto_applies(auto_workspace, uploaded_config_version):
         },
         actor=None,
         source="vcs_push",
+        may_apply=True,
     )
     _plan(run["run_id"])
 
@@ -336,3 +339,145 @@ def test_null_is_not_a_value(auth_client, workspace):
     response = auth_client.patch(f"/api/v1/workspaces/{workspace['workspace_id']}", json={"auto_apply": None})
 
     assert response.status_code == 422, response.text
+
+
+V1: str = "v1"
+V2: str = "v2"
+BOTH_APIS = pytest.mark.parametrize("api", [V1, V2])
+
+
+def _create_through(
+    client: TestClient, api: str, workspace: dict[str, Any], config_version: dict[str, Any], **attributes: Any
+) -> Response:
+    """Create a run over the native API or the one the Terraform CLI calls.
+
+    Args:
+        client: The caller.
+        api: `v1` for the native API, `v2` for the CLI's.
+        workspace: The workspace to run on.
+        config_version: The uploaded config version to run.
+        **attributes: Extra v2 run attributes, unused on v1.
+
+    Returns:
+        The create's response.
+    """
+    workspace_id, config_version_id = workspace["workspace_id"], config_version["config_version_id"]
+    if api == V1:
+        return client.post("/api/v1/runs", json={"workspace_id": workspace_id, "config_version_id": config_version_id})
+    body = {
+        "data": {
+            "type": "runs",
+            "attributes": attributes,
+            "relationships": {
+                "workspace": {"data": {"type": "workspaces", "id": workspace_id}},
+                "configuration-version": {"data": {"type": "configuration-versions", "id": config_version_id}},
+            },
+        }
+    }
+    return client.post("/api/v2/runs", content=json.dumps(body), headers={"Content-Type": "application/vnd.api+json"})
+
+
+def _created_id(response: Response, api: str) -> str:
+    """The id of the run a create answered with."""
+    assert response.status_code == 201, response.text
+    return str(response.json()["run_id"] if api == V1 else response.json()["data"]["id"])
+
+
+def _finish_plan(run_id: str) -> dict[str, Any]:
+    """Report a plan with changes, land the confirmation token and return the stored run."""
+    _plan(run_id)
+    confirmations.handle_record(_record(run_id))
+    return runs_service.get_run(run_id)
+
+
+@BOTH_APIS
+def test_a_caller_who_cannot_apply_gets_a_run_that_waits(  # noqa: PLR0917, PLR0913
+    api, scoped_client, auth_client, auto_workspace, uploaded_config_version, stepfunctions
+):
+    """Leaving auto-apply out on an auto-apply workspace never turns `runs:write` into an apply."""
+    client = scoped_client(RUNS_READ, RUNS_WRITE)
+    run_id = _created_id(_create_through(client, api, auto_workspace, uploaded_config_version), api)
+    assert runs_service.get_run(run_id)["auto_apply"] is False
+
+    assert _finish_plan(run_id)["status"] == "awaiting_confirmation"
+    assert stepfunctions.successes == []
+    assert client.post(f"/api/v1/runs/{run_id}/confirm").status_code == 403
+
+    assert auth_client.post(f"/api/v1/runs/{run_id}/confirm").status_code == 200
+    assert runs_service.get_run(run_id)["status"] == "applying"
+
+
+@BOTH_APIS
+def test_a_caller_who_can_apply_still_auto_applies(
+    api, scoped_client, auto_workspace, uploaded_config_version, stepfunctions
+):
+    """`runs:apply` beside `runs:write` keeps the workspace's setting working."""
+    client = scoped_client(RUNS_READ, RUNS_WRITE, RUNS_APPLY)
+    run_id = _created_id(_create_through(client, api, auto_workspace, uploaded_config_version), api)
+
+    assert _finish_plan(run_id)["status"] == "applying"
+    assert [call["taskToken"] for call in stepfunctions.successes] == [TASK_TOKEN]
+
+
+@pytest.mark.usefixtures("stepfunctions")
+def test_asking_to_auto_apply_without_the_scope_is_refused(scoped_client, auto_workspace, uploaded_config_version):
+    """An outright request is refused rather than quietly held, and stores no run."""
+    client = scoped_client(RUNS_READ, RUNS_WRITE)
+
+    response = _create_through(client, V2, auto_workspace, uploaded_config_version, **{"auto-apply": True})
+
+    assert response.status_code == 422, response.text
+    assert "runs:apply" in response.text
+    assert runs_service.list_runs(auto_workspace["workspace_id"]) == []
+
+
+def test_a_later_edit_cannot_make_a_held_run_apply(
+    scoped_client, auth_client, auto_workspace, uploaded_config_version, stepfunctions
+):
+    """Neither the caller's own edit nor an admin turning auto-apply back on revives the run's apply."""
+    client = scoped_client(RUNS_READ, RUNS_WRITE, WORKSPACES_WRITE)
+    _set_auto_apply(auth_client, auto_workspace, value=False)
+    run_id = _created_id(_create_through(client, V1, auto_workspace, uploaded_config_version), V1)
+    refused = client.patch(f"/api/v1/workspaces/{auto_workspace['workspace_id']}", json={"auto_apply": True})
+    assert refused.status_code == 403, refused.text
+    _set_auto_apply(auth_client, auto_workspace, value=True)
+
+    assert _finish_plan(run_id)["status"] == "awaiting_confirmation"
+    assert stepfunctions.successes == []
+
+
+@pytest.mark.parametrize("override", [False, True])
+def test_a_run_row_set_to_auto_apply_still_answers_to_its_creator(
+    override, scoped_client, auto_workspace, uploaded_config_version, stepfunctions
+):
+    """The decision at the plan's end reads the creator's power, not only the run's flag."""
+    client = scoped_client(RUNS_READ, RUNS_WRITE)
+    run_id = _created_id(_create_through(client, V1, auto_workspace, uploaded_config_version), V1)
+    repositories.runs().update(
+        {"run_id": run_id},
+        update_expression="SET auto_apply = :on, auto_apply_override = :override",
+        expression_values={":on": True, ":override": override},
+    )
+
+    stored = _finish_plan(run_id)
+
+    assert stored["status"] == "awaiting_confirmation"
+    assert stored["auto_apply"] is False
+    assert stepfunctions.successes == []
+
+
+@pytest.mark.parametrize(("source", "status"), [("api", "awaiting_confirmation"), ("vcs_push", "applying")])
+@pytest.mark.usefixtures("stepfunctions")
+def test_a_run_from_before_the_record_applies_only_for_a_push(
+    source, status, auth_client, auto_workspace, uploaded_config_version
+):
+    """A run in flight across the upgrade names no creator power, so only a push's still applies."""
+    run_id = _create(auth_client, auto_workspace, uploaded_config_version)["run_id"]
+    repositories.runs().update(
+        {"run_id": run_id},
+        update_expression="SET #source = :source REMOVE auto_apply_authorized",
+        expression_names={"#source": "source"},
+        expression_values={":source": source},
+    )
+
+    assert _finish_plan(run_id)["status"] == status

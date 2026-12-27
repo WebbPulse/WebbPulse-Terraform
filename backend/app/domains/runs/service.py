@@ -146,6 +146,10 @@ AUTO_APPLY_EVENT: Final = "runs.run.auto_applied"
 AUTO_APPLY_OVERRIDE_ATTRIBUTE: Final = "auto_apply_override"
 """Set on a run whose creator chose `auto_apply` itself, so the workspace setting no longer decides."""
 
+AUTO_APPLY_AUTHORIZED_ATTRIBUTE: Final = "auto_apply_authorized"
+"""Whether the run's creator held the power to apply, recorded at create. A run whose creator did not
+never applies on its own, whatever its workspace's setting is then or later."""
+
 AUTO_APPLY_SOURCES: Final = frozenset({"api", "vcs_push"})
 """The sources whose runs may auto-apply. A pull request plan and a Quick setup
 verification are plan only by nature and never apply."""
@@ -225,6 +229,10 @@ class ConfigVersionPlanOnlyError(Exception):
 
     The message says why, in words a person can act on.
     """
+
+
+class AutoApplyNotPermittedError(Exception):
+    """The caller asked for a run that applies on its own without holding the power to apply."""
 
 
 class RunNotConfirmableError(Exception):
@@ -545,6 +553,7 @@ def create_run(  # noqa: PLR0913, C901
     vcs: Mapping[str, Any] | None = None,
     triggered_by: Mapping[str, Any] | None = None,
     created_by: provenance.Provenance | None = None,
+    may_apply: bool = False,
     settings: Settings | None = None,
 ) -> dict[str, Any]:
     """Create a run, starting it or queueing it behind the workspace's active one.
@@ -580,10 +589,14 @@ def create_run(  # noqa: PLR0913, C901
         triggered_by: For a `run_trigger` run, the upstream applies that queued it, by upstream run id.
         created_by: The principal and credential id that created the run, stored as `created_by`.
             Only ids are kept, never a secret or anything derived from one.
+        may_apply: Whether the creator may apply: a request's caller holding `runs:apply`, or a
+            signed push to the tracked branch. Without it the run never applies on its own, so
+            a workspace that auto-applies leaves it waiting for a confirmation.
         settings: Overrides the resolved settings, for the suite.
 
     Raises:
         WorkspaceNotFoundError: No such workspace.
+        AutoApplyNotPermittedError: The payload asks to auto-apply and `may_apply` is false.
         RunRoleMissingError: The workspace has no run role, so nothing could be assumed.
         PendingRunRoleMissingError: A run role check on a workspace with no staged role.
         ConfigVersionNotFoundError: No such config version on that workspace.
@@ -599,6 +612,7 @@ def create_run(  # noqa: PLR0913, C901
     role_check = bool(payload.get("run_role_check", False))
     options = {} if role_check else run_options.parse(payload)
     workspace = workspace_reads.get_workspace(workspace_id, settings=resolved)
+    auto_apply = _authorized_auto_apply(payload, workspace, may_apply=may_apply)
     role_arn = str(workspace.get("pending_run_role_arn" if role_check else "run_role_arn", "") or "")
     if not role_arn and role_check:
         raise PendingRunRoleMissingError(workspace_id)
@@ -627,11 +641,12 @@ def create_run(  # noqa: PLR0913, C901
         "collection": RUNS_COLLECTION,
         "status": "pending",
         "plan_only": plan_only,
-        "auto_apply": _requested_auto_apply(payload, workspace)
+        "auto_apply": auto_apply
         and not plan_only
         and not save_plan
         and not role_check
         and source in AUTO_APPLY_SOURCES,
+        AUTO_APPLY_AUTHORIZED_ATTRIBUTE: may_apply,
         "is_destroy": not role_check and bool(payload.get("is_destroy", False)),
         "message": str(payload.get("message", "")),
         "run_role_arn": role_arn,
@@ -867,6 +882,47 @@ def _requested_auto_apply(payload: Mapping[str, Any], workspace: Mapping[str, An
     if isinstance(requested, bool):
         return requested
     return bool(workspace.get("auto_apply", False))
+
+
+def _authorized_auto_apply(payload: Mapping[str, Any], workspace: Mapping[str, Any], *, may_apply: bool) -> bool:
+    """Whether the run applies on its own, once its creator's power to apply is counted.
+
+    Args:
+        payload: The create body.
+        workspace: The workspace the run is for.
+        may_apply: Whether the creator may apply.
+
+    Returns:
+        The request's choice or else the workspace's setting, and always false for a creator
+        who may not apply.
+
+    Raises:
+        AutoApplyNotPermittedError: The payload itself asks to auto-apply and the creator may not apply.
+    """
+    if not _requested_auto_apply(payload, workspace):
+        return False
+    if not may_apply and payload.get("auto_apply") is True:
+        msg = "Auto-approving a run needs the runs:apply scope."
+        raise AutoApplyNotPermittedError(msg)
+    return may_apply
+
+
+def _creator_could_apply(run: Mapping[str, Any]) -> bool:
+    """Whether the run's creator held the power to apply when they created it.
+
+    A run stored before this was recorded counts only when a push created it, since no
+    request can create one of those. Any other such run waits for a person.
+
+    Args:
+        run: The stored run row.
+
+    Returns:
+        Whether the run may be applied on its creator's authority.
+    """
+    recorded = run.get(AUTO_APPLY_AUTHORIZED_ATTRIBUTE)
+    if recorded is None:
+        return str(run.get("source", "api")) == "vcs_push"
+    return bool(recorded)
 
 
 def start_run(run_id: str, *, settings: Settings | None = None) -> dict[str, Any]:
@@ -1190,9 +1246,11 @@ def auto_apply_eligible(run: Mapping[str, Any], *, settings: Settings | None = N
     plan only, and must be waiting on a confirmation, which an errored plan never
     reaches. The workspace must still have auto-apply on, so turning it off stops a
     run that is planning now from applying, unless the run's creator chose
-    auto-apply itself, as `terraform apply -auto-approve` does.
+    auto-apply itself, as `terraform apply -auto-approve` does. The run's creator must
+    have held the power to apply, so no later change to the run or its workspace turns
+    `runs:write` into an apply.
     """
-    if not bool(run.get("auto_apply", False)):
+    if not bool(run.get("auto_apply", False)) or not _creator_could_apply(run):
         return False
     if bool(run.get("plan_only", False)) or bool(run.get("run_role_check", False)):
         return False
@@ -2972,6 +3030,7 @@ __all__ = [
     "APPLY_REFUSED_EVENT",
     "ARTIFACT_URL_TTL",
     "AUTO_APPLY_ACTOR",
+    "AUTO_APPLY_AUTHORIZED_ATTRIBUTE",
     "AUTO_APPLY_EVENT",
     "AUTO_APPLY_SOURCES",
     "BASE_RETIRED_ATTRIBUTE",
@@ -3002,6 +3061,7 @@ __all__ = [
     "VCS_CONFIG_SOURCES",
     "WORKSPACE_BUSY_MESSAGE",
     "ArtifactTooLargeError",
+    "AutoApplyNotPermittedError",
     "ConfigVersionNotReadyError",
     "ConfigVersionPlanOnlyError",
     "PendingRunRoleMissingError",
