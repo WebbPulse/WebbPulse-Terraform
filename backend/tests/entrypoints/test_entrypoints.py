@@ -20,6 +20,7 @@ DOMAIN_MODULES = {
     "runs": "app.domains.runs.entrypoint",
     "github": "app.domains.github.entrypoint",
     "registry": "app.domains.registry.entrypoint",
+    "policies": "app.domains.policies.entrypoint",
 }
 
 
@@ -36,7 +37,7 @@ def paths_of(app) -> set[str]:
 
 def test_the_map_carries_every_domain():
     """The contract's domains are the ones wired."""
-    assert set(DOMAIN_NAMES) == {"workspaces", "runs", "github", "registry"}
+    assert set(DOMAIN_NAMES) == {"workspaces", "runs", "github", "registry", "policies"}
 
 
 @pytest.mark.parametrize("name", sorted(DOMAIN_MODULES))

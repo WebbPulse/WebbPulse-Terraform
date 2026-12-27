@@ -169,6 +169,20 @@ def _registry_unprefixed_routers(settings: Settings) -> list[APIRouter]:
     return [protocol_router, providers_router, build_router(settings)]
 
 
+def _policies_routers() -> list[APIRouter]:
+    """Import and return the policies domain's `/api/v1` routers."""
+    from app.domains.policies.router import router  # noqa: PLC0415
+
+    return [router]
+
+
+def _policies_unprefixed_routers(settings: Settings) -> list[APIRouter]:  # noqa: ARG001
+    """The policy set, version and attachment routes go-tfe calls under `/api/v2`."""
+    from app.domains.policies.tfe_router import router  # noqa: PLC0415
+
+    return [router]
+
+
 def _row(name: str, title: str, **fields: Any) -> Domain:  # noqa: ANN401
     """One registry row, with the prefix and service name every row shares."""
     return Domain(
@@ -210,6 +224,13 @@ DOMAINS: Final = DomainRegistry(
             load_routers=_registry_routers,
             load_unprefixed_routers=_registry_unprefixed_routers,
             router_tags=("registry",),
+        ),
+        _row(
+            "policies",
+            "WebbPulse Terraform policies",
+            load_routers=_policies_routers,
+            load_unprefixed_routers=_policies_unprefixed_routers,
+            router_tags=("policies",),
         ),
     ]
 )
