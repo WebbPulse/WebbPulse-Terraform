@@ -1790,7 +1790,8 @@ export interface paths {
          *     triggered run is still waiting, later triggers fold into it rather than queue
          *     another. A workspace triggers at most 20 others. 422 when the downstream is
          *     missing, has no repository and tracked branch, or would close a cycle; 409 when
-         *     the pair already exists or the cap is reached.
+         *     the pair already exists or the cap is reached. Needs `runs:write`, or a run's API
+         *     token holding the factory grant.
          */
         post: operations["create_run_trigger_api_v1_workspaces__workspace_id__run_triggers_post"];
         delete?: never;
@@ -1823,6 +1824,8 @@ export interface paths {
         /**
          * Update Run Trigger
          * @description Replace the trigger's watched outputs; `null` fires it on any output change.
+         *
+         *     Needs `runs:write`, or a run's API token holding the factory grant.
          */
         patch: operations["update_run_trigger_api_v1_workspaces__workspace_id__run_triggers__trigger_id__patch"];
         trace?: never;
