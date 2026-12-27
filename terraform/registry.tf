@@ -4,7 +4,7 @@ locals {
 
 module "registry_ingest" {
   source  = "terraform.webbpulse.com/WebbPulse/platform-modules/aws//modules/sqs-queue"
-  version = "2.95.0"
+  version = "2.95.2"
 
   name = "${local.prefix}-registry-ingest"
 

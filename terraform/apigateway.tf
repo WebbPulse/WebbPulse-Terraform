@@ -50,6 +50,14 @@ locals {
       "POST /api/v1/workspaces/{workspace_id}/notification-configurations/{notification_id}/actions/verify" = { integration = "workspaces" }
     },
     {
+      "GET /api/v1/workspaces/{workspace_id}/run-triggers"  = { integration = "workspaces" }
+      "POST /api/v1/workspaces/{workspace_id}/run-triggers" = { integration = "workspaces" }
+    },
+    {
+      for method in ["GET", "PATCH", "DELETE"] :
+      "${method} /api/v1/workspaces/{workspace_id}/run-triggers/{trigger_id}" => { integration = "workspaces" }
+    },
+    {
       "GET /api/v1/projects"  = { integration = "workspaces" }
       "POST /api/v1/projects" = { integration = "workspaces" }
     },
@@ -311,7 +319,7 @@ locals {
 
 module "api" {
   source  = "terraform.webbpulse.com/WebbPulse/platform-modules/aws//modules/http-api"
-  version = "2.95.0"
+  version = "2.95.2"
 
   name = "${local.prefix}-api"
 

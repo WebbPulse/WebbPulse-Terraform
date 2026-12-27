@@ -8,7 +8,7 @@ removed {
 
 module "app_secrets" {
   source  = "terraform.webbpulse.com/WebbPulse/platform-modules/aws//modules/app-secrets"
-  version = "2.95.0"
+  version = "2.95.2"
 
   name_prefix = local.prefix
 

@@ -56,6 +56,7 @@ from app.common.workspaces.reads import (
     list_variables,
     resolved_variables,
 )
+from app.common.workspaces.run_triggers import RUN_TRIGGERS_ATTRIBUTE
 
 from . import projects as project_store
 from . import state_versions, vcs_connect
@@ -109,7 +110,12 @@ TFE_CONFIG_MAX_BYTES: Final = 250_000_000
 go-tfe sends no length up front, so it is checked against the object once it lands."""
 
 _PRIVATE_WORKSPACE_FIELDS: Final = frozenset(
-    {aws_connect.TOKEN_HASH_ATTRIBUTE, aws_connect.TOKEN_EXPIRES_ATTRIBUTE, RUN_API_TOKEN_SCOPES_VERSION_ATTRIBUTE}
+    {
+        aws_connect.TOKEN_HASH_ATTRIBUTE,
+        aws_connect.TOKEN_EXPIRES_ATTRIBUTE,
+        RUN_API_TOKEN_SCOPES_VERSION_ATTRIBUTE,
+        RUN_TRIGGERS_ATTRIBUTE,
+    }
 )
 """Row attributes no response carries, the connect token's hash above all."""
 
