@@ -180,9 +180,7 @@ cannot be overridden; the WebbPulse provider block must leave `host`, `token`,
 `run_api`; the plan's key drops write scopes and speculative runs always get the
 read-only key. `run_api_workspace_binding` (`app/common/core/auth.py`) binds it to
 its own workspace and it never passes step-up; `workspaces:factory`, for the
-WebbPulse-Platform factory workspace, lifts the binding. No run token holds
-`runs:write`; the factory grant stands in for it only on run trigger create and
-update (TF-413). Behind the access gate
+WebbPulse-Platform factory workspace, lifts the binding. Behind the access gate
 the runs function reads `x-origin-verify` from SSM into the bundle; the runner
 task role never holds that read.
 
