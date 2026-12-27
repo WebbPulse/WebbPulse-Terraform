@@ -186,7 +186,8 @@ function SettingsForm({
           <span>
             <span className="text-text">Auto-apply API, CLI and VCS runs</span>
             <span className="block text-xs text-text-muted">
-              A successful plan with changes applies without a confirmation.
+              A successful plan with changes applies without a confirmation,
+              unless it destroys resources.
               Plan-only and pull request runs never apply.
               {isAdmin ? '' : ' Only an admin can change this.'}
             </span>

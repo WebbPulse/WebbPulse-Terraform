@@ -137,7 +137,12 @@ def workspace_resource(  # noqa: PLR0913
     locked: bool = False,
     resource_count: int = 0,
 ) -> dict[str, Any]:
-    """One stored workspace row as the HCP `workspaces` resource go-tfe decodes."""
+    """One stored workspace row as the HCP `workspaces` resource go-tfe decodes.
+
+    `allow-destroy-plan` is a constant go-tfe expects. The control plane neither stores
+    nor enforces it, so a destroy run is always accepted. What holds destroys is
+    `auto_apply_eligible` in the runs domain, which leaves them for a person to confirm.
+    """
     workspace_id = str(item["workspace_id"])
     name = str(item["name"])
     created = timestamp(item.get("created_at"))

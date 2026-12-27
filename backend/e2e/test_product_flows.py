@@ -108,6 +108,23 @@ def _wait_for(api: Any, run_id: str, terminal: tuple[str, ...], timeout: int) ->
     pytest.fail(f"run {run_id} was still {last.get('status')!r} after {timeout}s: {_describe(last)}")
 
 
+def _wait_until_held(api: Any, run_id: str) -> dict[str, Any]:
+    """Poll one run until auto-apply has left it for a person, failing if it ends instead.
+
+    A run awaits its confirmation a moment before the control plane decides on it, and
+    declining clears the run's `auto_apply`, so only both together show the decision.
+    """
+    deadline = time.monotonic() + PLAN_TIMEOUT_SECONDS
+    last: dict[str, Any] = {}
+    while time.monotonic() < deadline:
+        last = _wait_for(api, run_id, PLAN_TERMINAL + APPLY_TERMINAL, PLAN_TIMEOUT_SECONDS)
+        _require_status(last, ("awaiting_confirmation",), "held plan")
+        if last["auto_apply"] is False:
+            return last
+        time.sleep(POLL_SECONDS)
+    pytest.fail(f"run {run_id} was never left for a person: {_describe(last)}")
+
+
 def _describe(run: dict[str, Any]) -> str:
     """One line naming a run, its status and whatever diagnostic it carries.
 
@@ -288,10 +305,11 @@ class TestRunLifecycle:
     def test_auto_apply_confirms_without_a_person(
         self, api: Any, workspace: dict[str, Any], step_up_again: Callable[[], Any]
     ) -> None:
-        """With auto-apply on, a run and its destroy both apply with no confirmation from anyone.
+        """With auto-apply on, a run applies with no confirmation, and its destroy waits for one.
 
-        The decision on each names the system's auto-apply actor rather than the login, and
-        the destroy leaves the workspace managing nothing so teardown's safe delete passes.
+        The decision on the first names the system's auto-apply actor rather than the login.
+        Confirming the destroy leaves the workspace managing nothing so teardown's safe
+        delete passes.
         """
         workspace_id = workspace["workspace_id"]
         turned_on = step_up_again().patch(f"/api/v1/workspaces/{workspace_id}", json={"auto_apply": True})
@@ -299,14 +317,21 @@ class TestRunLifecycle:
         assert turned_on.json()["auto_apply"] is True
 
         config_version_id = _upload(api, workspace_id)
-        for is_destroy in (False, True):
-            run_id = _create_run(api, workspace_id, config_version_id, plan_only=False, is_destroy=is_destroy)
-            applied = _wait_for(api, run_id, RUN_TERMINAL, PLAN_TIMEOUT_SECONDS + APPLY_TIMEOUT_SECONDS)
-            _require_status(applied, APPLY_SUCCESS, "auto-applied destroy" if is_destroy else "auto-applied run")
-            assert applied["auto_apply"] is True, _describe(applied)
-            decision = applied.get("decision") or {}
-            assert decision.get("action") == "confirmed", _describe(applied)
-            assert (decision.get("actor") or {}).get("id") == "auto-apply", decision
+        run_id = _create_run(api, workspace_id, config_version_id, plan_only=False)
+        applied = _wait_for(api, run_id, RUN_TERMINAL, PLAN_TIMEOUT_SECONDS + APPLY_TIMEOUT_SECONDS)
+        _require_status(applied, APPLY_SUCCESS, "auto-applied run")
+        assert applied["auto_apply"] is True, _describe(applied)
+        decision = applied.get("decision") or {}
+        assert decision.get("action") == "confirmed", _describe(applied)
+        assert (decision.get("actor") or {}).get("id") == "auto-apply", decision
+
+        destroy_id = _create_run(api, workspace_id, config_version_id, plan_only=False, is_destroy=True)
+        _wait_until_held(api, destroy_id)
+
+        confirmed = step_up_again().post(f"/api/v1/runs/{destroy_id}/confirm")
+        assert confirmed.status_code in (200, 202), confirmed.text[:400]
+        destroyed = _wait_for(api, destroy_id, APPLY_TERMINAL, APPLY_TIMEOUT_SECONDS)
+        _require_status(destroyed, APPLY_SUCCESS, "destroy apply")
 
     def test_plan_only_run_finishes_without_applying(self, api: Any, workspace: dict[str, Any]) -> None:
         """A plan-only run reaches a terminal planned status and never applies."""

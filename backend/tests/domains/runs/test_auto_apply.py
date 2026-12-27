@@ -85,11 +85,16 @@ def _create(auth_client: TestClient, workspace: dict[str, Any], config_version: 
     return response.json()
 
 
-def _plan(run_id: str, *, exit_code: int = 0, add: int = 1) -> dict[str, Any]:
+def _plan(run_id: str, *, exit_code: int = 0, add: int = 1, destroy: int = 0) -> dict[str, Any]:
     """Report the plan phase as the runner would."""
     return runs_service.record_phase_result(
         run_id,
-        {"phase": "plan", "exit_code": exit_code, "changes": {"add": add, "change": 0, "destroy": 0}, "error": ""},
+        {
+            "phase": "plan",
+            "exit_code": exit_code,
+            "changes": {"add": add, "change": 0, "destroy": destroy},
+            "error": "",
+        },
     )
 
 
@@ -183,6 +188,64 @@ def test_a_push_run_auto_applies(auto_workspace, uploaded_config_version):
     confirmations.handle_record(_record(run["run_id"]))
 
     assert runs_service.get_run(run["run_id"])["status"] == "applying"
+
+
+@pytest.mark.parametrize("source", ["api", "vcs_push"])
+@pytest.mark.parametrize(("is_destroy", "destroy"), [(False, 1), (True, 1), (True, 0)])
+@pytest.mark.usefixtures("state_machine")
+def test_a_run_that_destroys_waits_for_a_person(  # noqa: PLR0913, PLR0917
+    source: str,
+    is_destroy: bool,  # noqa: FBT001
+    destroy: int,
+    auth_client: TestClient,
+    auto_workspace: dict[str, Any],
+    uploaded_config_version: dict[str, Any],
+    stepfunctions: RecordingStepFunctions,
+) -> None:
+    """A destroy run, or a plan that counts a destroy, is held and a person can still confirm it."""
+    run_id = runs_service.create_run(
+        {
+            "workspace_id": auto_workspace["workspace_id"],
+            "config_version_id": uploaded_config_version["config_version_id"],
+            "is_destroy": is_destroy,
+        },
+        actor=None,
+        source=source,
+        may_apply=True,
+    )["run_id"]
+    _plan(run_id, destroy=destroy)
+
+    confirmations.handle_record(_record(run_id))
+
+    stored = runs_service.get_run(run_id)
+    assert stored["status"] == "awaiting_confirmation"
+    assert stored["auto_apply"] is False
+    assert stepfunctions.successes == []
+
+    response = auth_client.post(f"/api/v1/runs/{run_id}/confirm")
+    assert response.status_code == 200, response.text
+    assert runs_service.get_run(run_id)["status"] == "applying"
+
+
+@pytest.mark.parametrize("is_destroy", [False, True])
+def test_a_run_that_asked_to_auto_apply_still_destroys(
+    is_destroy: bool,  # noqa: FBT001
+    auth_client: TestClient,
+    auto_workspace: dict[str, Any],
+    uploaded_config_version: dict[str, Any],
+    stepfunctions: RecordingStepFunctions,
+) -> None:
+    """`-auto-approve` is the creator's own choice for this run, so its destroys apply."""
+    response = _create_through(
+        auth_client, V2, auto_workspace, uploaded_config_version, **{"auto-apply": True, "is-destroy": is_destroy}
+    )
+    run_id = _created_id(response, V2)
+    _plan(run_id, destroy=1)
+
+    confirmations.handle_record(_record(run_id))
+
+    assert runs_service.get_run(run_id)["status"] == "applying"
+    assert [call["taskToken"] for call in stepfunctions.successes] == [TASK_TOKEN]
 
 
 def test_an_errored_plan_never_applies(auth_client, auto_workspace, uploaded_config_version, stepfunctions):
