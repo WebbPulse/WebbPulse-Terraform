@@ -424,7 +424,6 @@ jobs:
       - runner
       - runner-image
       - terraform-fmt
-      - terraform-lint
       - e2e-local
       - path-case
       - dependency-pins
@@ -444,5 +443,4 @@ jobs:
             runner: runner
             runner-image: runner
             terraform-fmt: terraform
-            terraform-lint: terraform
             e2e-local: backend, frontend
