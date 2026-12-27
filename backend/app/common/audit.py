@@ -2,7 +2,8 @@
 
 Every change worth reconstructing later is recorded here after it lands: workspace
 create, update and delete, the settings that decide what a run may reach or apply,
-API key mint and revoke, variable writes, state downloads and run decisions. The
+API key mint and revoke, variable writes, state downloads, run decisions and every
+run status change. The
 plane serves one organization, so every event lives in one tenant partition and a
 workspace or key is the event's target, which the table's target index lists.
 
@@ -57,6 +58,7 @@ WORKSPACE: Final = "workspace"
 API_KEY: Final = "api_key"
 DEVICE_GRANT: Final = "device_grant"
 GITHUB_APP: Final = "github_app"
+RUN: Final = "run"
 
 WORKSPACE_CREATED: Final = "workspace.created"
 WORKSPACE_UPDATED: Final = "workspace.updated"
@@ -73,6 +75,7 @@ VARIABLE_DELETED: Final = "variable.deleted"
 STATE_DOWNLOADED: Final = "state_version.downloaded"
 RUN_CONFIRMED: Final = "run.confirmed"
 RUN_DISCARDED: Final = "run.discarded"
+RUN_STATUS_CHANGED: Final = "run.status_changed"
 DEVICE_GRANT_OPENED: Final = "device_grant.opened"
 AWS_CONNECTED: Final = "workspace.aws_connected"
 GITHUB_APP_CREATED: Final = "github.app_created"
@@ -85,6 +88,8 @@ PLAN_ACCESS_FIELDS: Final = frozenset({"plan_role_arn", "plan_assume_role_arns",
 REMOTE_STATE_FIELDS: Final = frozenset({"global_remote_state", "remote_state_consumer_ids"})
 RUN_API_SCOPES_FIELDS: Final = frozenset({"run_api_token_scopes"})
 RUN_API_GRANT_AUTHORITY_FIELDS: Final = frozenset({"authorized_as", "run_id", "source_workspace_id"})
+RUN_STATUS_FIELDS: Final = frozenset({"run_id", "workspace_id", "from_status", "to_status", "token_type", "token_id"})
+"""A status change's run, its move, and the type and id (never the secret) of the credential behind it."""
 
 SETTINGS_ACTIONS: Final[tuple[tuple[str, frozenset[str]], ...]] = (
     (AUTO_APPLY_CHANGED, AUTO_APPLY_FIELDS),
@@ -139,6 +144,7 @@ CATALOGUE: Final = AuditCatalogue(
         STATE_DOWNLOADED: AuditAction("State downloaded", frozenset({"state_version_id"})),
         RUN_CONFIRMED: AuditAction("Run confirmed", frozenset({"run_id"})),
         RUN_DISCARDED: AuditAction("Run discarded", frozenset({"run_id"})),
+        RUN_STATUS_CHANGED: AuditAction("Run status changed", RUN_STATUS_FIELDS),
         DEVICE_GRANT_OPENED: AuditAction("Device grant opened", frozenset({"client_id", "scopes"})),
         AWS_CONNECTED: AuditAction("AWS credentials connected", frozenset({"account_id", "role_arn", "pending"})),
         GITHUB_APP_CREATED: AuditAction("GitHub App created", frozenset({"app_slug"})),
@@ -307,10 +313,13 @@ __all__ = [
     "PLAN_ACCESS_CHANGED",
     "REMOTE_STATE_CHANGED",
     "RETENTION",
+    "RUN",
     "RUN_API_SCOPES_CHANGED",
     "RUN_API_SCOPES_REFUSED",
     "RUN_CONFIRMED",
     "RUN_DISCARDED",
+    "RUN_STATUS_CHANGED",
+    "RUN_STATUS_FIELDS",
     "STATE_DOWNLOADED",
     "VARIABLE_DELETED",
     "VARIABLE_WRITTEN",

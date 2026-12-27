@@ -20,7 +20,7 @@ from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, Res
 from webbpulse.identity.claims import AuthorizerClaims
 from webbpulse.identity.scopes import claims_scopes
 
-from app.common import audit
+from app.common import audit, provenance
 from app.common.composition.settings import get_settings
 from app.common.core import variable_cipher
 from app.common.core.auth import RUNS_APPLY, RUNS_READ, RUNS_WRITE, run_api_workspace_binding, scopes
@@ -191,7 +191,11 @@ async def create_run(
         payload = _create_payload(
             attributes, workspace_id, config_version_id, speculative=bool(config_version.get("speculative"))
         )
-        created = service.create_run(payload, actor=actor_from_claims(current))
+        created = service.create_run(
+            payload,
+            actor=actor_from_claims(current),
+            created_by=provenance.from_request(request, current),
+        )
     except workspace_reads.WorkspaceNotFoundError as error:
         msg = "workspace"
         raise not_found(msg) from error
@@ -306,7 +310,11 @@ def apply_run(
 ) -> Response:
     """Confirm a planned run, which is what answering `yes` at the CLI's prompt sends."""
     try:
-        confirmed = service.confirm_run(run_id, actor=actor_from_claims(current))
+        confirmed = service.confirm_run(
+            run_id,
+            actor=actor_from_claims(current),
+            moved_by=provenance.from_request(request, current),
+        )
     except service.RunNotFoundError as error:
         msg = "run"
         raise not_found(msg) from error
@@ -332,7 +340,11 @@ def discard_run(
 ) -> Response:
     """Discard a planned run, which is what answering anything else at the prompt sends."""
     try:
-        discarded = service.discard_run(run_id, actor=actor_from_claims(current))
+        discarded = service.discard_run(
+            run_id,
+            actor=actor_from_claims(current),
+            moved_by=provenance.from_request(request, current),
+        )
     except service.RunNotFoundError as error:
         msg = "run"
         raise not_found(msg) from error
@@ -345,13 +357,14 @@ def discard_run(
 
 @router.post("/runs/{run_id}/actions/cancel", status_code=202)
 def cancel_run(
+    request: Request,
     *,
     run_id: str = RunId,
-    _: Annotated[AuthorizerClaims, Depends(scopes(RUNS_WRITE))],
+    current: Annotated[AuthorizerClaims, Depends(scopes(RUNS_WRITE))],
 ) -> Response:
-    """Cancel a run, which is what an interrupt at the CLI sends."""
+    """Cancel a run, which is what an interrupt at the CLI sends, recording who cancelled it."""
     try:
-        service.cancel_run(run_id)
+        service.cancel_run(run_id, moved_by=provenance.from_request(request, current))
     except service.RunNotFoundError as error:
         msg = "run"
         raise not_found(msg) from error

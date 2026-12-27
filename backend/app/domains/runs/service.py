@@ -46,6 +46,7 @@ from webbpulse.dynamodb import ConditionFailed, Repository, new_ulid, now_iso
 from webbpulse.pagination import iter_all
 from webbpulse.storage import presigned_get, presigned_put
 
+from app.common import provenance
 from app.common.composition.settings import Settings, get_settings
 from app.common.core.auth import revoke_run_key
 from app.common.db import repositories
@@ -543,6 +544,7 @@ def create_run(  # noqa: PLR0913, C901
     source: str = "api",
     vcs: Mapping[str, Any] | None = None,
     triggered_by: Mapping[str, Any] | None = None,
+    created_by: provenance.Provenance | None = None,
     settings: Settings | None = None,
 ) -> dict[str, Any]:
     """Create a run, starting it or queueing it behind the workspace's active one.
@@ -576,6 +578,8 @@ def create_run(  # noqa: PLR0913, C901
         source: What started the run, `api`, `vcs_push`, `vcs_pr` or `run_trigger`.
         vcs: The commit a VCS run came from, stored as the run's `vcs` block.
         triggered_by: For a `run_trigger` run, the upstream applies that queued it, by upstream run id.
+        created_by: The principal and credential id that created the run, stored as `created_by`.
+            Only ids are kept, never a secret or anything derived from one.
         settings: Overrides the resolved settings, for the suite.
 
     Raises:
@@ -654,6 +658,8 @@ def create_run(  # noqa: PLR0913, C901
     item.update(
         {name: dict(value) for name, value in (("actor", actor), ("triggered_by", triggered_by)) if value is not None}
     )
+    if created_by is not None:
+        item[provenance.PROVENANCE_FIELD] = dict(created_by)
     if blocking is not None:
         item["queued_behind"] = str(blocking["run_id"])
 
@@ -1077,6 +1083,21 @@ def list_all_runs(
     return items, None if last is None else str(last["run_id"])
 
 
+def _moved_by(status: str, who: provenance.Provenance | None) -> dict[str, Any]:
+    """The `status_moved_by` change for a status move a signed-in request made, empty for none.
+
+    Args:
+        status: The status the request moves the run to.
+        who: The request's provenance, or `None` when no request made the move.
+
+    Returns:
+        The attribute to write in the same update as the status, or nothing.
+    """
+    if who is None:
+        return {}
+    return {provenance.MOVED_BY_FIELD: dict(provenance.moved_by(status, who))}
+
+
 def decision(action: str, actor: Mapping[str, Any] | None, comment: str) -> dict[str, Any]:
     """The record of who confirmed or discarded a run, when, and what they said.
 
@@ -1096,6 +1117,7 @@ def confirm_run(
     *,
     actor: Mapping[str, Any] | None = None,
     comment: str = "",
+    moved_by: provenance.Provenance | None = None,
     settings: Settings | None = None,
 ) -> dict[str, Any]:
     """Confirm a planned run, releasing the state machine's confirmation wait.
@@ -1112,6 +1134,9 @@ def confirm_run(
     The config version is checked again with `apply_refusal`, so a run created before
     that check existed, or whose workspace has since been bound to a repository or
     moved its tracked branch, never applies code that may only be planned.
+
+    `moved_by`, the confirming request's provenance, is stored as `status_moved_by`
+    in the same update, so the status change's audit event names the credential.
 
     Raises:
         RunNotFoundError: No such run.
@@ -1134,10 +1159,16 @@ def confirm_run(
         if active_run(str(run["workspace_id"]), statuses=EXECUTING_STATUSES, settings=resolved) is not None:
             raise WorkspaceBusyError(run_id)
 
+    changes: dict[str, Any] = {
+        "status": "applying",
+        "confirm_task_token": None,
+        "decision": decision("confirmed", actor, comment),
+    }
+    changes.update(_moved_by("applying", moved_by))
     try:
         updated = _update_run(
             run_id,
-            {"status": "applying", "confirm_task_token": None, "decision": decision("confirmed", actor, comment)},
+            changes,
             settings=resolved,
             expected_statuses=frozenset(CONFIRMABLE_STATUSES),
         )
@@ -1242,8 +1273,16 @@ def auto_confirm_run(run_id: str, *, settings: Settings | None = None) -> dict[s
     return confirmed
 
 
-def cancel_run(run_id: str, *, settings: Settings | None = None) -> dict[str, Any]:
+def cancel_run(
+    run_id: str,
+    *,
+    moved_by: provenance.Provenance | None = None,
+    settings: Settings | None = None,
+) -> dict[str, Any]:
     """Cancel a run, stopping its execution if it has one.
+
+    `moved_by` is the cancelling request's provenance, stored as `status_moved_by`
+    with the ending. A consumer cancelling a superseded run passes none.
 
     A queued run has no execution, so cancelling it is a status write and a queue
     promotion. A running one is stopped and marked here rather than waiting for
@@ -1282,7 +1321,7 @@ def cancel_run(run_id: str, *, settings: Settings | None = None) -> dict[str, An
         _stop_runner_task(run, settings=resolved)
 
     release_semaphore(run_id, settings=resolved)
-    return finish_run(run_id, "cancelled", settings=resolved)
+    return finish_run(run_id, "cancelled", extra=_moved_by("cancelled", moved_by), settings=resolved)
 
 
 def discard_run(
@@ -1290,6 +1329,7 @@ def discard_run(
     *,
     actor: Mapping[str, Any] | None = None,
     comment: str = "",
+    moved_by: provenance.Provenance | None = None,
     settings: Settings | None = None,
 ) -> dict[str, Any]:
     """Discard a planned run, ending its execution through a task failure.
@@ -1306,6 +1346,8 @@ def discard_run(
     ahead of its `States.ALL` entry and routes it to a release that does not mark
     the run, so the discarded status written here survives. Any other failure on
     that wait, a confirmation nobody answered included, still reaches `MarkErrored`.
+
+    `moved_by`, the discarding request's provenance, is stored as `status_moved_by`.
 
     Raises:
         RunNotFoundError: No such run.
@@ -1324,7 +1366,8 @@ def discard_run(
             cause=f"Discarded through the API for {run_id}.",
         )
 
-    return finish_run(run_id, "discarded", extra={"decision": decision("discarded", actor, comment)}, settings=resolved)
+    extra = {"decision": decision("discarded", actor, comment), **_moved_by("discarded", moved_by)}
+    return finish_run(run_id, "discarded", extra=extra, settings=resolved)
 
 
 def state_identity(workspace_id: str, *, settings: Settings | None = None) -> dict[str, Any]:
@@ -2906,7 +2949,8 @@ def render_run(item: dict[str, Any]) -> dict[str, Any]:
 
     The task tokens and the token hashes never leave the service: a caller holding a
     confirm task token could confirm a run it has no scope for. `collection` is the
-    constant `by_recency` partition key and says nothing to a caller.
+    constant `by_recency` partition key and says nothing to a caller. `created_by` and
+    `status_moved_by` name credential ids for the audit trail, which only an admin reads.
     """
     hidden = {
         "confirm_task_token",
@@ -2917,6 +2961,8 @@ def render_run(item: dict[str, Any]) -> dict[str, Any]:
         "collection",
         REPORTED_STATUS_ATTRIBUTE,
         RECONCILE_ATTEMPTS_ATTRIBUTE,
+        provenance.PROVENANCE_FIELD,
+        provenance.MOVED_BY_FIELD,
     }
     return {field: value for field, value in item.items() if field not in hidden}
 

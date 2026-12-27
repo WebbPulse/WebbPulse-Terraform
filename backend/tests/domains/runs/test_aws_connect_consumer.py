@@ -269,6 +269,8 @@ def test_create_with_no_config_uses_a_starter(auth_client):
         "token_id": "req-1",
         "surface": "system",
     }
+    assert service.get_run(run_id)["created_by"] == config["created_by"]
+    assert "created_by" not in run
 
 
 @pytest.mark.usefixtures("answers", "state_machine")

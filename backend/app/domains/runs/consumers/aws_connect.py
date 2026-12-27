@@ -240,6 +240,7 @@ def _verify(workspace_id: str, account_id: str, request_id: str, *, pending: boo
             },
             actor=ACTOR,
             source=SOURCE,
+            created_by=provenance.system(AUDIT_ACTOR.id, "aws_connect", request_id),
             settings=settings,
         )
     except Exception as error:  # noqa: BLE001
