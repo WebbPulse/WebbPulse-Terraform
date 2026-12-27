@@ -7,7 +7,9 @@ shape and the status go-tfe reads at one step of that loop.
 from __future__ import annotations
 
 import json
-from typing import TYPE_CHECKING
+import time
+from datetime import UTC, datetime
+from typing import TYPE_CHECKING, Any
 from urllib.parse import urlparse
 
 import boto3
@@ -23,7 +25,11 @@ from tests.conftest import ARTIFACTS_BUCKET, REGION, STATE_BUCKET, WORKSPACE_PAY
 from tests.domains.runs.test_logs import write_events
 
 if TYPE_CHECKING:
-    from httpx import Response
+    from fastapi.testclient import TestClient
+    from httpx2 import Response
+
+    from app.common.composition.settings import Settings
+    from app.domains.runs.schemas.run import Phase
 
 API = "/api/v2"
 JSON_API = "application/vnd.api+json"
@@ -651,6 +657,116 @@ def test_an_expired_log_token_is_refused(settings):
     assert tfe_runs.verify_log_token("plan-X", token, settings, now=issued + 60)
     assert not tfe_runs.verify_log_token("plan-X", token, settings, now=issued + tfe_runs.LOG_URL_TTL_SECONDS + 1)
     assert not tfe_runs.verify_log_token("plan-Y", token, settings, now=issued + 60)
+
+
+MINUTE = 60
+
+
+def _read_log(client: TestClient, run_id: str, phase: Phase, *, issued: float) -> Response:
+    """Read a phase's log with a token issued at a Unix time."""
+    kind, identifier = (
+        ("plans", tfe_runs.plan_id(run_id)) if phase == "plan" else ("applies", tfe_runs.apply_id(run_id))
+    )
+    token = tfe_runs.log_token(identifier, get_settings(), now=issued)
+    return client.get(f"{API}/{kind}/{identifier}/logs/{token}", params={"limit": 65536, "offset": 0})
+
+
+def _set_finished_at(run_id: str, moment: float) -> None:
+    """Move a finished run's end to a Unix time."""
+    repositories.runs(get_settings()).update(
+        {"run_id": run_id},
+        update_expression="SET finished_at = :finished",
+        expression_values={":finished": datetime.fromtimestamp(moment, UTC).isoformat()},
+    )
+
+
+@pytest.fixture
+def applying_run(auth_client: TestClient, awaiting_confirmation: dict[str, Any]) -> str:
+    """The id of a run whose apply is running."""
+    run_id = str(awaiting_confirmation["run_id"])
+    assert auth_client.post(f"{API}/runs/{run_id}/actions/apply", content=b"{}").status_code == 202
+    return run_id
+
+
+@pytest.mark.usefixtures("runner_log_group")
+def test_a_log_token_reads_for_as_long_as_its_plan_runs(client: TestClient, created_run: dict[str, Any]) -> None:
+    """The CLI fetches one URL and streams a two hour plan from it, up to the hard limit."""
+    run_id = str(created_run["run_id"])
+    now = time.time()
+    assert _read_log(client, run_id, "plan", issued=now - 120 * MINUTE).status_code == 200
+    past_limit = now - tfe_runs.LOG_URL_TTL_SECONDS - MINUTE
+    assert _read_log(client, run_id, "plan", issued=past_limit).status_code == 404
+
+
+@pytest.mark.usefixtures("runner_log_group")
+def test_a_log_token_reads_the_end_of_its_apply_and_then_stops(client: TestClient, applying_run: str) -> None:
+    """A token issued mid-apply reads the end marker within the grace, and nothing after it."""
+    now = time.time()
+    issued = now - 240 * MINUTE
+    assert _read_log(client, applying_run, "apply", issued=issued).status_code == 200
+
+    runs_service.finish_run(applying_run, "applied")
+    _set_finished_at(applying_run, now - MINUTE)
+    ending = _read_log(client, applying_run, "apply", issued=issued)
+    assert ending.status_code == 200
+    assert ending.content.endswith(b"\x03")
+
+    _set_finished_at(applying_run, now - 3 * MINUTE)
+    assert _read_log(client, applying_run, "apply", issued=issued).status_code == 404
+    assert _read_log(client, applying_run, "apply", issued=now - 4 * MINUTE).status_code == 404
+
+
+@pytest.mark.usefixtures("runner_log_group")
+def test_a_finished_phase_reads_for_fifteen_minutes_from_issue(client: TestClient, applying_run: str) -> None:
+    """A token issued to read a finished log lasts fifteen minutes."""
+    now = time.time()
+    runs_service.finish_run(applying_run, "applied")
+    _set_finished_at(applying_run, now - 60 * MINUTE)
+    assert _read_log(client, applying_run, "apply", issued=now - 14 * MINUTE).status_code == 200
+    assert _read_log(client, applying_run, "apply", issued=now - 16 * MINUTE).status_code == 404
+
+
+@pytest.mark.usefixtures("runner_log_group")
+def test_a_run_not_yet_settled_still_reads_its_end(client: TestClient, created_run: dict[str, Any]) -> None:
+    """The state machine's endings carry no end time at first, and must not cut the CLI off."""
+    run_id = str(created_run["run_id"])
+    _errored(run_id, ASSUME_ROLE_ERROR)
+    issued = time.time() - 60 * MINUTE
+    assert _read_log(client, run_id, "plan", issued=issued).status_code == 200
+    _set_finished_at(run_id, time.time() - 3 * MINUTE)
+    assert _read_log(client, run_id, "plan", issued=issued).status_code == 404
+
+
+def test_a_plan_token_ends_with_its_plan_not_its_run(
+    client: TestClient, settings: Settings, awaiting_confirmation: dict[str, Any]
+) -> None:
+    """A plan's token closes on the transcript's time, and a later decision does not reopen it."""
+    run_id = str(awaiting_confirmation["run_id"])
+    s3 = boto3.client("s3", region_name=REGION)
+    key = runs_service.log_key(run_id, "plan")
+    s3.put_object(Bucket=ARTIFACTS_BUCKET, Key=key, Body=b"Plan: 2 to add\n")
+    ended = s3.head_object(Bucket=ARTIFACTS_BUCKET, Key=key)["LastModified"].timestamp()
+    issued = ended - 60 * MINUTE
+    assert _read_log(client, run_id, "plan", issued=issued).status_code == 200
+
+    token = tfe_runs.log_token(tfe_runs.plan_id(run_id), settings, now=issued)
+    within, after = ended + MINUTE, ended + 3 * MINUTE
+    assert tfe_runs.log_token_in_window(token, awaiting_confirmation, "plan", settings, now=within)
+    assert not tfe_runs.log_token_in_window(token, awaiting_confirmation, "plan", settings, now=after)
+
+    discarded = runs_service.finish_run(run_id, "discarded")
+    discarded["finished_at"] = datetime.fromtimestamp(after, UTC).isoformat()
+    assert not tfe_runs.log_token_in_window(token, discarded, "plan", settings, now=after)
+
+
+def test_a_plan_without_a_transcript_ends_when_its_run_last_moved(
+    settings: Settings, awaiting_confirmation: dict[str, Any]
+) -> None:
+    """With no transcript to date a waiting plan by, its run's last write closes the token."""
+    ended = datetime.fromisoformat(awaiting_confirmation["updated_at"]).timestamp()
+    token = tfe_runs.log_token("plan-X", settings, now=ended - 60 * MINUTE)
+    assert tfe_runs.log_token_in_window(token, awaiting_confirmation, "plan", settings, now=ended + MINUTE)
+    assert not tfe_runs.log_token_in_window(token, awaiting_confirmation, "plan", settings, now=ended + 3 * MINUTE)
 
 
 def test_the_queue_routes_answer_empty(auth_client, created_run):
