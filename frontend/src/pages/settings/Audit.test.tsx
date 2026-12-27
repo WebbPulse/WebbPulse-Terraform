@@ -1,9 +1,9 @@
 import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Route, Routes } from 'react-router-dom';
 
-import type { AuditEvent } from '../../api';
+import type { AuditEvent, AuditEventQuery } from '../../api';
 import {
   renderWithAuth,
   signedInAuthClient,
@@ -13,14 +13,15 @@ import {
   apiMock,
   resetApiMock,
 } from '../../test-helpers/apiMock';
+import { stubListEnd, type ListEndControl } from '../../test-helpers/listEnd';
 import { aListedWorkspace, aWorkspace } from '../../test-helpers/fixtures';
 
 vi.mock('../../api/client', () => apiClientModuleMock());
 
 const {
   Audit,
+  PAGE_SIZE,
   actorLabel,
-  appendPage,
   auditQuery,
   changedFields,
   describeChange,
@@ -58,6 +59,18 @@ const EVENT_TYPES = [
   { action: 'workspace.updated', label: 'Workspace updated' },
   { action: 'variable.written', label: 'Variable written' },
 ];
+
+/**
+ * The queries the event list sent, leaving out the one row read behind the
+ * action filter.
+ *
+ * @returns The queries, oldest first.
+ */
+function pageReads(): (AuditEventQuery | undefined)[] {
+  return apiMock.listAuditEvents.mock.calls
+    .map(([query]) => query)
+    .filter((query) => query?.limit === PAGE_SIZE);
+}
 
 /** Mounts the page at its route. */
 function renderPage(): void {
@@ -148,20 +161,21 @@ describe('Audit helpers', () => {
       { id: 'user-1', label: 'Tyler' },
     ]);
   });
-
-  it('appends a page without repeating an event', () => {
-    const one = anEvent({ event_id: '1' });
-    const two = anEvent({ event_id: '2' });
-    expect(appendPage([one], [one, two])).toEqual([one, two]);
-  });
 });
 
 describe('Audit', () => {
+  let listEnd: ListEndControl;
+
   beforeEach(() => {
+    listEnd = stubListEnd();
     resetApiMock();
     apiMock.listWorkspaces.mockResolvedValue({
       items: [aListedWorkspace(aWorkspace({ workspace_id: 'ws-1' }))],
     });
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
   });
 
   it('says when nothing was recorded', async () => {
@@ -176,27 +190,26 @@ describe('Audit', () => {
     ).toBeInTheDocument();
   });
 
-  it('lists events as one line each and loads the next page', async () => {
-    apiMock.listAuditEvents
-      .mockResolvedValueOnce({
-        items: [anEvent()],
-        next_cursor: 'cursor-1',
-        event_types: EVENT_TYPES,
-      })
-      .mockResolvedValue({
-        items: [
-          anEvent({
-            event_id: '01J0000000000000000000000B',
-            action: 'variable.written',
-            label: 'Variable written',
-            before: null,
-            after: null,
-            payload: { key: 'region', category: 'env' },
-          }),
-        ],
-        next_cursor: null,
-        event_types: EVENT_TYPES,
-      });
+  it('lists events as one line each and reads the next page as the end nears', async () => {
+    const written = anEvent({
+      event_id: '01J0000000000000000000000B',
+      action: 'variable.written',
+      label: 'Variable written',
+      before: null,
+      after: null,
+      payload: { key: 'region', category: 'env' },
+    });
+    apiMock.listAuditEvents.mockImplementation((query) =>
+      Promise.resolve(
+        query?.cursor === 'cursor-1'
+          ? { items: [written], next_cursor: null, event_types: EVENT_TYPES }
+          : {
+              items: [anEvent()],
+              next_cursor: 'cursor-1',
+              event_types: EVENT_TYPES,
+            }
+      )
+    );
     renderPage();
 
     const row = await screen.findByRole('button', {
@@ -204,20 +217,40 @@ describe('Audit', () => {
     });
     expect(row).toHaveAttribute('aria-expanded', 'false');
     expect(screen.queryByText('203.0.113.7')).not.toBeInTheDocument();
+    expect(screen.getByText('1+ events')).toBeInTheDocument();
+    expect(pageReads()).toHaveLength(1);
 
-    await userEvent.click(screen.getByRole('button', { name: 'Load more' }));
+    listEnd.setInView(true);
     expect(
       await screen.findByRole('button', {
         name: /Tyler variable written platform/,
       })
     ).toBeInTheDocument();
-    const call = apiMock.listAuditEvents.mock.calls.at(-1)?.[0];
-    expect(call?.cursor).toBe('cursor-1');
+    const [first, second] = pageReads();
+    expect(second).toEqual({ ...first, cursor: 'cursor-1' });
+    expect(pageReads()).toHaveLength(2);
+    expect(screen.getByText('2 events')).toBeInTheDocument();
+    expect(listEnd.watchedCount()).toBe(0);
+  });
+
+  it('reads past an empty page that still has a cursor', async () => {
+    apiMock.listAuditEvents.mockImplementation((query) =>
+      Promise.resolve(
+        query?.cursor === 'cursor-1'
+          ? { items: [anEvent()], next_cursor: null, event_types: EVENT_TYPES }
+          : { items: [], next_cursor: 'cursor-1', event_types: EVENT_TYPES }
+      )
+    );
+    renderPage();
     await waitFor(() => {
-      expect(
-        screen.queryByRole('button', { name: 'Load more' })
-      ).not.toBeInTheDocument();
+      expect(listEnd.watchedCount()).toBe(1);
     });
+    expect(screen.queryByText('No events in this range')).toBeNull();
+
+    listEnd.setInView(true);
+    expect(
+      await screen.findByRole('button', { name: /Tyler workspace updated/ })
+    ).toBeInTheDocument();
   });
 
   it('opens an event to its changed fields, IP and ids', async () => {
@@ -270,7 +303,7 @@ describe('Audit', () => {
       'variable.written'
     );
     await waitFor(() => {
-      const call = apiMock.listAuditEvents.mock.calls.at(-1)?.[0];
+      const call = pageReads().at(-1);
       expect(call?.action).toBe('variable.written');
     });
   });
@@ -317,7 +350,7 @@ describe('Audit', () => {
     });
     await userEvent.selectOptions(actor, 'user-2');
     await waitFor(() => {
-      const call = apiMock.listAuditEvents.mock.calls.at(-1)?.[0];
+      const call = pageReads().at(-1);
       expect(call?.actor_id).toBe('user-2');
     });
     expect(

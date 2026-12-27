@@ -1,8 +1,8 @@
-/** Organization settings for the audit log: who changed what, filtered, paged and exported as CSV. */
+/** Organization settings for the audit log: who changed what, filtered, scrolled and exported as CSV. */
 
 import { Button } from '@webbpulse/ui';
 import { useId, useState } from 'react';
-import { usePolledQuery } from '@webbpulse/api-client/react';
+import { useInfiniteList, usePolledQuery } from '@webbpulse/api-client/react';
 import { useQueryAuth } from '@webbpulse/auth/react';
 
 import { api, type AuditEvent, type AuditEventQuery } from '../../api';
@@ -11,16 +11,19 @@ import {
   ErrorNotice,
   formatDateTime,
   INPUT_CLASS,
+  ListCount,
+  ListFoot,
   PageHeader,
   RelativeTime,
 } from '../../components';
 import { RowsSkeleton } from './Skeleton';
 import { contract } from '../../api/contract';
+import { uncountedPage } from '../../api/pagedResponse';
 
 /** The page's crumbs, the page itself left to the title. */
 const CRUMBS = [{ label: 'Settings' }] as const;
 
-/** How many events one page shows. */
+/** How many events one page reads. */
 export const PAGE_SIZE = 50;
 
 /** The time ranges offered, in days back from now. */
@@ -251,21 +254,6 @@ const SOURCE_LABELS: Record<string, string> = {
 };
 
 /**
- * Merges a later page under the held events, dropping any the earlier page already showed.
- *
- * @param held - The events already held.
- * @param page - The page.
- * @returns The held events followed by the new ones.
- */
-export function appendPage(
-  held: AuditEvent[],
-  page: AuditEvent[]
-): AuditEvent[] {
-  const seen = new Set(held.map((event) => event.event_id));
-  return [...held, ...page.filter((event) => !seen.has(event.event_id))];
-}
-
-/**
  * Hands the browser a CSV file to save.
  *
  * @param body - The request body.
@@ -297,31 +285,39 @@ export function Audit(): React.ReactElement {
     workspaceId: '',
     days: DEFAULT_RANGE_DAYS,
   });
-  const [older, setOlder] = useState<{
-    items: AuditEvent[];
-    cursor: string | null;
-  } | null>(null);
+  const [windowEnd, setWindowEnd] = useState(() => Date.now());
   const [heldActors, setHeldActors] = useState<ActorOption[]>([]);
-  const [loadingMore, setLoadingMore] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [actionError, setActionError] = useState<unknown>(null);
 
-  const events = usePolledQuery(
-    ({ signal }) =>
-      api.listAuditEvents(
-        { ...auditQuery(filters), limit: PAGE_SIZE },
-        { signal }
+  const events = useInfiniteList({
+    queryKey: [
+      'audit-events',
+      filters.action,
+      filters.actorId,
+      filters.workspaceId,
+      filters.days,
+    ],
+    fetchPage: async (cursor, { signal }) =>
+      uncountedPage(
+        await api.listAuditEvents(
+          {
+            ...auditQuery(filters, windowEnd),
+            limit: PAGE_SIZE,
+            ...(cursor === undefined ? {} : { cursor }),
+          },
+          { signal }
+        )
       ),
+    refetchInterval: 60_000,
+    getKey: (event) => event.event_id,
+  });
+  const catalogue = usePolledQuery(
+    ({ signal }) => api.listAuditEvents({ limit: 1 }, { signal }),
     {
       parse: contract('AuditEventList'),
-      intervalMs: 60_000,
-      queryKey: [
-        'audit-events',
-        filters.action,
-        filters.actorId,
-        filters.workspaceId,
-        filters.days,
-      ],
+      intervalMs: 300_000,
+      queryKey: 'audit-event-types',
       auth,
     }
   );
@@ -335,11 +331,8 @@ export function Audit(): React.ReactElement {
     }
   );
 
-  const first = events.data?.items ?? [];
-  const items = older === null ? first : appendPage(first, older.items);
-  const cursor =
-    older === null ? (events.data?.next_cursor ?? null) : older.cursor;
-  const eventTypes = events.data?.event_types ?? [];
+  const items = events.items ?? [];
+  const eventTypes = catalogue.data?.event_types ?? [];
   const actors = mergeActors(heldActors, items);
   const workspaceNames = new Map(
     (workspaces.data?.items ?? []).map((workspace) => [
@@ -351,31 +344,8 @@ export function Audit(): React.ReactElement {
   const change = (next: Partial<AuditFilters>): void => {
     setHeldActors(actors);
     setFilters((current) => ({ ...current, ...next }));
-    setOlder(null);
+    setWindowEnd(Date.now());
     setActionError(null);
-  };
-
-  const loadMore = async (): Promise<void> => {
-    if (cursor === null) {
-      return;
-    }
-    setLoadingMore(true);
-    setActionError(null);
-    try {
-      const page = await api.listAuditEvents({
-        ...auditQuery(filters),
-        limit: PAGE_SIZE,
-        cursor,
-      });
-      setOlder({
-        items: appendPage(older?.items ?? [], page.items),
-        cursor: page.next_cursor ?? null,
-      });
-    } catch (error) {
-      setActionError(error);
-    } finally {
-      setLoadingMore(false);
-    }
   };
 
   const exportCsv = async (): Promise<void> => {
@@ -468,32 +438,25 @@ export function Audit(): React.ReactElement {
           }))}
         />
       </form>
-      <ErrorNotice error={events.error ?? actionError} />
+      <ErrorNotice
+        error={actionError ?? (events.error === null ? catalogue.error : null)}
+      />
       {events.isLoading ? (
         <RowsSkeleton label="Loading the audit log" />
-      ) : events.data === null ? null : items.length === 0 ? (
-        <EmptyState
-          title="No events in this range"
-          hint="Changes show up here as soon as they land."
-        />
       ) : (
         <div className="space-y-3">
-          <EventList events={items} workspaceNames={workspaceNames} />
-          {cursor === null ? null : (
-            <div className="flex justify-center">
-              <Button
-                variant="ghost"
-                size="sm"
-                loading={loadingMore}
-                busyLabel="Loading"
-                onClick={() => {
-                  void loadMore();
-                }}
-              >
-                Load more
-              </Button>
-            </div>
+          {items.length > 0 ? (
+            <>
+              <ListCount list={events} singular="event" plural="events" />
+              <EventList events={items} workspaceNames={workspaceNames} />
+            </>
+          ) : events.items === null || events.hasMore ? null : (
+            <EmptyState
+              title="No events in this range"
+              hint="Changes show up here as soon as they land."
+            />
           )}
+          <ListFoot list={events} loadingLabel="Loading more events" />
         </div>
       )}
     </div>
@@ -545,7 +508,7 @@ function EventList({
   events,
   workspaceNames,
 }: {
-  events: AuditEvent[];
+  events: readonly AuditEvent[];
   workspaceNames: Map<string, string>;
 }): React.ReactElement {
   const [open, setOpen] = useState<ReadonlySet<string>>(new Set());

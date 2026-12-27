@@ -1,5 +1,6 @@
 /** The run list, shared by the runs page and a workspace's runs page. */
 
+import { formatCount } from '@webbpulse/api-client';
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
 
@@ -26,6 +27,8 @@ export interface RunListProps {
   workspaceNames?: ReadonlyMap<string, string>;
   /** Words for an empty list. Defaults to the plain sentence. */
   emptyHint?: string;
+  /** Whether older runs are still unread, which makes the counts here lower bounds. */
+  hasMore?: boolean;
 }
 
 /**
@@ -38,12 +41,19 @@ export function RunList({
   runs,
   workspaceNames,
   emptyHint = 'Start one from a configuration version on a workspace.',
+  hasMore = false,
 }: RunListProps): React.ReactElement {
   const [showSuperseded, setShowSuperseded] = useState(false);
   if (runs.length === 0) {
     return <EmptyState title="No runs yet." hint={emptyHint} />;
   }
   const supersededCount = runs.filter(isSuperseded).length;
+  const supersededLabel = formatCount({
+    total: null,
+    totalIsLowerBound: false,
+    loadedCount: supersededCount,
+    hasMore,
+  });
   const shown = showSuperseded
     ? runs
     : runs.filter((run) => !isSuperseded(run));
@@ -59,7 +69,7 @@ export function RunList({
             }}
             className="rounded-md px-2 py-1 text-xs text-text-faint hover:bg-raised hover:text-text-strong focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
           >
-            {`${showSuperseded ? 'Hide' : 'Show'} superseded runs (${String(supersededCount)})`}
+            {`${showSuperseded ? 'Hide' : 'Show'} superseded runs (${supersededLabel})`}
           </button>
         </div>
       )}

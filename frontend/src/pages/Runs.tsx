@@ -1,12 +1,18 @@
-/** Every run across every workspace, newest first, a page at a time. */
+/** Every run across every workspace, newest first, read as the reader scrolls. */
 
-import { Button, Spinner } from '@webbpulse/ui';
-import { usePagedList, usePolledQuery } from '@webbpulse/api-client/react';
+import { Spinner } from '@webbpulse/ui';
+import { useInfiniteList, usePolledQuery } from '@webbpulse/api-client/react';
 import { useQueryAuth } from '@webbpulse/auth/react';
 
 import { api } from '../api';
 import { readRunHistoryPage } from '../api/runHistory';
-import { ErrorNotice, PageHeader, RunList } from '../components';
+import {
+  ErrorNotice,
+  ListCount,
+  ListFoot,
+  PageHeader,
+  RunList,
+} from '../components';
 
 /** How often page one of the run list is read again, in milliseconds. */
 const RUNS_REFRESH_MS = 10_000;
@@ -50,8 +56,9 @@ async function listWorkspaceNames(
 }
 
 /**
- * The runs page: the newest page of runs first, and more on request. Page one
- * is read again every ten seconds so new runs and state changes show up.
+ * The runs page: the newest page of runs first, and older pages as the reader nears
+ * the end. Page one is read again every ten seconds so new runs and state
+ * changes show up.
  *
  * @returns The runs page.
  */
@@ -62,7 +69,7 @@ export function Runs(): React.ReactElement {
     queryKey: 'runs-workspace-names',
     auth,
   });
-  const runs = usePagedList({
+  const runs = useInfiniteList({
     queryKey: ['runs'],
     fetchPage: readRunHistoryPage,
     refetchInterval: RUNS_REFRESH_MS,
@@ -75,7 +82,7 @@ export function Runs(): React.ReactElement {
         title="Runs"
         description="Every plan and apply across your workspaces, newest first."
       />
-      <ErrorNotice error={runs.error ?? names.error} />
+      <ErrorNotice error={names.error} />
       {runs.isLoading ? (
         <div className="flex items-center gap-2 text-sm text-text-faint">
           <Spinner label="Loading runs" size="sm" />
@@ -83,23 +90,19 @@ export function Runs(): React.ReactElement {
         </div>
       ) : (
         <div className="space-y-3">
-          <RunList
-            runs={runs.items ?? []}
-            workspaceNames={names.data ?? new Map<string, string>()}
-          />
-          {runs.hasMore ? (
-            <div className="flex justify-center">
-              <Button
-                variant="ghost"
-                size="sm"
-                loading={runs.isFetchingNext}
-                busyLabel="Loading"
-                onClick={runs.fetchNext}
-              >
-                Load more
-              </Button>
-            </div>
-          ) : null}
+          {runs.items === null ? null : (
+            <>
+              {runs.items.length === 0 ? null : (
+                <ListCount list={runs} singular="run" plural="runs" />
+              )}
+              <RunList
+                runs={runs.items}
+                workspaceNames={names.data ?? new Map<string, string>()}
+                hasMore={runs.hasMore}
+              />
+            </>
+          )}
+          <ListFoot list={runs} loadingLabel="Loading more runs" />
         </div>
       )}
     </div>
