@@ -28,7 +28,7 @@ SECRET_ARN = "arn:aws:secretsmanager:us-west-2:870550636948:secret:webbpulse-ter
 MASTER_KEY = base64.b64encode(b"r" * 32).decode()
 
 TERRAFORM_ENV_VARIABLE = "APP_SECRETS_ARN"
-"""The name `terraform/lambda_domains.tf` sets on every domain function."""
+"""The name `terraform/app_runtime.tf` sets on the -api function."""
 
 
 class FakeSecretsManager:

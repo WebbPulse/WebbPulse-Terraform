@@ -30,8 +30,8 @@ def test_the_limiter_names_its_table_from_the_stack_prefix(monkeypatch: pytest.M
 
 
 def test_terraform_sets_the_prefix_variable_from_the_stack_prefix() -> None:
-    """Every domain function's environment carries the prefix under the package's name."""
-    source = (TERRAFORM / "lambda_domains.tf").read_text()
+    """The -api function's environment carries the prefix under the package's name."""
+    source = (TERRAFORM / "app_runtime.tf").read_text()
     assert re.search(rf"^\s*{TABLE_PREFIX_ENV}\s*=\s*local\.prefix\s*$", source, re.MULTILINE)
 
 
@@ -45,8 +45,8 @@ def test_terraform_creates_the_rate_limit_table() -> None:
 
 
 def test_the_identity_function_may_write_the_rate_limit_table() -> None:
-    """The workspaces function serves identity, so its write tables include the limiter's."""
-    source = (TERRAFORM / "lambda_domains.tf").read_text()
-    workspaces = re.search(r"workspaces = \{.*?tables\s*=\s*\[(.*?)\]", source, re.DOTALL)
-    assert workspaces is not None
-    assert f'"{RATE_LIMIT_TABLE}"' in workspaces.group(1)
+    """The -api function serves identity, so its write tables include the limiter's."""
+    source = (TERRAFORM / "app_runtime.tf").read_text()
+    tables = re.search(r"lambda_api_tables\s*=\s*\[(.*?)\]", source, re.DOTALL)
+    assert tables is not None
+    assert f'"{RATE_LIMIT_TABLE}"' in tables.group(1)
