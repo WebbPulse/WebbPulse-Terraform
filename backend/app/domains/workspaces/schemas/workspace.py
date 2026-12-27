@@ -766,6 +766,9 @@ class ConfigVersionCreate(BaseModel):
     size_bytes: int = Field(default=50_000_000, gt=0, le=250_000_000)
     """The ceiling the presigned PUT signs, which the client has to declare as
     `Content-Length` and S3 enforces at the header."""
+    speculative: bool = False
+    """Set to upload a version only a plan may use, which a workspace bound to a
+    repository also takes, as `terraform plan` does over the v2 API."""
 
 
 class ConfigVersionVcs(BaseModel):

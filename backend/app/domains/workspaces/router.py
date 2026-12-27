@@ -917,12 +917,15 @@ def create_config_version(
 ) -> dict[str, Any]:
     """Create a config version and return the presigned PUT for its tarball.
 
-    A workspace bound to a repository takes no upload here: a v1 upload is never
-    speculative, and that workspace applies only what its tracked branch holds.
+    A workspace bound to a repository applies only what its tracked branch holds, so
+    it takes only a `speculative` upload here, which only a plan may use.
     """
     try:
         item, upload = service.create_config_version(
-            workspace_id, payload.size_bytes, created_by=provenance.from_request(request, current)
+            workspace_id,
+            payload.size_bytes,
+            speculative=payload.speculative,
+            created_by=provenance.from_request(request, current),
         )
     except service.WorkspaceNotFoundError as error:
         msg = "No such workspace."
