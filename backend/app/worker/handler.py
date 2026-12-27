@@ -6,7 +6,7 @@ process, those routes would collide on that path, so the worker takes the raw ba
 instead and hands it to the same `consume_batch` each route calls today.
 
 Every event source mapping targets its own alias of the worker, and so does the
-schedule that runs the VCS reconcile sweep, so the qualifier of
+schedule that runs the dispatch and VCS reconcile sweeps, so the qualifier of
 `context.invoked_function_arn` names the consumer and nothing in the environment has
 to. An invocation through any other qualifier, `live` and `$LATEST` included, or one
 whose records come from a different kind of source than its alias expects, or a
@@ -32,7 +32,7 @@ from webbpulse.events import event_records
 from app.common.composition.settings import Settings, get_settings
 from app.common.composition.wiring import SERVICE_NAME_TEMPLATE
 from app.domains.registry.consumers import dispatch as registry_dispatch
-from app.domains.runs import reconcile
+from app.domains.runs import dispatch_sweep, reconcile
 from app.domains.runs.consumers import dispatch as runs_dispatch
 
 _log = logging.getLogger(__name__)
@@ -96,17 +96,24 @@ def _registry(event: Mapping[str, Any], settings: Settings) -> Mapping[str, Any]
 
 
 def _reconcile(event: Mapping[str, Any], settings: Settings) -> Mapping[str, Any]:
-    """Run one VCS reconcile sweep for a scheduled event.
+    """Run one dispatch sweep and one VCS reconcile sweep for a scheduled event.
+
+    The VCS sweep runs even when the dispatch sweep raises, and the invocation then
+    still fails, so the error reaches the Lambda error alarm.
 
     Args:
-        event: The EventBridge scheduled event, which carries nothing the sweep reads.
+        event: The EventBridge scheduled event, which carries nothing the sweeps read.
         settings: The worker's settings.
 
     Returns:
-        The sweep's counts.
+        The VCS sweep's counts, with the dispatch sweep's under `dispatch`.
     """
     del event
-    return reconcile.sweep(settings=settings)
+    try:
+        dispatched = dispatch_sweep.sweep(settings=settings)
+    finally:
+        reconciled = reconcile.sweep(settings=settings)
+    return {**reconciled, "dispatch": dispatched}
 
 
 @dataclass(frozen=True, slots=True)
