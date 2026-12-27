@@ -57,6 +57,7 @@ jobs:
       pytest-args: "--no-cov -n auto --dist loadgroup"
       codeartifact-domain: webbpulse
       terraform-workspaces: WebbPulse-Terraform-staging
+      live-alias-targets: '{"webbpulse-terraform-staging-api":["live"],"webbpulse-terraform-staging-worker":["live","run-confirmations","run-task-failures","vcs-ingest","github-webhooks","workspace-cleanup","aws-connect","run-notifications","vcs-run-reports","vcs-run-reconcile","registry-ingest"]}'
     secrets:
       E2E_USER_PASSWORD: ${{ secrets.E2E_USER_PASSWORD }}
 
@@ -77,6 +78,7 @@ jobs:
       pytest-args: "--no-cov"
       codeartifact-domain: webbpulse
       terraform-workspaces: WebbPulse-Terraform
+      live-alias-targets: '{"webbpulse-terraform-prod-api":["live"],"webbpulse-terraform-prod-worker":["live","run-confirmations","run-task-failures","vcs-ingest","github-webhooks","workspace-cleanup","aws-connect","run-notifications","vcs-run-reports","vcs-run-reconcile","registry-ingest"]}'
       terraform-timeout-minutes: 45
     secrets:
       E2E_USER_PASSWORD: ${{ secrets.E2E_USER_PASSWORD }}
