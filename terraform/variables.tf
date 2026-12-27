@@ -100,28 +100,6 @@ variable "staging_access_users" {
   default     = []
 }
 
-variable "bootstrap_image_tag" {
-  description = "Image tag every per-domain function is seeded from at create time. Lambda resolves the tag during CreateFunction, so it must already exist in the workspaces and runs ECR repositories before the apply. The empty string resolves the domain map to empty, which is how a fresh account applies once with no images in ECR. image_uri is ignored after create, so deploys own it."
-  type        = string
-  default     = ""
-
-  validation {
-    condition     = var.bootstrap_image_tag == "" || can(regex("^sha-[0-9a-f]{40}$", var.bootstrap_image_tag))
-    error_message = "bootstrap_image_tag must be sha- followed by a full 40 character commit sha, which is the tag the container image build pushes, or the empty string to bootstrap an account whose ECR repositories hold no images yet."
-  }
-}
-
-variable "domain_image_tags" {
-  description = "Per domain image tags that override bootstrap_image_tag at create time, keyed by domain name. A domain declared with its own image tag, today only github, is left out of the function map until it has an entry here, because its ECR repository holds no image until the first deploy after the apply that creates it. image_uri is ignored after create, so deploys own it."
-  type        = map(string)
-  default     = {}
-
-  validation {
-    condition     = alltrue([for tag in values(var.domain_image_tags) : can(regex("^sha-[0-9a-f]{40}$", tag))])
-    error_message = "Every domain_image_tags value must be sha- followed by a full 40 character commit sha, which is the tag the container image build pushes."
-  }
-}
-
 variable "github_app_slug" {
   description = "Fallback slug of the operator owned GitHub App, passed to the Lambdas as GITHUB_APP_SLUG. The slug the manifest flow stores in the github table wins over it, so leave it empty unless an App was created outside that flow."
   type        = string
@@ -261,18 +239,18 @@ variable "lambda_api_enabled" {
 }
 
 variable "lambda_api_consumers_enabled" {
-  description = "Which functions consume the app's queues and streams. False, the default, leaves every worker event source mapping disabled, so the domain functions stay the only consumers. True is the cutover: it enables the worker's mappings, disables the domain functions' mappings in the same apply, and moves the identity users stream to the -api function's live alias along with its read grant. Requires lambda_api_enabled, and the worker must already be deployed in the environment."
+  description = "Whether the -worker function consumes the app's queues and streams. False, the default, leaves every worker event source mapping disabled and maps no identity users stream, which is how a fresh account applies before the worker is deployed. True enables the worker's mappings and maps the identity users stream to the -api function's live alias along with its read grant. Requires lambda_api_enabled, and the worker must already be deployed in the environment."
   type        = bool
   default     = false
 
   validation {
     condition     = !var.lambda_api_consumers_enabled || var.lambda_api_enabled
-    error_message = "lambda_api_consumers_enabled needs lambda_api_enabled. Without the -api and -worker functions, the cutover would disable the domain functions' mappings and leave nothing consuming the queues."
+    error_message = "lambda_api_consumers_enabled needs lambda_api_enabled. Without the -api and -worker functions there is nothing for the mappings to invoke."
   }
 }
 
 variable "lambda_api_routes_enabled" {
-  description = "Which function serves the HTTP API. False, the default, keeps every route on its domain function. True is the route cutover: every route's target moves in place to the api integration, the -api function's live alias, and the lambda-api warm ping keeps one -api environment initialised. Requires lambda_api_enabled, and the -api function must already be deployed in the environment."
+  description = "Whether the HTTP API declares its routes. False, the default, declares no integration and no route, which is how a fresh account applies before the -api function is deployed. True points every route at the api integration, the -api function's live alias, and the lambda-api warm ping keeps one -api environment initialised. Requires lambda_api_enabled, and the -api function must already be deployed in the environment."
   type        = bool
   default     = false
 

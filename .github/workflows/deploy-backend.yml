@@ -2,16 +2,6 @@ name: Deploy Backend
 
 on:
   workflow_dispatch:
-    inputs:
-      fresh-dependencies:
-        description: >-
-          Force a fresh dependency resolution instead of keying the layer on the
-          newest published webbpulse version. The images are pushed under their
-          own tag, so this rebuilds and redeploys even on a commit that is
-          already deployed.
-        type: boolean
-        required: false
-        default: false
   push:
     branches: [main, staging]
     paths:
@@ -33,31 +23,6 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  deploy:
-    permissions:
-      contents: read
-      actions: read
-      id-token: write
-    uses: WebbPulse/.github/.github/workflows/lambda-domains-deploy.yml@v3
-    with:
-      aws-region: us-west-2
-      staging-enabled-variable: STAGING_DEPLOY_ENABLED
-      ecr-repository-template: webbpulse-terraform/{domain}
-      function-name-template: webbpulse-terraform-{env-slug}-{domain}
-      env-slug-map-json: '{"production": "prod"}'
-      unattributed: all
-      smoke-user-agent: webbpulse-deploy-smoke
-      fresh-dependencies: ${{ inputs.fresh-dependencies || false }}
-      dependency-package: webbpulse
-      codeartifact-domain: webbpulse
-      codeartifact-repository: python
-      additional-ecr-registries: "432410731887"
-      bootstrap-note: >-
-        The first apply with a non-empty bootstrap_image_tag creates the
-        functions and the next run deploys them.
-      extra-full-paths: |
-        .github/workflows/deploy-backend.yml
-
   zip-gate:
     name: Resolve the zip build
     runs-on: ubuntu-latest

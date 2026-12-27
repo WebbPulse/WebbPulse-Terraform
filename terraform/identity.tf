@@ -58,10 +58,8 @@ module "identity" {
   audience           = local.identity_audience
   registrable_domain = local.identity_registrable_domain
 
-  identity_role_name = local.domain_functions_enabled ? module.lambda_domain["workspaces"].role_id : null
-  identity_role_arn  = local.domain_functions_enabled ? module.lambda_domain["workspaces"].role_arn : null
-
-  attach_role_policies = local.domain_functions_enabled
+  attach_role_policies          = true
+  attach_identity_role_policies = false
 
   enable_mfa_encryption_key = false
 
@@ -99,9 +97,9 @@ module "identity" {
     }
   }
 
-  users_stream_enabled        = local.domain_functions_enabled
-  users_table_stream_arn      = local.domain_functions_enabled ? module.dynamodb.stream_arns["users"] : null
-  identity_function_name      = local.identity_users_stream_on_lambda_api ? module.lambda_api[0].function_name : local.domain_functions_enabled ? module.lambda_domain["workspaces"].function_name : null
+  users_stream_enabled        = local.identity_users_stream_on_lambda_api
+  users_table_stream_arn      = local.identity_users_stream_on_lambda_api ? module.dynamodb.stream_arns["users"] : null
+  identity_function_name      = local.identity_users_stream_on_lambda_api ? module.lambda_api[0].function_name : null
   identity_function_qualifier = local.identity_users_stream_on_lambda_api ? module.lambda_api[0].alias_name : null
   users_key_attribute         = "id"
 
@@ -125,39 +123,11 @@ module "identity" {
 
   table_policy_actions = local.dynamodb_write_actions
 
-  additional_table_grants = local.identity_additional_table_grants
-
   device_grant_enabled = var.device_login_enabled
 }
 
 locals {
-  identity_users_stream_on_lambda_api = local.lambda_api_consumers_enabled && local.domain_functions_enabled
-
-  identity_additional_table_grants = local.domain_functions_enabled ? merge({
-    runs = {
-      role_name = module.lambda_domain["runs"].role_id
-      tables    = ["api-keys"]
-      actions   = local.dynamodb_write_actions
-    }
-    }, contains(keys(local.lambda_domains), "github") ? {
-    github = {
-      role_name = module.lambda_domain["github"].role_id
-      tables    = ["api-keys"]
-      actions   = concat(local.dynamodb_read_actions, ["dynamodb:UpdateItem"])
-    }
-    } : {}, contains(keys(local.lambda_domains), "registry") ? {
-    registry = {
-      role_name = module.lambda_domain["registry"].role_id
-      tables    = ["api-keys"]
-      actions   = concat(local.dynamodb_read_actions, ["dynamodb:UpdateItem"])
-    }
-    } : {}, var.device_login_enabled ? {
-    for name in setsubtract(keys(local.lambda_domains), ["workspaces"]) : "${name}-device-grants" => {
-      role_name = module.lambda_domain[name].role_id
-      tables    = ["device-grants"]
-      actions   = local.dynamodb_read_actions
-    }
-  } : {}) : {}
+  identity_users_stream_on_lambda_api = local.lambda_api_consumers_enabled
 }
 
 output "identity_api_keys_table_name" {
@@ -171,7 +141,7 @@ output "identity_issuer" {
 }
 
 output "identity_audience" {
-  description = "The aud claim the workspaces function stamps on every access token, and the audience the authorizer requires"
+  description = "The aud claim the -api function stamps on every access token, and the audience the authorizer requires"
   value       = local.identity_audience
 }
 

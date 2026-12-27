@@ -31,9 +31,9 @@ applies this root locally against the same state object (see Break-glass).
 | `variables.tf`, `locals.tf`, `data.tf` | Inputs, the derived names, the caller identity |
 | `dynamodb.tf` | The tables: workspaces, runs, variables, config-versions, users, github, registry, and vcs-uploads, whose ingest records expire through TTL |
 | `s3.tf` | The state bucket and the artifacts bucket, each with its own KMS key. The artifacts bucket sends EventBridge notifications and `ingest/` expires after 3 days. Published modules under `registry/modules/` never expire |
-| `ecr.tf` | `webbpulse-terraform/{workspaces,runs,github,registry,runner}` |
-| `lambda_domains.tf` | The `workspaces`, `runs`, `github` and `registry` functions, their roles and inline policies |
-| `lambda_api.tf` | The zip `-api` function (Root A behind the Lambda Web Adapter) and the `-worker` function, on the shared `lambda-api` module, their roles and the app-owned managed policies they share, the deploy role's publish grant, and one disabled event source mapping per worker alias that mirrors the domain functions' mapping for the same source. No routes point at them yet |
+| `ecr.tf` | `webbpulse-terraform/{workspaces,runs,github,registry,runner}`. Only `runner` is still pushed; the four domain repositories keep the retired functions' last images (PLAT-688) |
+| `app_runtime.tf` | The app's tables, queue and stream sources, per-domain grants and environment that the `-api` and `-worker` functions share. It also keeps the retired domain functions' log groups (PLAT-688) |
+| `lambda_api.tf` | The zip `-api` function (Root A behind the Lambda Web Adapter) and the `-worker` function, on the shared `lambda-api` module, their roles and the app-owned managed policies they share, the deploy role's publish grant, and one event source mapping per worker alias. Every HTTP route targets `-api` |
 | `apigateway.tf` | The HTTP API, the route keys and the JWT authorizer. The runner routes, the GitHub webhook route, the `/v1/modules/` and `/v1/providers/` registry protocol routes and `POST /v1/oauth/token` carry `authorization_type = "NONE"`, so neither the identity JWT nor the access gate applies; each verifies its own token in the function |
 | `identity.tf`, `app_secrets.tf` | The identity platform module and the single JSON `app` secret |
 | `vpc.tf`, `ecs.tf`, `runner_logs.tf` | The public-only VPC, the Fargate cluster and the two phase task definitions, the runner log group |
@@ -64,55 +64,27 @@ matching the Portfolio split.
 
 ## Bootstrap sequence
 
-Lambda resolves an image tag during `CreateFunction`, so the two domain
-functions cannot be created before their ECR repositories hold an image.
-`var.bootstrap_image_tag` gates them: the empty string resolves the domain map
-to empty, and everything downstream of the functions resolves to nothing with
-it.
+A fresh account takes two applies, because `-api` and `-worker` are created from
+`lambda/webbpulse-terraform-api/bootstrap.zip`, which the backend deploy's zip job
+seeds.
 
-| Run | `bootstrap_image_tag` | What happens |
+| Run | Variables | What happens |
 | --- | --- | --- |
-| 1 | `""` (the default) | Everything but the two domain functions: the API with no integrations and no routes, the tables, buckets, VPC, cluster, state machine, gate and roles |
-| between | n/a | Merge the backend to `staging`. `deploy-backend` builds and pushes `sha-<head sha>` for both domains and skips the Lambda deploy, because neither function exists yet |
-| 2 | `sha-<head sha>` | The two functions, their integrations, routes and permissions, the runs SQS event source and the identity role policies |
-| after | unchanged | `deploy-backend` owns the image. Each push deploys by digest through `UpdateFunctionCode` |
+| 1 | `lambda_api_enabled = false` (the default) | Everything but the functions: the API with no integrations and no routes, the tables, buckets, VPC, cluster, state machine, gate and roles |
+| between | n/a | Merge the backend to `staging`. The zip job seeds the bootstrap object and skips the deploy, because neither function exists yet |
+| 2 | `lambda_api_enabled`, `lambda_api_consumers_enabled` and `lambda_api_routes_enabled` true | The functions, the api integration, every route, the event source mappings, the identity users stream and the identity role policies |
+| after | unchanged | The zip job owns the code and moves the aliases |
 
-Set `bootstrap_image_tag` by hand as a workspace variable on the plane workspace,
-not through the factory. It must be `sha-` followed by a full 40 character
-commit sha, which is the tag the image build pushes.
-
-In a fresh account every domain's repository is new, so run 2 also sets
-`domain_image_tags` for `github` and `registry` to the same tag. Run 1 creates
-no authorizer: the identity JWT authorizer needs routes, and there are none
-until the functions exist.
-
-The tag is read only when a function is created. It can expire out of ECR,
-which keeps three tagged images, without affecting a running function, so
-refresh it to a tag that still exists before any apply that recreates one.
-
-### A domain added later
-
-A domain added after an account is bootstrapped, today `github` and `registry`, is declared
-with `own_image_tag = true`. Its ECR repository is new, so it holds no image and
-`bootstrap_image_tag` cannot seed it. The domain stays out of the function map
-until `var.domain_image_tags` names a tag for it.
-
-| Run | `domain_image_tags` | What happens |
-| --- | --- | --- |
-| 1 | `{}` | The domain's ECR repository and table, and the deploy role's push grant on the repository |
-| between | n/a | Merge the backend to `staging`. `deploy-backend` pushes `sha-<head sha>` to the new repository and skips the missing function |
-| 2 | `{ github = "sha-<head sha>" }` | The function, its integration, routes, runtime policy and identity grant |
-
-Set it as an HCL workspace variable. It is read only at create time, like
-`bootstrap_image_tag`.
+Run 1 creates no authorizer: the identity JWT authorizer needs routes, and there
+are none until the functions exist.
 
 ## GitHub App
 
 Each environment has one operator owned GitHub App, created from the GitHub
-settings page through the App manifest flow. The `github` function writes the
+settings page through the App manifest flow. The `-api` function writes the
 App's `GITHUB_*` keys into the `app` secret with a read, merge and compare and
-swap, which is why that secret sets `json_preserve_unmanaged` and why the `github`
-role alone holds `secretsmanager:PutSecretValue`,
+swap, which is why that secret sets `json_preserve_unmanaged` and why the app's
+shared domains policy holds `secretsmanager:PutSecretValue`,
 `secretsmanager:UpdateSecretVersionStage` and `secretsmanager:DescribeSecret` on
 it. Terraform declares none of those keys, so an apply never removes them. The App slug and id are stored in the
 `github` table; `var.github_app_slug` is only the fallback passed as
@@ -120,7 +92,7 @@ it. Terraform declares none of those keys, so an apply never removes them. The A
 
 ## Transaction Search
 
-Both domain functions export OTLP spans, and X-Ray rejects the export with a 400
+The `-api` and `-worker` functions export OTLP spans, and X-Ray rejects the export with a 400
 until the account's trace segment destination is `CloudWatchLogs`.
 `transaction_search.tf` instantiates the shared `transaction-search` module,
 which sets that destination, grants `xray.amazonaws.com` the `logs:PutLogEvents`
@@ -166,14 +138,12 @@ Everything else takes its default or comes from `env/<environment>.tfvars`.
 | --- | --- |
 | `environment` | `staging` or `production` |
 | `staging_profile` | `none`, `reduced` or `full` |
-| `bootstrap_image_tag` | `""` on run 1, then `sha-<head sha>`; see the bootstrap sequence |
-| `domain_image_tags` | `{}` until a later domain's first image is pushed, then `{ github = "sha-<head sha>" }`; see A domain added later |
 | `runner_image_tag` | The runner image tag the task definitions point at. Unlike a Lambda image it is not ignored, so a revision follows it |
 | `route53_zone_id`, `route53_write_role_arn` | The parent zone and the role that writes into it, both required when `staging_profile` is `full` |
 | `staging_access_gate`, `staging_access_users` | Delivered to staging by the WebbPulse-Platform factory; merged with `access_gate` and `access_gate_users` from the tfvars |
 | `lambda_api_enabled` | `false` until the backend deploy's zip job has run in the environment and seeded `lambda/webbpulse-terraform-api/bootstrap.zip`, then `true`; it creates `-api` and `-worker` from that object, which is read only at create time. The deploy job updates them from then on; until they exist it skips them |
-| `lambda_api_consumers_enabled` | `false` until the cutover. `true` enables the worker's event source mappings, disables the domain functions' mappings for the same queues and runs stream in the same apply, and moves the identity users stream and its read grant to the `-api` function's `live` alias. Needs `lambda_api_enabled` and a deployed worker |
-| `lambda_api_routes_enabled` | `false` until the route cutover. `true` moves every HTTP API route's target in place from its domain function to the `api` integration (the `-api` function's `live` alias) and turns on the lambda-api warm ping. Rollback is setting it back to `false`. Needs `lambda_api_enabled` and a deployed `-api` |
+| `lambda_api_consumers_enabled` | `false` on run 1, then `true`. `true` enables the worker's event source mappings and maps the identity users stream, with its read grant, to the `-api` function's `live` alias. Needs `lambda_api_enabled` and a deployed worker |
+| `lambda_api_routes_enabled` | `false` on run 1, then `true`. `true` declares the `api` integration (the `-api` function's `live` alias) and every HTTP API route on it, the identity JWT authorizer, and the lambda-api warm ping. Needs `lambda_api_enabled` and a deployed `-api` |
 | `adopt_spans_log_group` | `false` until the first span is written, then `true`; see Transaction Search |
 | `e2e_run_role_workspace_ids` | Staging only, in `env/staging.tfvars`: durable workspace ids the e2e run role trusts besides the suite's `e2e-` named workspaces |
 | `example_workspace_id` | The `ws-` id of the example workspace. Non-empty creates the example run role for the first end to end run; empty, the default, creates nothing. See `examples/first-run/README.md` |
