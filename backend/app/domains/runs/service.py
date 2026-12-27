@@ -1419,7 +1419,8 @@ def _destroys_resources(run: Mapping[str, Any]) -> bool:
         run: The stored run, with the counts its plan reported.
 
     Returns:
-        True for a destroy run, and for any run whose plan counted a destroy.
+        True for a destroy run, and for any run whose plan counted a destroy, which a
+        replacement does.
     """
     changes = run.get("changes") or {}
     return bool(run.get("is_destroy", False)) or int(changes.get("destroy", 0) or 0) > 0
@@ -1433,10 +1434,10 @@ def auto_apply_eligible(run: Mapping[str, Any], *, settings: Settings | None = N
     plan only, and must be waiting on a confirmation, which an errored plan never
     reaches. The workspace must still have auto-apply on, so turning it off stops a
     run that is planning now from applying, unless the run's creator chose
-    auto-apply itself, as `terraform apply -auto-approve` does. A destroy run, or a plan
-    that destroys any resource, replacements included, waits for a person unless the
-    creator made that same choice. The run's creator must have held the power to apply,
-    so no later change to the run or its workspace turns `runs:write` into an apply.
+    auto-apply itself, as `terraform apply -auto-approve` does. A workspace with
+    `auto_apply_hold_destroys` on leaves a run that destroys anything for a person, with
+    the same exception. The run's creator must have held the power to apply, so no later
+    change to the run or its workspace turns `runs:write` into an apply.
     """
     if not bool(run.get("auto_apply", False)) or not _creator_could_apply(run):
         return False
@@ -1448,11 +1449,11 @@ def auto_apply_eligible(run: Mapping[str, Any], *, settings: Settings | None = N
         return False
     if bool(run.get(AUTO_APPLY_OVERRIDE_ATTRIBUTE, False)):
         return True
-    if _destroys_resources(run):
-        return False
     try:
         workspace = workspace_reads.get_workspace(str(run["workspace_id"]), settings=settings or get_settings())
     except workspace_reads.WorkspaceNotFoundError:
+        return False
+    if bool(workspace.get("auto_apply_hold_destroys", False)) and _destroys_resources(run):
         return False
     return bool(workspace.get("auto_apply", False))
 

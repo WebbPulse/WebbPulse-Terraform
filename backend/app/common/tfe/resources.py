@@ -140,8 +140,9 @@ def workspace_resource(  # noqa: PLR0913
     """One stored workspace row as the HCP `workspaces` resource go-tfe decodes.
 
     `allow-destroy-plan` is a constant go-tfe expects. The control plane neither stores
-    nor enforces it, so a destroy run is always accepted. What holds destroys is
-    `auto_apply_eligible` in the runs domain, which leaves them for a person to confirm.
+    nor enforces it, so a destroy run is always accepted. `auto-apply-hold-destroys` is
+    this control plane's own attribute, not HCP's. It is off by default, and on it keeps
+    auto-apply from confirming a plan that destroys anything.
     """
     workspace_id = str(item["workspace_id"])
     name = str(item["name"])
@@ -150,6 +151,7 @@ def workspace_resource(  # noqa: PLR0913
         "actions": {"is-destroyable": True},
         "allow-destroy-plan": True,
         "auto-apply": bool(item.get("auto_apply", False)),
+        "auto-apply-hold-destroys": bool(item.get("auto_apply_hold_destroys", False)),
         "auto-apply-run-trigger": False,
         "created-at": created,
         "description": str(item.get("description") or ""),

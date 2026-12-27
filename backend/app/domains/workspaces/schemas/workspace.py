@@ -302,6 +302,10 @@ class WorkspaceBase(BaseModel):
     auto_apply: bool = False
     """Whether a successful plan with changes applies without a confirmation, like HCP
     Terraform's `auto-apply`. Plan only and pull request runs never apply. Admin only."""
+    auto_apply_hold_destroys: bool = False
+    """Whether auto-apply leaves a destroy run, or a plan that destroys any resource, for a
+    person to confirm. A replacement counts as a destroy. A run that asked to auto-apply
+    itself, as `terraform apply -auto-approve` does, still applies."""
     max_concurrent_speculative_plans: int | None = Field(default=None, ge=1, le=MAX_CONCURRENT_SPECULATIVE_PLANS_LIMIT)
     """How many plan only runs may execute on this workspace at once. Further plans wait
     in a queue and start as slots free up. Unset means no limit. Applies never wait on it."""
@@ -432,6 +436,8 @@ class WorkspaceUpdate(BaseModel):
     Each has to exist; this workspace itself is dropped. Null or an empty list shares with none."""
     auto_apply: bool | None = None
     """Apply successful plans without a confirmation. Admin only, and audited."""
+    auto_apply_hold_destroys: bool | None = None
+    """Hold auto-apply on a plan that destroys anything, replacements included. Admin only, and audited."""
     max_concurrent_speculative_plans: int | None = Field(default=None, ge=1, le=MAX_CONCURRENT_SPECULATIVE_PLANS_LIMIT)
     """Cap how many plan only runs execute at once; the rest queue. Null removes the cap."""
     project_id: str | None = Field(default=None, max_length=64, pattern=PROJECT_ID_PATTERN)

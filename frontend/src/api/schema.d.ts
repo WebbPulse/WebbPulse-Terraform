@@ -1532,6 +1532,8 @@ export interface paths {
          *     `admin`, or a run token holding the factory grant, and is recorded as the
          *     `workspace.auto_apply_changed` audit event. Turning it on also
          *     takes the step-up, since it hands every later run's confirmation to the system.
+         *     Changing `auto_apply_hold_destroys` takes the same authority and is recorded under
+         *     the same event. Turning it off takes the step-up, since that lets auto-apply destroy.
          *
          *     `global_remote_state` and `remote_state_consumer_ids` decide which other workspaces'
          *     runs may read this workspace's non-sensitive outputs. Every named consumer has to
@@ -4485,6 +4487,11 @@ export interface components {
              * @default false
              */
             auto_apply?: boolean;
+            /**
+             * Auto Apply Hold Destroys
+             * @default false
+             */
+            auto_apply_hold_destroys?: boolean;
             aws_connection?: components["schemas"]["AwsConnection"] | null;
             /** Created At */
             created_at: string;
@@ -4585,6 +4592,11 @@ export interface components {
              */
             auto_apply?: boolean;
             /**
+             * Auto Apply Hold Destroys
+             * @default false
+             */
+            auto_apply_hold_destroys?: boolean;
+            /**
              * Description
              * @default
              */
@@ -4656,6 +4668,11 @@ export interface components {
              * @default false
              */
             auto_apply?: boolean;
+            /**
+             * Auto Apply Hold Destroys
+             * @default false
+             */
+            auto_apply_hold_destroys?: boolean;
             aws_connection?: components["schemas"]["AwsConnection"] | null;
             /** Created At */
             created_at: string;
@@ -4799,6 +4816,8 @@ export interface components {
         WorkspaceUpdate: {
             /** Auto Apply */
             auto_apply?: boolean | null;
+            /** Auto Apply Hold Destroys */
+            auto_apply_hold_destroys?: boolean | null;
             /** Description */
             description?: string | null;
             /** Engine */

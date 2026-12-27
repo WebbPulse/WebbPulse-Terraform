@@ -9,6 +9,7 @@ import logging
 from typing import Any
 
 import pytest
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from httpx2 import Response
 from webbpulse.audit import AuditQuery
@@ -190,10 +191,63 @@ def test_a_push_run_auto_applies(auto_workspace, uploaded_config_version):
     assert runs_service.get_run(run["run_id"])["status"] == "applying"
 
 
-@pytest.mark.parametrize("source", ["api", "vcs_push"])
-@pytest.mark.parametrize(("is_destroy", "destroy"), [(False, 1), (True, 1), (True, 0)])
+def _hold_destroys(auth_client: TestClient, workspace: dict[str, Any], *, value: bool) -> None:
+    """Turn the workspace's guard against auto-applied destroys on or off as an admin."""
+    response = auth_client.patch(
+        f"/api/v1/workspaces/{workspace['workspace_id']}", json={"auto_apply_hold_destroys": value}
+    )
+    assert response.status_code == 200, response.text
+
+
+def _planned_run(
+    workspace: dict[str, Any], config_version: dict[str, Any], *, source: str, is_destroy: bool, destroy: int
+) -> str:
+    """Create a run from `source`, report a plan with that many destroys, land its token and return its id."""
+    run_id = runs_service.create_run(
+        {
+            "workspace_id": workspace["workspace_id"],
+            "config_version_id": config_version["config_version_id"],
+            "is_destroy": is_destroy,
+        },
+        actor=None,
+        source=source,
+        may_apply=True,
+    )["run_id"]
+    _plan(run_id, destroy=destroy)
+    confirmations.handle_record(_record(run_id))
+    return str(run_id)
+
+
+BOTH_SOURCES = pytest.mark.parametrize("source", ["api", "vcs_push"])
+DESTROYS = pytest.mark.parametrize(("is_destroy", "destroy"), [(False, 1), (True, 1), (True, 0)])
+
+
+@BOTH_SOURCES
+@DESTROYS
 @pytest.mark.usefixtures("state_machine")
-def test_a_run_that_destroys_waits_for_a_person(  # noqa: PLR0913, PLR0917
+def test_a_run_that_destroys_auto_applies_by_default(  # noqa: PLR0913, PLR0917
+    source: str,
+    is_destroy: bool,  # noqa: FBT001
+    destroy: int,
+    auto_workspace: dict[str, Any],
+    uploaded_config_version: dict[str, Any],
+    stepfunctions: RecordingStepFunctions,
+) -> None:
+    """Without the guard, auto-apply confirms destroys like any other change."""
+    assert auto_workspace["auto_apply_hold_destroys"] is False
+
+    run_id = _planned_run(
+        auto_workspace, uploaded_config_version, source=source, is_destroy=is_destroy, destroy=destroy
+    )
+
+    assert runs_service.get_run(run_id)["status"] == "applying"
+    assert [call["taskToken"] for call in stepfunctions.successes] == [TASK_TOKEN]
+
+
+@BOTH_SOURCES
+@DESTROYS
+@pytest.mark.usefixtures("state_machine")
+def test_the_guard_holds_a_run_that_destroys(  # noqa: PLR0913, PLR0917
     source: str,
     is_destroy: bool,  # noqa: FBT001
     destroy: int,
@@ -203,19 +257,11 @@ def test_a_run_that_destroys_waits_for_a_person(  # noqa: PLR0913, PLR0917
     stepfunctions: RecordingStepFunctions,
 ) -> None:
     """A destroy run, or a plan that counts a destroy, is held and a person can still confirm it."""
-    run_id = runs_service.create_run(
-        {
-            "workspace_id": auto_workspace["workspace_id"],
-            "config_version_id": uploaded_config_version["config_version_id"],
-            "is_destroy": is_destroy,
-        },
-        actor=None,
-        source=source,
-        may_apply=True,
-    )["run_id"]
-    _plan(run_id, destroy=destroy)
+    _hold_destroys(auth_client, auto_workspace, value=True)
 
-    confirmations.handle_record(_record(run_id))
+    run_id = _planned_run(
+        auto_workspace, uploaded_config_version, source=source, is_destroy=is_destroy, destroy=destroy
+    )
 
     stored = runs_service.get_run(run_id)
     assert stored["status"] == "awaiting_confirmation"
@@ -227,8 +273,24 @@ def test_a_run_that_destroys_waits_for_a_person(  # noqa: PLR0913, PLR0917
     assert runs_service.get_run(run_id)["status"] == "applying"
 
 
+@BOTH_SOURCES
+@pytest.mark.usefixtures("state_machine", "stepfunctions")
+def test_the_guard_lets_a_plan_without_destroys_apply(
+    source: str,
+    auth_client: TestClient,
+    auto_workspace: dict[str, Any],
+    uploaded_config_version: dict[str, Any],
+) -> None:
+    """Only destroys are held, so other changes keep auto-applying."""
+    _hold_destroys(auth_client, auto_workspace, value=True)
+
+    run_id = _planned_run(auto_workspace, uploaded_config_version, source=source, is_destroy=False, destroy=0)
+
+    assert runs_service.get_run(run_id)["status"] == "applying"
+
+
 @pytest.mark.parametrize("is_destroy", [False, True])
-def test_a_run_that_asked_to_auto_apply_still_destroys(
+def test_a_run_that_asked_to_auto_apply_passes_the_guard(
     is_destroy: bool,  # noqa: FBT001
     auth_client: TestClient,
     auto_workspace: dict[str, Any],
@@ -236,6 +298,7 @@ def test_a_run_that_asked_to_auto_apply_still_destroys(
     stepfunctions: RecordingStepFunctions,
 ) -> None:
     """`-auto-approve` is the creator's own choice for this run, so its destroys apply."""
+    _hold_destroys(auth_client, auto_workspace, value=True)
     response = _create_through(
         auth_client, V2, auto_workspace, uploaded_config_version, **{"auto-apply": True, "is-destroy": is_destroy}
     )
@@ -246,6 +309,80 @@ def test_a_run_that_asked_to_auto_apply_still_destroys(
 
     assert runs_service.get_run(run_id)["status"] == "applying"
     assert [call["taskToken"] for call in stepfunctions.successes] == [TASK_TOKEN]
+
+
+def _guard_on_v2(client: TestClient, workspace_id: str) -> object:
+    """The guard as `/api/v2` renders it for this workspace."""
+    response = client.get(f"/api/v2/workspaces/{workspace_id}")
+    assert response.status_code == 200, response.text
+    return response.json()["data"]["attributes"]["auto-apply-hold-destroys"]
+
+
+def test_the_guard_round_trips(auth_client: TestClient, workspace: dict[str, Any]) -> None:
+    """The guard is off until set, and both APIs read back what an edit stored."""
+    workspace_id = workspace["workspace_id"]
+    assert workspace["auto_apply_hold_destroys"] is False
+    assert _guard_on_v2(auth_client, workspace_id) is False
+
+    for value in (True, False):
+        _hold_destroys(auth_client, workspace, value=value)
+        read = auth_client.get(f"/api/v1/workspaces/{workspace_id}").json()
+        assert read["auto_apply_hold_destroys"] is value
+        assert read["auto_apply"] is False
+        assert _guard_on_v2(auth_client, workspace_id) is value
+
+
+def test_a_workspace_can_be_created_with_the_guard_on(auth_client: TestClient) -> None:
+    """The create stores the guard like the edit does."""
+    response = auth_client.post(
+        "/api/v1/workspaces", json=WORKSPACE_PAYLOAD | {"name": "guarded", "auto_apply_hold_destroys": True}
+    )
+
+    assert response.status_code == 201, response.text
+    assert response.json()["auto_apply_hold_destroys"] is True
+    assert _guard_on_v2(auth_client, response.json()["workspace_id"]) is True
+
+
+def test_the_guard_cannot_be_null(auth_client: TestClient, workspace: dict[str, Any]) -> None:
+    """The guard is always on or off, never cleared."""
+    response = auth_client.patch(
+        f"/api/v1/workspaces/{workspace['workspace_id']}", json={"auto_apply_hold_destroys": None}
+    )
+
+    assert response.status_code == 422, response.text
+
+
+def test_a_non_admin_cannot_change_the_guard(app: FastAPI, auth_client: TestClient, workspace: dict[str, Any]) -> None:
+    """Workspace write is not enough to lift or set what auto-apply may destroy."""
+    path = f"/api/v1/workspaces/{workspace['workspace_id']}"
+    _hold_destroys(auth_client, workspace, value=True)
+
+    with _person(app, admin=False) as client:
+        lifted = client.patch(path, json={"auto_apply_hold_destroys": False})
+        resent = client.patch(path, json={"auto_apply_hold_destroys": True})
+
+    assert lifted.status_code == 403, lifted.text
+    assert resent.status_code == 200, resent.text
+
+
+def test_only_turning_the_guard_off_takes_the_step_up(app: FastAPI, workspace: dict[str, Any]) -> None:
+    """Lifting the guard lets the system confirm destroys, so a stale admin session may only set it."""
+    path = f"/api/v1/workspaces/{workspace['workspace_id']}"
+
+    with _person(app, admin=True, auth_age=24 * 3600) as client:
+        turned_on = client.patch(path, json={"auto_apply_hold_destroys": True})
+        turned_off = client.patch(path, json={"auto_apply_hold_destroys": False})
+
+    assert turned_on.status_code == 200, turned_on.text
+    assert turned_off.status_code == 401, turned_off.text
+
+
+def test_a_guard_change_is_audited(auth_client: TestClient, workspace: dict[str, Any]) -> None:
+    """The change is recorded as an auto-apply change, naming only the guard."""
+    _hold_destroys(auth_client, workspace, value=True)
+
+    page = audit.store().list_events(audit.AUDIT_TENANT, AuditQuery(action=audit.AUTO_APPLY_CHANGED))
+    assert [event.after for event in page.events] == [{"auto_apply_hold_destroys": True}]
 
 
 def test_an_errored_plan_never_applies(auth_client, auto_workspace, uploaded_config_version, stepfunctions):

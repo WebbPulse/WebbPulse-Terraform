@@ -90,7 +90,7 @@ POLICY_SET_VERSION_CREATED: Final = "policy_set.version_created"
 POLICY_SET_ATTACHED: Final = "policy_set.attached"
 POLICY_SET_DETACHED: Final = "policy_set.detached"
 
-AUTO_APPLY_FIELDS: Final = frozenset({"auto_apply"})
+AUTO_APPLY_FIELDS: Final = frozenset({"auto_apply", "auto_apply_hold_destroys"})
 PLAN_ACCESS_FIELDS: Final = frozenset({"plan_role_arn", "plan_assume_role_arns", "plan_secret_arns"})
 REMOTE_STATE_FIELDS: Final = frozenset({"global_remote_state", "remote_state_consumer_ids"})
 RUN_API_SCOPES_FIELDS: Final = frozenset({"run_api_token_scopes"})

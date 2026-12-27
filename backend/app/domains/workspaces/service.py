@@ -297,6 +297,7 @@ def create_workspace(payload: dict[str, Any], *, settings: Settings | None = Non
         "file_triggers_enabled": bool(payload.get("file_triggers_enabled", True)),
         "pr_plans_ignore_triggers": bool(payload.get("pr_plans_ignore_triggers", False)),
         "auto_apply": bool(payload.get("auto_apply", False)),
+        "auto_apply_hold_destroys": bool(payload.get("auto_apply_hold_destroys", False)),
         "plan_assume_role_arns": list(payload.get("plan_assume_role_arns") or []),
         "plan_secret_arns": list(payload.get("plan_secret_arns") or []),
         "created_at": now_iso(),

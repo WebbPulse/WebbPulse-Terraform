@@ -69,11 +69,15 @@ function SettingsForm({
     workspace.working_directory ?? ''
   );
   const [autoApply, setAutoApply] = useState(workspace.auto_apply ?? false);
+  const [holdDestroys, setHoldDestroys] = useState(
+    workspace.auto_apply_hold_destroys ?? false
+  );
   const [saved, setSaved] = useState(false);
   const isAdmin = useIsAdmin();
 
   useEffect(() => {
     setAutoApply(workspace.auto_apply ?? false);
+    setHoldDestroys(workspace.auto_apply_hold_destroys ?? false);
     setDescription(workspace.description ?? '');
     setEngine({
       engine: engineOf(workspace),
@@ -92,6 +96,9 @@ function SettingsForm({
         ...(autoApply === (workspace.auto_apply ?? false)
           ? {}
           : { auto_apply: autoApply }),
+        ...(holdDestroys === (workspace.auto_apply_hold_destroys ?? false)
+          ? {}
+          : { auto_apply_hold_destroys: holdDestroys }),
       }),
     queryKey
   );
@@ -186,10 +193,28 @@ function SettingsForm({
           <span>
             <span className="text-text">Auto-apply API, CLI and VCS runs</span>
             <span className="block text-xs text-text-muted">
-              A successful plan with changes applies without a confirmation,
-              unless it destroys resources. Plan-only and pull request runs
-              never apply.
+              A successful plan with changes applies without a confirmation.
+              Plan-only and pull request runs never apply.
               {isAdmin ? '' : ' Only an admin can change this.'}
+            </span>
+          </span>
+        </label>
+        <label className="flex items-start gap-2 text-sm">
+          <input
+            type="checkbox"
+            aria-label="Hold plans that destroy resources"
+            checked={holdDestroys}
+            disabled={!isAdmin}
+            onChange={(event) => {
+              setHoldDestroys(event.target.checked);
+            }}
+            className="mt-0.5 accent-accent"
+          />
+          <span>
+            <span className="text-text">Hold plans that destroy resources</span>
+            <span className="block text-xs text-text-muted">
+              Auto-apply leaves a plan that destroys or replaces anything for a
+              person to confirm. A run started with -auto-approve still applies.
             </span>
           </span>
         </label>

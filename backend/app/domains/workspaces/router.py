@@ -117,6 +117,9 @@ GrantAuthority = Literal["admin", "factory"]
 AUTO_APPLY_FIELD = "auto_apply"
 """The field that lets a plan apply without a confirmation, admin only."""
 
+AUTO_APPLY_HOLD_DESTROYS_FIELD = "auto_apply_hold_destroys"
+"""The field that keeps auto-apply from confirming a plan that destroys anything, admin only."""
+
 router = APIRouter(dependencies=[Depends(run_api_workspace_binding)])
 
 WorkspaceId = Path(min_length=4, max_length=64, pattern=r"^ws-[0-9A-HJKMNP-TV-Z]{26}$")
@@ -398,6 +401,8 @@ def update_workspace(
     `admin`, or a run token holding the factory grant, and is recorded as the
     `workspace.auto_apply_changed` audit event. Turning it on also
     takes the step-up, since it hands every later run's confirmation to the system.
+    Changing `auto_apply_hold_destroys` takes the same authority and is recorded under
+    the same event. Turning it off takes the step-up, since that lets auto-apply destroy.
 
     `global_remote_state` and `remote_state_consumer_ids` decide which other workspaces'
     runs may read this workspace's non-sensitive outputs. Every named consumer has to
@@ -476,6 +481,12 @@ def _authorize_access_changes(current: AuthorizerClaims, changes: dict[str, Any]
     if AUTO_APPLY_FIELD in changes and bool(changes[AUTO_APPLY_FIELD]) != bool(existing.get(AUTO_APPLY_FIELD)):
         _require_admin_or_factory(current)
         if changes[AUTO_APPLY_FIELD]:
+            ensure_recent_auth(current)
+    if AUTO_APPLY_HOLD_DESTROYS_FIELD in changes and bool(changes[AUTO_APPLY_HOLD_DESTROYS_FIELD]) != bool(
+        existing.get(AUTO_APPLY_HOLD_DESTROYS_FIELD)
+    ):
+        _require_admin_or_factory(current)
+        if not changes[AUTO_APPLY_HOLD_DESTROYS_FIELD]:
             ensure_recent_auth(current)
 
 
