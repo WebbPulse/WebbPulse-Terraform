@@ -23,7 +23,9 @@ describe('readRunHistoryPage', () => {
     const page = await readRunHistoryPage(undefined, { signal });
 
     expect(page.items.map((run) => run.run_id)).toEqual(['run-2']);
-    expect(page.nextCursor).toBe('run-2');
+    expect(page.next_cursor).toBe('run-2');
+    expect(page.total).toBeNull();
+    expect(page.total_is_lower_bound).toBe(false);
     expect(apiMock.listRuns).toHaveBeenCalledTimes(1);
     expect(apiMock.listRuns).toHaveBeenCalledWith(
       { limit: RUN_HISTORY_PAGE_SIZE },
@@ -41,7 +43,7 @@ describe('readRunHistoryPage', () => {
     const page = await readRunHistoryPage('run-2', { signal });
 
     expect(page.items.map((run) => run.run_id)).toEqual(['run-1']);
-    expect(page.nextCursor).toBeNull();
+    expect(page.next_cursor).toBeNull();
     expect(apiMock.listRuns).toHaveBeenCalledTimes(1);
     expect(apiMock.listRuns).toHaveBeenCalledWith(
       { limit: RUN_HISTORY_PAGE_SIZE, cursor: 'run-2' },

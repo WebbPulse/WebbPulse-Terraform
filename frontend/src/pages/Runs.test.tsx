@@ -12,15 +12,23 @@ import {
   apiMock,
   resetApiMock,
 } from '../test-helpers/apiMock';
+import { stubListEnd, type ListEndControl } from '../test-helpers/listEnd';
 
 vi.mock('../api/client', () => apiClientModuleMock());
 
 const { Runs } = await import('./Runs');
 
 describe('Runs', () => {
+  let listEnd: ListEndControl;
+
   beforeEach(() => {
+    listEnd = stubListEnd();
     resetApiMock();
     apiMock.listWorkspaces.mockResolvedValue({ items: [aListedWorkspace()] });
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
   });
 
   it('lists every run with its state and plan counts', async () => {
@@ -195,7 +203,7 @@ describe('Runs', () => {
     );
   });
 
-  it('draws the first page after one request and reads the next only on Load more', async () => {
+  it('draws the first page after one request and reads the next as the end of the list nears', async () => {
     apiMock.listRuns
       .mockResolvedValueOnce({
         items: [aRun('applied', { run_id: 'run-2', message: 'Newest run' })],
@@ -211,8 +219,9 @@ describe('Runs', () => {
     expect(await screen.findByText('Newest run')).toBeInTheDocument();
     expect(apiMock.listRuns).toHaveBeenCalledTimes(1);
     expect(screen.queryByText('Older run')).not.toBeInTheDocument();
+    expect(screen.getByText('1+ runs')).toBeInTheDocument();
 
-    await userEvent.click(screen.getByRole('button', { name: 'Load more' }));
+    listEnd.setInView(true);
 
     expect(await screen.findByText('Older run')).toBeInTheDocument();
     expect(screen.getByText('Newest run')).toBeInTheDocument();
@@ -220,9 +229,68 @@ describe('Runs', () => {
     expect(apiMock.listRuns.mock.calls[1]?.[0]).toMatchObject({
       cursor: 'run-2',
     });
+    expect(screen.getByText('2 runs')).toBeInTheDocument();
+    expect(listEnd.watchedCount()).toBe(0);
+  });
+
+  it('keeps the rows after a failed page and reads it again only when asked', async () => {
+    apiMock.listRuns
+      .mockResolvedValueOnce({
+        items: [aRun('applied', { run_id: 'run-2', message: 'Newest run' })],
+        next_cursor: 'run-2',
+      })
+      .mockRejectedValueOnce(new Error('The page did not load.'))
+      .mockResolvedValueOnce({
+        items: [aRun('errored', { run_id: 'run-1', message: 'Older run' })],
+        next_cursor: null,
+      });
+
+    renderWithAuth(<Runs />, signedInAuthClient());
+    expect(await screen.findByText('Newest run')).toBeInTheDocument();
+    listEnd.setInView(true);
+
+    expect(await screen.findByRole('alert')).toBeInTheDocument();
+    expect(screen.getByText('Newest run')).toBeInTheDocument();
+    expect(apiMock.listRuns).toHaveBeenCalledTimes(2);
+
+    await userEvent.click(screen.getByRole('button', { name: 'Try again' }));
+
+    expect(await screen.findByText('Older run')).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(apiMock.listRuns.mock.calls[2]?.[0]).toMatchObject({
+      cursor: 'run-2',
+    });
+  });
+
+  it('does not claim there are no runs when the first page fails', async () => {
+    apiMock.listRuns.mockRejectedValue(new Error('The page did not load.'));
+
+    renderWithAuth(<Runs />, signedInAuthClient());
+
+    expect(await screen.findByRole('alert')).toBeInTheDocument();
+    expect(screen.queryByText('No runs yet.')).not.toBeInTheDocument();
+  });
+
+  it('counts superseded runs as a lower bound while older runs are unread', async () => {
+    apiMock.listRuns.mockResolvedValue({
+      items: [
+        aRun('cancelled', {
+          run_id: 'run-old',
+          plan_only: true,
+          superseded_by: {
+            run_id: 'run-new',
+            sha: '9876543aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+          },
+        }),
+      ],
+      next_cursor: 'run-old',
+    });
+
+    renderWithAuth(<Runs />, signedInAuthClient());
+
     expect(
-      screen.queryByRole('button', { name: 'Load more' })
-    ).not.toBeInTheDocument();
+      await screen.findByRole('button', { name: 'Show superseded runs (1+)' })
+    ).toBeInTheDocument();
   });
 
   describe('refresh', () => {
@@ -254,7 +322,8 @@ describe('Runs', () => {
 
       renderWithAuth(<Runs />, signedInAuthClient());
       expect(await screen.findByText('Newest run')).toBeInTheDocument();
-      await userEvent.click(screen.getByRole('button', { name: 'Load more' }));
+      listEnd.setInView(true);
+      listEnd.setInView(false);
       expect(await screen.findByText('Older run')).toBeInTheDocument();
       expect(apiMock.listRuns).toHaveBeenCalledTimes(2);
 
@@ -275,13 +344,11 @@ describe('Runs', () => {
       expect(rows[2]).toHaveTextContent('Older run');
       const refreshCall = apiMock.listRuns.mock.calls[2]?.[0];
       expect(refreshCall).not.toHaveProperty('cursor');
-      expect(
-        screen.getByRole('button', { name: 'Load more' })
-      ).toBeInTheDocument();
+      expect(screen.getByText('3+ runs')).toBeInTheDocument();
     });
   });
 
-  it('offers no Load more when the first page is the last', async () => {
+  it('watches for no further page when the first is the last', async () => {
     apiMock.listRuns.mockResolvedValue({
       items: [aRun('applied')],
       next_cursor: null,
@@ -290,9 +357,8 @@ describe('Runs', () => {
     renderWithAuth(<Runs />, signedInAuthClient());
 
     await screen.findAllByRole('listitem');
-    expect(
-      screen.queryByRole('button', { name: 'Load more' })
-    ).not.toBeInTheDocument();
+    expect(listEnd.watchedCount()).toBe(0);
+    expect(screen.getByText('1 run')).toBeInTheDocument();
   });
 
   it('offers no superseded toggle when nothing was superseded', async () => {
