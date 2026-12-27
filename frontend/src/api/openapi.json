@@ -11830,7 +11830,7 @@
         ]
       },
       "post": {
-        "description": "Queue a run on `downstream_workspace_id` whenever this workspace applies a change to a watched output.\n\nThe run plans the newest commit of the downstream's tracked branch. While one\ntriggered run is still waiting, later triggers fold into it rather than queue\nanother. A workspace triggers at most 20 others. 422 when the downstream is\nmissing, has no repository and tracked branch, or would close a cycle; 409 when\nthe pair already exists or the cap is reached.",
+        "description": "Queue a run on `downstream_workspace_id` whenever this workspace applies a change to a watched output.\n\nThe run plans the newest commit of the downstream's tracked branch. While one\ntriggered run is still waiting, later triggers fold into it rather than queue\nanother. A workspace triggers at most 20 others. 422 when the downstream is\nmissing, has no repository and tracked branch, or would close a cycle; 409 when\nthe pair already exists or the cap is reached. Needs `runs:write`, or a run's API\ntoken holding the factory grant.",
         "operationId": "create_run_trigger_api_v1_workspaces__workspace_id__run_triggers_post",
         "parameters": [
           {
@@ -12006,7 +12006,7 @@
         ]
       },
       "patch": {
-        "description": "Replace the trigger's watched outputs; `null` fires it on any output change.",
+        "description": "Replace the trigger's watched outputs; `null` fires it on any output change.\n\nNeeds `runs:write`, or a run's API token holding the factory grant.",
         "operationId": "update_run_trigger_api_v1_workspaces__workspace_id__run_triggers__trigger_id__patch",
         "parameters": [
           {

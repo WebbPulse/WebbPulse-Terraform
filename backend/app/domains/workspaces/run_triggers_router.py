@@ -4,23 +4,29 @@ The path's workspace is the upstream. Reading needs `workspaces:read`. Every cha
 needs `workspaces:write` and a login within the step-up window, since a trigger
 lets one workspace's applies start runs, and with auto-apply applies, on another.
 Creating or editing one also needs `runs:write`, because it decides when runs start.
-A run's API token reaches only its own workspace on both ends, unless it holds the
-factory grant.
+A run's API token never holds `runs:write`; on these two routes alone, a run token
+holding the factory grant stands in for it, so the factory configuration can declare
+triggers without its runs gaining the power to queue or control runs directly. A run's
+API token reaches only its own workspace on both ends, unless it holds the factory grant.
 """
 
 from __future__ import annotations
 
 import logging
-from typing import Annotated, Any
+from typing import Annotated, Any, Final, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Request, status
 from webbpulse.identity.claims import AuthorizerClaims
+from webbpulse.identity.scopes import FORBIDDEN_ERROR_CODE, claims_scopes
+from webbpulse.messages import forbidden
 
 from app.common.core.auth import (
     RUNS_WRITE,
     WORKSPACES_READ,
     WORKSPACES_WRITE,
     ensure_run_api_reach,
+    holds_factory_grant,
+    is_run_api_claims,
     run_api_workspace_binding,
     scopes,
     sudo,
@@ -55,7 +61,54 @@ LIMIT_CODE = "RUN_TRIGGER_LIMIT"
 CONFLICT_CODE = "RUN_TRIGGER_CONFLICT"
 """409: concurrent edits kept changing the workspace, so the trigger was not added."""
 
+TriggerAuthority = Literal["runs:write", "factory"]
+"""How a trigger change was authorized: the caller's own `runs:write`, or the factory grant."""
+
+FACTORY_AUTHORITY: Final[TriggerAuthority] = "factory"
+RUNS_WRITE_AUTHORITY: Final[TriggerAuthority] = "runs:write"
+
 _log = logging.getLogger(__name__)
+
+
+def trigger_authority(current: AuthorizerClaims) -> TriggerAuthority | None:
+    """Which authority lets the caller decide when runs start, or None when it holds neither.
+
+    Args:
+        current: The request's verified claims.
+
+    Returns:
+        `"runs:write"` for a caller holding that scope, `"factory"` for a run's API token
+        that holds the factory grant right now, and None for anyone else.
+    """
+    if RUNS_WRITE in claims_scopes(current):
+        return RUNS_WRITE_AUTHORITY
+    if is_run_api_claims(current) and holds_factory_grant(current):
+        return FACTORY_AUTHORITY
+    return None
+
+
+async def require_trigger_authority(
+    current: Annotated[AuthorizerClaims, Depends(auth_claims)],
+) -> TriggerAuthority:
+    """Refuse a caller that may not decide when runs start, with the same 403 a missing scope gets.
+
+    Args:
+        current: The request's verified claims.
+
+    Returns:
+        The authority the change is made under.
+
+    Raises:
+        HTTPException: 403 `INSUFFICIENT_SCOPE` when the caller holds neither `runs:write`
+            nor, as a run's API token, the factory grant.
+    """
+    authority = trigger_authority(current)
+    if authority is None:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={"message": forbidden(), "error_code": FORBIDDEN_ERROR_CODE},
+        )
+    return authority
 
 
 def _no_workspace() -> HTTPException:
@@ -78,8 +131,22 @@ def _render(trigger: StoredRunTrigger) -> dict[str, Any]:
     return dict(trigger)
 
 
-def _record_change(current: AuthorizerClaims, action: str, workspace_id: str, trigger_id: str) -> None:
-    """Log one trigger change with who made it."""
+def _record_change(
+    current: AuthorizerClaims,
+    action: str,
+    workspace_id: str,
+    trigger_id: str,
+    authority: TriggerAuthority | None = None,
+) -> None:
+    """Log one trigger change with who made it and, for a create or an update, under which authority.
+
+    Args:
+        current: The verified claims of the caller.
+        action: `create`, `update` or `delete`.
+        workspace_id: The upstream workspace.
+        trigger_id: The trigger changed.
+        authority: The authority a create or an update was made under.
+    """
     _log.info(
         "Changed a run trigger.",
         extra={
@@ -88,6 +155,7 @@ def _record_change(current: AuthorizerClaims, action: str, workspace_id: str, tr
             "workspace_id": workspace_id,
             "trigger_id": trigger_id,
             "actor": str(current.get("sub", "") or ""),
+            "authority": authority,
         },
     )
 
@@ -110,7 +178,7 @@ def list_run_triggers(workspace_id: str = WorkspaceId) -> dict[str, Any]:
     "/workspaces/{workspace_id}/run-triggers",
     response_model=RunTrigger,
     status_code=status.HTTP_201_CREATED,
-    dependencies=[Depends(sudo(WORKSPACES_WRITE)), Depends(scopes(RUNS_WRITE))],
+    dependencies=[Depends(sudo(WORKSPACES_WRITE))],
 )
 def create_run_trigger(
     payload: RunTriggerCreate,
@@ -118,6 +186,7 @@ def create_run_trigger(
     *,
     workspace_id: str = WorkspaceId,
     current: Annotated[AuthorizerClaims, Depends(auth_claims)],
+    authority: Annotated[TriggerAuthority, Depends(require_trigger_authority)],
 ) -> dict[str, Any]:
     """Queue a run on `downstream_workspace_id` whenever this workspace applies a change to a watched output.
 
@@ -125,7 +194,8 @@ def create_run_trigger(
     triggered run is still waiting, later triggers fold into it rather than queue
     another. A workspace triggers at most 20 others. 422 when the downstream is
     missing, has no repository and tracked branch, or would close a cycle; 409 when
-    the pair already exists or the cap is reached.
+    the pair already exists or the cap is reached. Needs `runs:write`, or a run's API
+    token holding the factory grant.
     """
     ensure_run_api_reach(request, payload.downstream_workspace_id)
     try:
@@ -145,7 +215,7 @@ def create_run_trigger(
     except store.RunTriggerConflictError as error:
         message = "The workspace changed while the trigger was being added. Try again."
         raise _refused(status.HTTP_409_CONFLICT, message, CONFLICT_CODE) from error
-    _record_change(current, "create", workspace_id, created["trigger_id"])
+    _record_change(current, "create", workspace_id, created["trigger_id"], authority)
     return _render(created)
 
 
@@ -167,7 +237,7 @@ def get_run_trigger(workspace_id: str = WorkspaceId, trigger_id: str = RunTrigge
 @router.patch(
     "/workspaces/{workspace_id}/run-triggers/{trigger_id}",
     response_model=RunTrigger,
-    dependencies=[Depends(sudo(WORKSPACES_WRITE)), Depends(scopes(RUNS_WRITE))],
+    dependencies=[Depends(sudo(WORKSPACES_WRITE))],
 )
 def update_run_trigger(
     payload: RunTriggerUpdate,
@@ -175,15 +245,19 @@ def update_run_trigger(
     workspace_id: str = WorkspaceId,
     trigger_id: str = RunTriggerId,
     current: Annotated[AuthorizerClaims, Depends(auth_claims)],
+    authority: Annotated[TriggerAuthority, Depends(require_trigger_authority)],
 ) -> dict[str, Any]:
-    """Replace the trigger's watched outputs; `null` fires it on any output change."""
+    """Replace the trigger's watched outputs; `null` fires it on any output change.
+
+    Needs `runs:write`, or a run's API token holding the factory grant.
+    """
     try:
         updated = store.update_run_trigger(workspace_id, trigger_id, payload.watched_outputs)
     except WorkspaceNotFoundError as error:
         raise _no_workspace() from error
     except store.RunTriggerNotFoundError as error:
         raise _no_trigger() from error
-    _record_change(current, "update", workspace_id, trigger_id)
+    _record_change(current, "update", workspace_id, trigger_id, authority)
     return _render(updated)
 
 
