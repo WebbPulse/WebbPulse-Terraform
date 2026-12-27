@@ -7,7 +7,11 @@ export interface ThemeToggleProps {
   className?: string;
 }
 
-/** A button that switches the theme, naming the theme it switches to. */
+/**
+ * A button that switches the theme, naming the theme it switches to.
+ *
+ * @returns A button that switches the theme, naming the theme it switches to.
+ */
 export function ThemeToggle({
   className = '',
 }: ThemeToggleProps): React.ReactElement {
@@ -28,7 +32,11 @@ export function ThemeToggle({
   );
 }
 
-/** The glyph shown while dark, standing for the light theme it switches to. */
+/**
+ * The glyph shown while dark, standing for the light theme it switches to.
+ *
+ * @returns The glyph shown while dark, standing for the light theme it switches to.
+ */
 function SunIcon(): React.ReactElement {
   return (
     <svg viewBox="0 0 16 16" aria-hidden="true" className="size-4" fill="none">
@@ -43,7 +51,11 @@ function SunIcon(): React.ReactElement {
   );
 }
 
-/** The glyph shown while light, standing for the dark theme it switches to. */
+/**
+ * The glyph shown while light, standing for the dark theme it switches to.
+ *
+ * @returns The glyph shown while light, standing for the dark theme it switches to.
+ */
 function MoonIcon(): React.ReactElement {
   return (
     <svg viewBox="0 0 16 16" aria-hidden="true" className="size-4" fill="none">

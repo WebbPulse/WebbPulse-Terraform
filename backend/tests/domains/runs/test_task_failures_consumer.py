@@ -323,6 +323,46 @@ def test_a_runner_that_stops_unreported_fails_its_phase(events_client, recorded,
     ]
 
 
+def test_a_runner_killed_for_memory_says_why_on_the_run(events_client, recorded, created_run):
+    """A runner that dies without logging still leaves its stopped reason and exit code on the run."""
+    recorded()
+    run_id = created_run["run_id"]
+    reason = "OutOfMemoryError: Container killed due to memory usage"
+
+    post_batch(
+        events_client,
+        message(
+            run_id,
+            stop_code="EssentialContainerExited",
+            stopped_reason=reason,
+            containers=[{"name": "runner", "exitCode": 137}],
+        ),
+    )
+
+    assert runs_service.get_run(run_id)["error"] == f"The run failed with RunnerStopped: {reason}; runner exited 137"
+
+
+def test_a_task_that_never_started_says_why_on_the_run(events_client, recorded, created_run):
+    """A failed start leaves the ECS reason on the run, since no runner ran to log anything."""
+    recorded()
+    run_id = created_run["run_id"]
+
+    post_batch(events_client, message(run_id))
+
+    assert runs_service.get_run(run_id)["error"] == f"The run failed with TaskFailedToStart: {STOPPED_REASON}"
+
+
+@pytest.mark.parametrize("code", ["TaskTimedOut", "TaskDoesNotExist"])
+def test_a_stop_whose_token_was_consumed_leaves_the_run_error_alone(events_client, recorded, created_run, code):
+    """When the runner already reported, its own account of the failure is the one the run keeps."""
+    recorded(code)
+    run_id = created_run["run_id"]
+
+    post_batch(events_client, message(run_id))
+
+    assert not runs_service.get_run(run_id).get("error")
+
+
 def test_a_cause_longer_than_step_functions_accepts_is_truncated(events_client, recorded, created_run):
     """An unusually long stopped reason must not fail the call that fails the run."""
     client = recorded()

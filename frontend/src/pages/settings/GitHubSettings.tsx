@@ -52,7 +52,11 @@ const EVENT_LABELS: Readonly<Record<string, string>> = {
 /** Who owns a new App: an organization, or the signed-in GitHub account. */
 type Owner = 'organization' | 'personal';
 
-/** The GitHub settings page. */
+/**
+ * The GitHub settings page.
+ *
+ * @returns The GitHub settings page.
+ */
 export function GitHubSettings(): React.ReactElement {
   const auth = useQueryAuth();
   const app = usePolledQuery(({ signal }) => api.getGitHubApp({ signal }), {
@@ -91,7 +95,11 @@ export function GitHubSettings(): React.ReactElement {
   );
 }
 
-/** A bordered section with a heading. */
+/**
+ * A bordered section with a heading.
+ *
+ * @returns A bordered section with a heading.
+ */
 function Section({
   title,
   description,
@@ -122,7 +130,11 @@ function Section({
   );
 }
 
-/** The create step, shown while no App is configured. */
+/**
+ * The create step, shown while no App is configured.
+ *
+ * @returns The create step, shown while no App is configured.
+ */
 function CreateApp({ app }: { app: GitHubAppStatus }): React.ReactElement {
   const [owner, setOwner] = useState<Owner>('organization');
   const [organization, setOrganization] = useState(DEFAULT_ORGANIZATION);
@@ -215,7 +227,11 @@ function CreateApp({ app }: { app: GitHubAppStatus }): React.ReactElement {
   );
 }
 
-/** One owner choice: a radio with its label and a line under it. */
+/**
+ * One owner choice: a radio with its label and a line under it.
+ *
+ * @returns One owner choice: a radio with its label and a line under it.
+ */
 function OwnerOption({
   value,
   current,
@@ -256,7 +272,11 @@ function OwnerOption({
   );
 }
 
-/** The configured App, with its links and the logo step. */
+/**
+ * The configured App, with its links and the logo step.
+ *
+ * @returns The configured App, with its links and the logo step.
+ */
 function AppSummary({ app }: { app: GitHubAppStatus }): React.ReactElement {
   const [logoOpen, setLogoOpen] = useState(false);
   return (
@@ -325,7 +345,11 @@ function AppSummary({ app }: { app: GitHubAppStatus }): React.ReactElement {
   );
 }
 
-/** The App's webhook: one click points it at this API and sets its signing secret. */
+/**
+ * The App's webhook: one click points it at this API and sets its signing secret.
+ *
+ * @returns The App's webhook: one click points it at this API and sets its signing secret.
+ */
 function Webhook({ app }: { app: GitHubAppStatus }): React.ReactElement {
   const [synced, setSynced] = useState<WebhookConfig | null>(null);
   const sync = useMutationWithRefetch(
@@ -443,7 +467,11 @@ function Webhook({ app }: { app: GitHubAppStatus }): React.ReactElement {
   );
 }
 
-/** The install button and the installations table. */
+/**
+ * The install button and the installations table.
+ *
+ * @returns The install button and the installations table.
+ */
 function Installations({ app }: { app: GitHubAppStatus }): React.ReactElement {
   const auth = useQueryAuth();
   const [removing, setRemoving] = useState<Installation | null>(null);
@@ -655,7 +683,11 @@ function Installations({ app }: { app: GitHubAppStatus }): React.ReactElement {
   );
 }
 
-/** One installation's repositories behind a disclosure, loaded only once opened. */
+/**
+ * One installation's repositories behind a disclosure, loaded only once opened.
+ *
+ * @returns One installation's repositories behind a disclosure, loaded only once opened.
+ */
 function RepositoriesToggle({
   installation,
 }: {

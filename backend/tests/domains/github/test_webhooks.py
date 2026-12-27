@@ -235,6 +235,38 @@ def test_an_edit_that_keeps_the_base_queues_nothing(client, queue, changes):
     assert queued(queue) == []
 
 
+def test_a_native_stack_carries_its_stack_base():
+    """A pull request in a native stack carries the branch the whole stack targets."""
+    payload = pull_request()
+    payload["pull_request"]["base"]["ref"] = "tw/stack-01"
+    payload["pull_request"]["stack"] = {"number": 3, "position": 2, "size": 3, "base": {"ref": "main", "sha": BEFORE}}
+    message = delivery_message("pull_request", "d-1", payload)
+    assert message is not None
+    assert message["base_branch"] == "tw/stack-01"
+    assert message["stack_base"] == "main"
+    assert message["base_changed"] is False
+
+
+@pytest.mark.parametrize("stack", [None, {}, {"base": None}, {"base": {"ref": ""}}, "main"])
+def test_a_pull_request_outside_a_stack_has_no_stack_base(stack):
+    """No stack, or one without a base branch, carries no `stack_base`."""
+    payload = pull_request()
+    payload["pull_request"]["stack"] = stack
+    message = delivery_message("pull_request", "d-1", payload)
+    assert message is not None
+    assert message["stack_base"] is None
+
+
+def test_joining_a_stack_is_queued_as_a_base_change(client, queue):
+    """The `stacked` action re-plans the pull request against its stack's base, like a retarget."""
+    payload = pull_request(action="stacked")
+    payload["pull_request"]["stack"] = {"base": {"ref": "staging"}}
+    assert send(client, "pull_request", payload).status_code == 202
+    [message] = queued(queue)
+    assert message["base_changed"] is True
+    assert message["stack_base"] == "staging"
+
+
 def test_an_ordinary_pull_request_is_not_a_base_change():
     """Opening a pull request is not marked as a base change."""
     message = delivery_message("pull_request", "d-1", pull_request())
@@ -319,12 +351,20 @@ def test_a_semver_tag_push_goes_to_the_registry_queue(client, queue, registry_qu
     assert parse_tag_message({"body": json.dumps(message)})["version"] == "1.2.3"
 
 
+def test_a_tag_ref_with_a_trailing_newline_is_not_queued(client, queue, registry_queue):
+    """`$` would let `refs/tags/v1.2.3\\n` through; the whole ref must be the tag."""
+    response = send(client, "push", push(ref="refs/tags/v1.2.3\n", head_commit={"id": SHA}))
+    assert response.status_code == 202
+    assert queued(registry_queue) == []
+    assert queued(queue) == []
+
+
 @pytest.mark.parametrize(
     ("ref", "version"),
-    [("refs/tags/1.0.0", "1.0.0"), ("refs/tags/v2.0.0-rc.1", "2.0.0-rc.1"), ("refs/tags/v0.10.3", "0.10.3")],
+    [("refs/tags/v1.0.0", "1.0.0"), ("refs/tags/v2.0.0-rc.1", "2.0.0-rc.1"), ("refs/tags/v0.10.3", "0.10.3")],
 )
-def test_version_tags_with_and_without_the_v_publish(ref, version):
-    """`vX.Y.Z` and `X.Y.Z` both name a version, prereleases included."""
+def test_v_prefixed_version_tags_publish(ref, version):
+    """`vX.Y.Z` names a version, prereleases included."""
     message = tag_message("push", "d-1", push(ref=ref))
     assert message is not None
     assert message["version"] == version
@@ -332,10 +372,19 @@ def test_version_tags_with_and_without_the_v_publish(ref, version):
 
 @pytest.mark.parametrize(
     "ref",
-    ["refs/tags/release-1", "refs/tags/v1.0", "refs/tags/v01.0.0", "refs/tags/latest", "refs/heads/v1.0.0"],
+    [
+        "refs/tags/release-1",
+        "refs/tags/v1.0",
+        "refs/tags/v01.0.0",
+        "refs/tags/latest",
+        "refs/heads/v1.0.0",
+        "refs/tags/2.99.0",
+        "refs/tags/1.0.0-rc.1",
+        "refs/tags/v1.0.0\n",
+    ],
 )
 def test_other_refs_are_not_versions(ref):
-    """Anything but a semantic version tag publishes nothing."""
+    """Anything but a `v`-prefixed semantic version tag publishes nothing, a bare `X.Y.Z` included."""
     assert tag_message("push", "d-1", push(ref=ref)) is None
 
 

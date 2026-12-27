@@ -10,7 +10,7 @@ parsing or handler runs. With no secret configured every delivery is refused wit
 A verified delivery the bridge acts on becomes one compact message, built from the
 signed payload alone. A branch push or a pull request goes to the webhooks queue
 through `delivery_message`, and the runs function reads it back with
-`parse_message`. A push of a semantic version tag goes to the registry's ingest
+`parse_message`. A push of a `v`-prefixed semantic version tag goes to the registry's ingest
 queue through `tag_message`, and the registry function reads it back with
 `parse_tag_message`; a published release goes the same way through
 `release_message` and `parse_release_message`. Both sides live here so the functions share the shape without
@@ -89,6 +89,10 @@ EDITED: Final = "edited"
 """The pull request action GitHub sends for a title, body or base branch change. Only a
 base branch change is acted on, since it changes which workspaces plan the pull request."""
 
+STACKED: Final = "stacked"
+"""The pull request action GitHub sends when a pull request joins a native stack. It is
+acted on like a base branch change, since the stack's base then decides what plans it."""
+
 ZERO_SHA: Final = "0" * 40
 
 MAX_DELIVERY_AGE: Final = timedelta(days=3)
@@ -109,6 +113,10 @@ _BRANCH_REF = re.compile(r"^refs/heads/(?P<branch>.+)$")
 _SEMVER_TAG_REF = re.compile(
     r"^refs/tags/(?P<tag>v?(?P<version>(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)"
     r"(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?))$"
+)
+_MODULE_TAG_REF = re.compile(
+    r"^refs/tags/(?P<tag>v(?P<version>(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)"
+    r"(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?))\Z"
 )
 _DELIVERY = re.compile(r"^[A-Za-z0-9-]{1,64}$")
 _SHA = re.compile(r"^[0-9a-f]{40}$")
@@ -169,8 +177,10 @@ def delivery_message(event: str, delivery: str, payload: Mapping[str, Any]) -> d
 
     A branch push that deleted nothing, and a pull request opened, reopened, pushed
     to or moved to another base branch from a branch of the same repository, are acted
-    on. A base branch change is marked `base_changed`, so the consumer also retires the
-    checks of workspaces the new base no longer plans; a title or body edit is ignored.
+    on. A base branch change, or joining a native stack, is marked `base_changed`, so the
+    consumer also retires the checks of workspaces the new base no longer plans; a title
+    or body edit is ignored. A pull request in a native stack carries the branch the whole
+    stack targets as `stack_base`.
     A pull request from a fork is ignored, because its speculative plan would run fork
     code under the workspace's run role. A re-run of one of the App's checks is queued
     as its pull request's message, through `rerun_message`.
@@ -198,7 +208,7 @@ def delivery_message(event: str, delivery: str, payload: Mapping[str, Any]) -> d
 
 def _pull_request_message(delivery: str, base: Mapping[str, Any], payload: Mapping[str, Any]) -> dict[str, Any] | None:
     """The queued message for a pull request delivery, or `None` when the bridge ignores it."""
-    base_changed = _base_changed(payload)
+    base_changed = _base_changed(payload) or str(payload.get("action")) == STACKED
     if str(payload.get("action")) not in PULL_REQUEST_ACTIONS and not base_changed:
         return None
     pull = payload.get("pull_request") or {}
@@ -221,7 +231,19 @@ def _pull_request_message(delivery: str, base: Mapping[str, Any], payload: Mappi
         "base_branch": str(base_ref.get("ref") or "") or None,
         "default_branch": str((payload.get("repository") or {}).get("default_branch") or "") or None,
         "base_changed": base_changed,
+        "stack_base": _stack_base(pull),
     }
+
+
+def _stack_base(pull: Mapping[str, Any]) -> str | None:
+    """The branch a native stack targets as a whole, from `pull_request.stack.base.ref`, or `None` outside one."""
+    stack = pull.get("stack")
+    if not isinstance(stack, Mapping):
+        return None
+    base = stack.get("base")
+    if not isinstance(base, Mapping):
+        return None
+    return str(base.get("ref") or "") or None
 
 
 def _rerun_check(event: str, check: Mapping[str, Any]) -> tuple[str, str | None] | None:
@@ -363,22 +385,49 @@ def is_stale(event: str, payload: Mapping[str, Any], now: datetime | None = None
 
 
 def semver_version(tag: str) -> str | None:
-    """The version a `vX.Y.Z` or `X.Y.Z` tag name publishes, or `None` for any other tag."""
+    """The version a `vX.Y.Z` or `X.Y.Z` tag name names, or `None` for any other tag.
+
+    The provider registry's reading of a release tag. A module version publishes only
+    from a `v`-prefixed tag, which `module_tag_version` reads.
+
+    Args:
+        tag: The tag name, without `refs/tags/`.
+
+    Returns:
+        The version without any `v`, or `None` when the tag is not a semantic version.
+    """
     match = _SEMVER_TAG_REF.match(f"refs/tags/{tag}")
     return match.group("version") if match else None
 
 
-def tag_message(event: str, delivery: str, payload: Mapping[str, Any]) -> dict[str, Any] | None:
-    """The registry message for a push of a semantic version tag, or `None` for anything else.
+def module_tag_version(tag: str) -> str | None:
+    """The module version a `vX.Y.Z` tag name publishes, or `None` for any other tag.
 
-    `vX.Y.Z` and `X.Y.Z` both publish, a prerelease suffix included. A deleted tag
+    A bare `X.Y.Z` names no module version, so a tag outside the `v` namespace the tag
+    ruleset protects cannot publish one.
+
+    Args:
+        tag: The tag name, without `refs/tags/`.
+
+    Returns:
+        The version without its `v`, or `None` when the tag is not a `v`-prefixed
+        semantic version.
+    """
+    match = _MODULE_TAG_REF.fullmatch(f"refs/tags/{tag}")
+    return match.group("version") if match else None
+
+
+def tag_message(event: str, delivery: str, payload: Mapping[str, Any]) -> dict[str, Any] | None:
+    """The registry message for a push of a `v`-prefixed semantic version tag, or `None` for anything else.
+
+    `vX.Y.Z` publishes, a prerelease suffix included; a bare `X.Y.Z` does not. A deleted tag
     publishes nothing and unpublishes nothing, and any other tag is ignored. The
     commit is the push's head commit, since for an annotated tag `after` names the
     tag object rather than the commit it points at.
     """
     if event != PUSH or not _DELIVERY.match(delivery) or payload.get("deleted"):
         return None
-    match = _SEMVER_TAG_REF.match(str(payload.get("ref") or ""))
+    match = _MODULE_TAG_REF.fullmatch(str(payload.get("ref") or ""))
     if match is None:
         return None
     base = _repository(payload)
@@ -521,11 +570,13 @@ __all__ = [
     "REREQUESTED",
     "RERUN_EVENTS",
     "SIGNATURE_HEADER",
+    "STACKED",
     "TAG_KIND",
     "WEBHOOK_KIND",
     "WEBHOOK_PATH",
     "MalformedDeliveryError",
     "delivery_message",
+    "module_tag_version",
     "parse_message",
     "parse_release_message",
     "parse_tag_message",

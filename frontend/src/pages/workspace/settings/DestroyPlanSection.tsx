@@ -10,7 +10,11 @@ import { ErrorNotice, INPUT_CLASS, runPath } from '../../../components';
 import { useWorkspace } from '../../workspaceContext';
 import { latestUploaded } from './latestUploaded';
 
-/** Queues a destroy plan against the workspace's newest configuration. */
+/**
+ * Queues a destroy plan against the workspace's newest configuration.
+ *
+ * @returns The destroy plan section.
+ */
 export function DestroyPlanSection(): React.ReactElement {
   const { workspace, versions } = useWorkspace();
   const [confirming, setConfirming] = useState(false);
@@ -65,7 +69,11 @@ export function DestroyPlanSection(): React.ReactElement {
   );
 }
 
-/** The confirmation form: the name typed back, then the destroy run. */
+/**
+ * The confirmation form: the name typed back, then the destroy run.
+ *
+ * @returns The confirmation form: the name typed back, then the destroy run.
+ */
 function DestroyForm({
   name,
   workspaceId,

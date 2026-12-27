@@ -194,6 +194,10 @@ def parse_body(record: Mapping[str, Any]) -> tuple[str, str, str, str, str]:
 def handle_record(record: Mapping[str, Any], *, settings: Settings | None = None) -> None:
     """Fail one run whose phase task stopped while its run was still in that phase.
 
+    A stop that fails the phase also writes its stopped reason and exit codes onto
+    the run's error, since a runner killed for memory or never started logs nothing
+    that could say why.
+
     A stop this consumer has no business acting on is logged and dropped rather than
     retried: retrying would park a perfectly ordinary task stop on the dead letter
     queue every time a run finishes normally. A stop for a run that no longer exists
@@ -224,6 +228,8 @@ def handle_record(record: Mapping[str, Any], *, settings: Settings | None = None
             expected_status=PHASE_STATUSES[phase],
             settings=settings,
         )
+        if sent:
+            service.explain_runner_failure(run_id, error, cause, settings=settings)
     except service.RunNotFoundError:
         _log.info(
             "Ignoring a phase task stop for a run that no longer exists.",

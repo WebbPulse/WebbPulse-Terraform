@@ -831,4 +831,173 @@ describe('RunDetail', () => {
     await screen.findByTestId('run-state-badge');
     expect(screen.queryByTestId('run-source')).not.toBeInTheDocument();
   });
+
+  describe('a failed run with diagnostics', () => {
+    /** An errored plan whose engine reported two errors. */
+    function aFailedRun(): Run {
+      const run: Run = {
+        ...aRun('errored', {
+          error: 'The run failed with PlanFailed',
+          changes: null,
+        }),
+        diagnostics: [
+          {
+            phase: 'plan',
+            summary: 'Invalid reference',
+            detail:
+              'A reference to a resource type must be followed by\nat least one attribute access.',
+            address: 'aws_s3_bucket.logs',
+            filename: 'main.tf',
+            line: 12,
+            log_line: 5,
+          },
+          {
+            phase: 'plan',
+            summary: 'Unsupported argument',
+            detail: '',
+            address: null,
+            filename: null,
+            line: null,
+            log_line: 9,
+          },
+        ],
+      };
+      return run;
+    }
+
+    it('names the first error in the banner rather than PlanFailed', async () => {
+      apiMock.getRun.mockResolvedValue(aFailedRun());
+
+      renderRun();
+
+      const banner = await screen.findByText('Invalid reference and 1 more');
+      expect(banner.closest('[role="alert"]')).not.toBeNull();
+      expect(screen.queryByText(/PlanFailed/)).not.toBeInTheDocument();
+    });
+
+    it('lists a card per error above the tabs with its address and file:line', async () => {
+      apiMock.getRun.mockResolvedValue(aFailedRun());
+
+      renderRun();
+
+      const panel = await screen.findByTestId('run-error-panel');
+      expect(
+        within(panel).getByRole('heading', {
+          name: 'The engine reported 2 errors',
+        })
+      ).toBeInTheDocument();
+      const cards = within(panel).getAllByTestId('run-diagnostic');
+      expect(cards).toHaveLength(2);
+      const [first, second] = cards;
+      if (first === undefined || second === undefined) {
+        throw new Error('Expected two cards.');
+      }
+      expect(
+        within(first).getByTestId('run-diagnostic-address')
+      ).toHaveTextContent('aws_s3_bucket.logs');
+      expect(
+        within(first).getByTestId('run-diagnostic-location')
+      ).toHaveTextContent('main.tf:12');
+      expect(
+        within(first).getByTestId('run-diagnostic-detail')
+      ).toHaveTextContent('at least one attribute access.');
+      expect(
+        within(second).queryByTestId('run-diagnostic-location')
+      ).not.toBeInTheDocument();
+      expect(precedes(panel, screen.getByRole('tab', { name: 'Plan' }))).toBe(
+        true
+      );
+      expect(screen.getByTestId('plan-pending')).toHaveTextContent(
+        'The errors above say why it stopped'
+      );
+    });
+
+    it('opens the raw log on the error line, loading pages until it arrives', async () => {
+      apiMock.getRun.mockResolvedValue(aFailedRun());
+      const page = (
+        first: number,
+        next: string
+      ): {
+        run_id: string;
+        phase: 'plan';
+        events: { timestamp: number; message: string }[];
+        next_after: string;
+      } => ({
+        run_id: 'run-1',
+        phase: 'plan',
+        events: [0, 1, 2].map((offset) => ({
+          timestamp: first + offset,
+          message: `line ${String(first + offset)}`,
+        })),
+        next_after: next,
+      });
+      apiMock.getRunLogs.mockImplementation(
+        (_runId: string, query: { after?: string | null }) => {
+          if (query.after === 'tok-2') {
+            return Promise.resolve({
+              run_id: 'run-1',
+              phase: 'plan',
+              events: [],
+              next_after: 'tok-2',
+            });
+          }
+          return Promise.resolve(
+            query.after === 'tok-1' ? page(4, 'tok-2') : page(1, 'tok-1')
+          );
+        }
+      );
+
+      renderRun();
+
+      const [firstCard] = await screen.findAllByTestId('run-diagnostic');
+      if (firstCard === undefined) {
+        throw new Error('Expected a card.');
+      }
+      await userEvent.click(
+        within(firstCard).getByRole('button', {
+          name: 'Jump to raw log line 5',
+        })
+      );
+
+      expect(screen.getByRole('tab', { name: 'Raw log' })).toHaveAttribute(
+        'aria-selected',
+        'true'
+      );
+      expect(screen.getByTestId('run-log-phases')).toHaveAttribute(
+        'data-phase',
+        'plan'
+      );
+      await waitFor(() => {
+        expect(document.getElementById('run-log-plan-line-5')).toHaveAttribute(
+          'data-highlighted',
+          'true'
+        );
+      });
+      expect(document.getElementById('run-log-plan-line-5')).toHaveTextContent(
+        'line 5'
+      );
+      expect(
+        document.getElementById('run-log-plan-line-4')
+      ).not.toHaveAttribute('data-highlighted');
+    });
+  });
+
+  it('keeps showing the run error when the run carries no diagnostics', async () => {
+    apiMock.getRun.mockResolvedValue(
+      aRun('errored', {
+        error: 'The runner stopped: OutOfMemory',
+        changes: null,
+      })
+    );
+
+    renderRun();
+
+    expect(
+      await screen.findByText('The runner stopped: OutOfMemory')
+    ).toBeInTheDocument();
+    expect(screen.queryByTestId('run-error-panel')).not.toBeInTheDocument();
+    expect(screen.getByTestId('plan-pending')).toHaveTextContent(
+      'This run has no finished plan to show. The raw log has what the engine printed.'
+    );
+  });
 });

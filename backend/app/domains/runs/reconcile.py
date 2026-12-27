@@ -123,13 +123,17 @@ def unreported_runs(*, now: datetime, settings: Settings, limit: int = MAX_RUNS_
         Up to `limit` run ids created within `CREATED_WITHIN` of `now`.
     """
     key = Key("collection").eq(RUNS_COLLECTION) & Key("run_id").gte(run_id_floor(now - CREATED_WITHIN))
-    items = repositories.runs(settings).iter_query(
-        key,
-        index_name=RUNS_BY_RECENCY_INDEX,
-        filter_expression=unreported_filter(now - SETTLE_GRACE),
+    table = repositories.runs(settings)
+    items = table.iter_all(
+        table.query_pages(
+            key,
+            index_name=RUNS_BY_RECENCY_INDEX,
+            filter_expression=unreported_filter(now - SETTLE_GRACE),
+            page_size=QUERY_PAGE_SIZE,
+            projection="run_id",
+        ),
+        reason="cleanup-sweep",
         max_items=limit,
-        page_size=QUERY_PAGE_SIZE,
-        projection="run_id",
     )
     return [str(item["run_id"]) for item in items]
 

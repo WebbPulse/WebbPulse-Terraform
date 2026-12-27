@@ -22,6 +22,8 @@ from app.common.core.auth import (
 from app.common.db import repositories
 from app.domains.runs import api_credentials
 from app.domains.runs import service as runs_service
+from app.domains.workspaces import service as workspaces_service
+from app.domains.workspaces.router import ORGANIZATION_ID_UNSET_CODE
 from tests.conftest import WORKSPACE_PAYLOAD, runner_token
 
 BASE = "/api/v1/runs"
@@ -32,6 +34,7 @@ PLAN_SCOPES = ["workspaces:read", "variables:read", "registry:read"]
 ORG = "/api/v2/organizations/WebbPulse"
 NEW_ROLE = "arn:aws:iam::870550636948:role/webbpulse-terraform-test-other"
 READER = "arn:aws:iam::488386929690:role/WebbPulse-Terraform-Route53-Reader"
+ORGANIZATION_READER = "arn:aws:iam::*:role/WebbPulse-Terraform-Route53-Reader"
 PLAN_SECRET = "arn:aws:secretsmanager:us-west-2:870550636948:secret:example-prod/app-*"  # noqa: S105
 
 
@@ -473,3 +476,244 @@ def test_a_run_token_cannot_reach_another_workspaces_runs_over_v2(
     for response in (created, listed):
         assert response.status_code == 403, response.text
         assert response.json()["errors"][0]["code"] == RUN_TOKEN_WORKSPACE_BOUND_CODE
+
+
+READ_GRANT = ["workspaces:read"]
+
+
+def _grant_events(action):
+    """The audit events recorded under `action`."""
+    return audit.store().list_events(audit.AUDIT_TENANT, AuditQuery(action=action)).events
+
+
+@pytest.fixture
+def factory_client(app, auth_client, created_run, runner_client):
+    """A client presenting the apply-phase token of `created_run`, whose workspace holds the factory grant."""
+    return _as(app, _token(auth_client, runner_client, created_run, FACTORY_GRANT))
+
+
+def _read_only_refusal(response):
+    """The refusal the factory gets for a grant change reaching past `workspaces:read`."""
+    assert response.status_code == 403, response.text
+    assert response.json()["error_code"] == "RUN_API_SCOPES_FACTORY_READ_ONLY"
+    assert "workspaces:read" in response.json()["message"]
+
+
+@pytest.mark.usefixtures("api_origin")
+def test_the_factory_grants_another_workspace_read_only_runs(factory_client, created_run, other_workspace):
+    """The factory sets `["workspaces:read"]` without step-up, audited with the calling run and its workspace."""
+    other = other_workspace["workspace_id"]
+
+    with factory_client as client:
+        response = client.patch(_path(other), json={"run_api_token_scopes": READ_GRANT})
+
+    assert response.status_code == 200, response.text
+    assert response.json()["run_api_token_scopes"] == READ_GRANT
+    [event] = [event for event in _grant_events(audit.RUN_API_SCOPES_CHANGED) if event.target.id == other]
+    assert event.actor.kind == "run_token"
+    assert event.actor.id == created_run["run_id"]
+    assert dict(event.payload) == {
+        "authorized_as": "factory",
+        "run_id": created_run["run_id"],
+        "source_workspace_id": created_run["workspace_id"],
+    }
+    assert event.before == {"run_api_token_scopes": None}
+    assert event.after == {"run_api_token_scopes": READ_GRANT}
+
+
+@pytest.mark.usefixtures("api_origin")
+@pytest.mark.parametrize("cleared", [[], None], ids=["empty", "null"])
+def test_the_factory_clears_a_read_only_grant(factory_client, auth_client, other_workspace, cleared):
+    """An empty list or a null clears a read-only grant, the factory's own path either way."""
+    other = other_workspace["workspace_id"]
+    _grant(auth_client, other, READ_GRANT)
+
+    with factory_client as client:
+        response = client.patch(_path(other), json={"run_api_token_scopes": cleared})
+
+    assert response.status_code == 200, response.text
+    assert response.json()["run_api_token_scopes"] == []
+
+
+@pytest.mark.usefixtures("api_origin")
+def test_an_admin_grant_change_is_audited_as_admin(auth_client, workspace):
+    """The admin path records which path allowed the change, and names no run."""
+    _grant(auth_client, workspace["workspace_id"], WRITE_GRANT)
+
+    [event] = _grant_events(audit.RUN_API_SCOPES_CHANGED)
+    assert dict(event.payload) == {"authorized_as": "admin"}
+    assert event.after == {"run_api_token_scopes": WRITE_GRANT}
+
+
+@pytest.mark.usefixtures("api_origin")
+@pytest.mark.parametrize(
+    "requested",
+    [["workspaces:write"], ["workspaces:factory"], ["workspaces:read", "variables:read"], FACTORY_GRANT],
+    ids=["write", "factory", "read and another read", "everything"],
+)
+def test_the_factory_cannot_grant_past_read_only(factory_client, auth_client, created_run, other_workspace, requested):
+    """Any grant beyond `workspaces:read` is refused with its own code, writes nothing and is audited as refused."""
+    other = other_workspace["workspace_id"]
+
+    with factory_client as client:
+        response = client.patch(_path(other), json={"run_api_token_scopes": requested})
+
+    _read_only_refusal(response)
+    assert auth_client.get(_path(other)).json()["run_api_token_scopes"] == []
+    [event] = _grant_events(audit.RUN_API_SCOPES_REFUSED)
+    assert event.target.id == other
+    assert event.actor.kind == "run_token"
+    assert event.payload["run_id"] == created_run["run_id"]
+    assert event.payload["source_workspace_id"] == created_run["workspace_id"]
+    assert event.before == {"run_api_token_scopes": []}
+    assert event.after == {"run_api_token_scopes": sorted(set(requested))}
+
+
+@pytest.mark.usefixtures("api_origin")
+@pytest.mark.parametrize("requested", [READ_GRANT, []], ids=["to read", "to nothing"])
+def test_the_factory_cannot_downgrade_an_elevated_grant(
+    factory_client, auth_client, created_run, other_workspace, requested
+):
+    """Stripping write scopes or the factory grant stays an admin step-up action, the factory's own grant included."""
+    other = other_workspace["workspace_id"]
+    _grant(auth_client, other, WRITE_GRANT)
+
+    with factory_client as client:
+        elsewhere = client.patch(_path(other), json={"run_api_token_scopes": requested})
+        own = client.patch(_path(created_run["workspace_id"]), json={"run_api_token_scopes": requested})
+
+    _read_only_refusal(elsewhere)
+    _read_only_refusal(own)
+    assert auth_client.get(_path(other)).json()["run_api_token_scopes"] == WRITE_GRANT
+    assert auth_client.get(_path(created_run["workspace_id"])).json()["run_api_token_scopes"] == FACTORY_GRANT
+
+
+def _plan_token_refused(app, auth_client, token, other):
+    """Assert a plan's factory token cannot set a read grant on `other`, which keeps none."""
+    with _as(app, token) as client:
+        response = client.patch(_path(other), json={"run_api_token_scopes": READ_GRANT})
+
+    assert response.status_code == 403, response.text
+    assert auth_client.get(_path(other)).json()["run_api_token_scopes"] == []
+
+
+@pytest.mark.usefixtures("api_origin")
+def test_a_planning_token_holding_the_factory_grant_cannot_set_a_read_grant(
+    app, auth_client, created_run, runner_client, other_workspace
+):
+    """A plan keeps `workspaces:factory` but never `workspaces:write`, so the read-only path is closed to it."""
+    token = _token(auth_client, runner_client, created_run, FACTORY_GRANT, phase="planning")
+
+    _plan_token_refused(app, auth_client, token, other_workspace["workspace_id"])
+
+
+@pytest.mark.usefixtures("api_origin")
+def test_a_speculative_token_holding_the_factory_grant_cannot_set_a_read_grant(
+    app, auth_client, plan_only_run, other_workspace
+):
+    """A speculative plan's token is read-only in every phase, so the read-only path is closed to it too."""
+    _grant(auth_client, plan_only_run["workspace_id"], FACTORY_GRANT)
+    with _as(app, runner_token(plan_only_run["run_id"])) as runner:
+        api = runner.get(f"{BASE}/{plan_only_run['run_id']}/bundle").json()["api"]
+    assert "workspaces:factory" in api["scopes"]
+
+    _plan_token_refused(app, auth_client, api["token"], other_workspace["workspace_id"])
+
+
+@pytest.mark.usefixtures("api_origin")
+def test_a_run_token_without_the_factory_grant_cannot_set_a_read_grant(app, auth_client, created_run, runner_client):
+    """The read-only path is the factory's: a write grant on its own workspace still needs admin, other fields aside."""
+    token = _token(auth_client, runner_client, created_run, WRITE_GRANT)
+
+    with _as(app, token) as client:
+        response = client.patch(
+            _path(created_run["workspace_id"]),
+            json={"run_api_token_scopes": READ_GRANT, "description": "allowed on its own"},
+        )
+
+    assert response.status_code == 403, response.text
+    stored = auth_client.get(_path(created_run["workspace_id"])).json()
+    assert stored["run_api_token_scopes"] == WRITE_GRANT
+    assert stored["description"] == WORKSPACE_PAYLOAD["description"]
+
+
+@pytest.mark.usefixtures("api_origin")
+def test_the_read_grant_does_not_relax_other_fields(factory_client, auth_client, other_workspace):
+    """A read grant beside a plan access change still holds the plan access to its own checks, writing neither."""
+    other = other_workspace["workspace_id"]
+
+    with factory_client as client:
+        response = client.patch(
+            _path(other), json={"run_api_token_scopes": READ_GRANT, "plan_assume_role_arns": [ORGANIZATION_READER]}
+        )
+
+    assert response.status_code == 422, response.text
+    assert response.json()["error_code"] == ORGANIZATION_ID_UNSET_CODE
+    assert auth_client.get(_path(other)).json()["run_api_token_scopes"] == []
+
+
+@pytest.mark.usefixtures("api_origin")
+@pytest.mark.parametrize(
+    "case",
+    [
+        (["workspaces:read", "workspaces:read"], 200),
+        ([" workspaces:read"], 422),
+        (["WORKSPACES:READ"], 422),
+        (["workspaces:reader"], 422),
+        ("workspaces:read", 422),
+    ],
+    ids=["duplicate", "padded", "upper case", "unknown", "not a list"],
+)
+def test_the_factory_grant_is_validated_before_it_is_compared(factory_client, auth_client, other_workspace, case):
+    """Duplicates collapse into the set; anything not a list of known scopes is a 422, never coerced."""
+    requested, expected = case
+    other = other_workspace["workspace_id"]
+
+    with factory_client as client:
+        response = client.patch(_path(other), json={"run_api_token_scopes": requested})
+
+    assert response.status_code == expected, response.text
+    assert auth_client.get(_path(other)).json()["run_api_token_scopes"] == (READ_GRANT if expected == 200 else [])
+
+
+@pytest.mark.usefixtures("api_origin")
+def test_a_factory_read_grant_on_a_legacy_workspace_is_stamped_and_never_migrated(factory_client, other_workspace):
+    """The factory's write stamps the grant's version, so the legacy factory auto-add can never fire on it."""
+    other = other_workspace["workspace_id"]
+    assert RUN_API_TOKEN_SCOPES_VERSION_ATTRIBUTE not in _stored(other)
+
+    with factory_client as client:
+        response = client.patch(_path(other), json={"run_api_token_scopes": READ_GRANT})
+
+    assert response.status_code == 200, response.text
+    stored = _stored(other)
+    assert int(stored[RUN_API_TOKEN_SCOPES_VERSION_ATTRIBUTE]) == RUN_API_TOKEN_SCOPES_VERSION
+    migrated = api_credentials.migrate_factory_grant(stored, settings=get_settings())
+    assert migrated["run_api_token_scopes"] == READ_GRANT
+    assert _stored(other)["run_api_token_scopes"] == READ_GRANT
+
+
+@pytest.mark.usefixtures("api_origin")
+def test_a_grant_raised_after_the_factory_read_it_is_a_conflict(
+    factory_client, auth_client, other_workspace, monkeypatch
+):
+    """A grant an admin raised between the factory's read and its write is never overwritten."""
+    other = other_workspace["workspace_id"]
+    client = factory_client
+    _grant(auth_client, other, WRITE_GRANT)
+    read = workspaces_service.get_workspace
+
+    def stale(workspace_id, **kwargs):
+        """The workspace as it read before the admin raised its grant."""
+        row = dict(read(workspace_id, **kwargs))
+        if workspace_id == other:
+            row.pop("run_api_token_scopes", None)
+        return row
+
+    monkeypatch.setattr(workspaces_service, "get_workspace", stale)
+    with client:
+        response = client.patch(_path(other), json={"run_api_token_scopes": READ_GRANT})
+
+    assert response.status_code == 409, response.text
+    assert response.json()["error_code"] == "RUN_API_SCOPES_CHANGED"
+    assert _stored(other)["run_api_token_scopes"] == WRITE_GRANT

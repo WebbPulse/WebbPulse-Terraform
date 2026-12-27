@@ -18,7 +18,11 @@ export interface RepositoryPickerProps {
   onChange: (repository: InstalledRepository) => void;
 }
 
-/** A filterable list of installed repositories, or the way to install the App. */
+/**
+ * A filterable list of installed repositories, or the way to install the App.
+ *
+ * @returns A filterable list of installed repositories, or the way to install the App.
+ */
 export function RepositoryPicker({
   value,
   onChange,
@@ -49,7 +53,11 @@ export interface RepositoryListProps extends RepositoryPickerProps {
 /** The number of placeholder rows shown while the repositories load. */
 const SKELETON_ROWS = 5;
 
-/** Placeholder rows shaped like the list, labelled for assistive technology. */
+/**
+ * Placeholder rows shaped like the list, labelled for assistive technology.
+ *
+ * @returns Placeholder rows shaped like the list, labelled for assistive technology.
+ */
 function RepositorySkeleton(): React.ReactElement {
   return (
     <div className="space-y-2">
@@ -83,7 +91,11 @@ function RepositorySkeleton(): React.ReactElement {
   );
 }
 
-/** The chip that says whether a repository is public or private. */
+/**
+ * The chip that says whether a repository is public or private.
+ *
+ * @returns The chip that says whether a repository is public or private.
+ */
 function VisibilityChip({
   isPrivate,
 }: {
@@ -96,7 +108,11 @@ function VisibilityChip({
   );
 }
 
-/** The list itself, given the repositories to show. */
+/**
+ * The list itself, given the repositories to show.
+ *
+ * @returns The list itself, given the repositories to show.
+ */
 export function RepositoryList({
   isAdmin,
   source,

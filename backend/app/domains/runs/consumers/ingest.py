@@ -36,6 +36,7 @@ from typing import TYPE_CHECKING, Any
 import boto3
 from boto3.dynamodb.conditions import Attr, Key
 from webbpulse.dynamodb import ConditionFailed
+from webbpulse.pagination import iter_all
 
 from app.common.composition.settings import Settings, get_settings
 from app.common.db import repositories
@@ -250,15 +251,28 @@ def triggered(workspace: Mapping[str, Any], upload: Mapping[str, Any], paths: li
 
 
 def targets_base(workspace: Mapping[str, Any], upload: Mapping[str, Any]) -> bool:
-    """Whether a pull request upload's base branch is the branch the workspace tracks.
+    """Whether a pull request upload's plan base is the branch the workspace tracks.
 
-    A workspace with no tracked branch tracks the repository's default branch. An
-    upload that names no base branch, or a workspace whose branch cannot be told,
-    keeps planning, so an older record never loses its plans.
+    The plan base is the branch a stacked pull request's stack targets (`plan_base`),
+    otherwise its own base branch. A workspace with no tracked branch tracks the
+    repository's default branch. An upload that names no base branch, or a workspace
+    whose branch cannot be told, keeps planning, so an older record never loses its plans.
     """
-    base = str(upload.get("base_branch") or "")
+    base = plan_base(upload)
     target = str(workspace.get("tracked_branch") or upload.get("default_branch") or "")
     return not base or not target or base == target
+
+
+def plan_base(upload: Mapping[str, Any]) -> str:
+    """The branch a pull request upload plans against: its stack's base, else its own base branch.
+
+    Args:
+        upload: The ingest record.
+
+    Returns:
+        The branch, or an empty string when the upload names none.
+    """
+    return str(upload.get("plan_base") or upload.get("base_branch") or "")
 
 
 def skip_reason(workspace: Mapping[str, Any]) -> str | None:
@@ -413,11 +427,13 @@ def retire_base_plans(workspace_id: str, upload: Mapping[str, Any], *, settings:
     Returns:
         The ids of the runs this call retired.
     """
-    base = str(upload.get("base_branch") or "")
+    base = plan_base(upload)
     head = str(upload.get("head_sha") or upload["sha"])
     retired: list[str] = []
     runs = repositories.runs(settings)
-    for run in runs.iter_query(Key("workspace_id").eq(workspace_id), index_name=RUNS_BY_WORKSPACE_INDEX):
+    for run in iter_all(
+        runs.query_pages(Key("workspace_id").eq(workspace_id), index_name=RUNS_BY_WORKSPACE_INDEX), reason="bulk-edit"
+    ):
         if not bool(run.get("plan_only", False)) or not _same_source(run, SOURCE_PR, upload):
             continue
         other = str(run["run_id"])
@@ -444,7 +460,9 @@ def _supersede(workspace_id: str, run_id: str, source: str, upload: Mapping[str,
     that a concurrent path ended first is not an error.
     """
     runs = repositories.runs(settings)
-    for run in runs.iter_query(Key("workspace_id").eq(workspace_id), index_name=RUNS_BY_WORKSPACE_INDEX):
+    for run in iter_all(
+        runs.query_pages(Key("workspace_id").eq(workspace_id), index_name=RUNS_BY_WORKSPACE_INDEX), reason="bulk-edit"
+    ):
         other = str(run.get("run_id", ""))
         if other == run_id or not _same_source(run, source, upload):
             continue
@@ -537,6 +555,7 @@ def _run_for_workspace(
                 "workspace_id": workspace_id,
                 "config_version_id": config_version_id,
                 "plan_only": is_pr,
+                "refresh": not is_pr,
                 "message": message,
             },
             actor=actor,
@@ -663,6 +682,7 @@ __all__ = [
     "handle_record",
     "parse_body",
     "paths_match",
+    "plan_base",
     "plans_every_pull_request",
     "read_changed_paths",
     "retire_base_plans",

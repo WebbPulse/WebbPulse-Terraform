@@ -20,7 +20,7 @@ from app.common.composition.wiring import build_domain_app
 from app.common.db import repositories
 from app.common.db.tables import CONFIG_VERSIONS, TABLE_SPECS
 from app.common.workspaces import readme
-from app.domains.runs import reporting, vcs
+from app.domains.runs import reporting, run_options, vcs
 from app.domains.runs import service as runs_service
 from app.domains.runs.consumers import ingest
 from app.domains.workspaces import service as workspaces_service
@@ -173,6 +173,26 @@ def test_a_pull_request_starts_a_plan_only_run(settings, bind):
 
 
 @pytest.mark.usefixtures("state_machine")
+def test_a_pull_request_plans_without_refreshing(settings, bind):
+    """A pull request's plan skips the refresh, so it never reads a remote object such as a secret value."""
+    bind()
+    [run_id] = deliver(upload(settings, pr_claims(12), tarball(), base_sha=BASE_SHA), settings)
+    run = runs_service.get_run(run_id, settings=settings)
+    assert run["refresh"] is False
+    assert run_options.bundle_fields(run, settings=settings)["refresh"] is False
+
+
+@pytest.mark.usefixtures("state_machine")
+def test_a_push_plans_with_a_refresh(settings, bind):
+    """A push run applies, so its plan still refreshes and can see drift."""
+    bind()
+    [run_id] = deliver(upload(settings, claims(), tarball()), settings)
+    run = runs_service.get_run(run_id, settings=settings)
+    assert "refresh" not in run
+    assert run_options.bundle_fields(run, settings=settings)["refresh"] is True
+
+
+@pytest.mark.usefixtures("state_machine")
 def test_a_push_to_another_branch_starts_nothing(settings, bind):
     """The branch filter reads the branch from the token's ref."""
     workspace = bind()
@@ -241,6 +261,17 @@ def test_a_promotion_into_main_plans_only_the_main_workspaces(settings, bind):
 def test_a_workspace_with_no_tracked_branch_targets_the_default_branch(tracked, base, default, plans):
     """The tracked branch, else the default branch, must be the base; an unknown side keeps planning."""
     upload_record = {"event": "pull_request", "base_branch": base, "default_branch": default}
+    assert ingest.targets_base({"tracked_branch": tracked}, upload_record) is plans
+
+
+@pytest.mark.parametrize(
+    ("tracked", "plan_base", "plans"),
+    [("main", "main", True), ("tw/a", "main", False), ("staging", "main", False)],
+    ids=["stack-base", "own-base-ignored", "other-branch"],
+)
+def test_a_stacked_upload_targets_its_plan_base(tracked, plan_base, plans):
+    """A recorded `plan_base` decides the target, not the pull request's own `tw/` base."""
+    upload_record = {"event": "pull_request", "base_branch": "tw/a", "plan_base": plan_base, "default_branch": "main"}
     assert ingest.targets_base({"tracked_branch": tracked}, upload_record) is plans
 
 

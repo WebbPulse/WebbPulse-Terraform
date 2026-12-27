@@ -16,6 +16,7 @@ from typing import Any
 
 from boto3.dynamodb.conditions import Attr, Key
 from webbpulse.dynamodb import ConditionFailed
+from webbpulse.pagination import iter_all
 
 from app.common.composition.settings import Settings, get_settings
 from app.common.db import repositories
@@ -41,14 +42,20 @@ def bound_workspaces(repository: str, repository_id: str, *, settings: Settings 
     resolved = settings or get_settings()
     table = repositories.workspaces(resolved)
     found: dict[str, dict[str, Any]] = {}
-    for item in table.iter_query(
-        Key("vcs_repository_id").eq(str(repository_id)),
-        index_name=WORKSPACES_BY_VCS_REPOSITORY_ID_INDEX,
+    for item in iter_all(
+        table.query_pages(
+            Key("vcs_repository_id").eq(str(repository_id)),
+            index_name=WORKSPACES_BY_VCS_REPOSITORY_ID_INDEX,
+        ),
+        reason="completeness-check",
     ):
         found[str(item["workspace_id"])] = item
-    for item in table.iter_query(
-        Key("vcs_repo_key").eq(repo_key(repository)),
-        index_name=WORKSPACES_BY_VCS_REPO_INDEX,
+    for item in iter_all(
+        table.query_pages(
+            Key("vcs_repo_key").eq(repo_key(repository)),
+            index_name=WORKSPACES_BY_VCS_REPO_INDEX,
+        ),
+        reason="completeness-check",
     ):
         recorded = item.get("vcs_repository_id")
         if recorded is None or str(recorded) == str(repository_id):

@@ -15,6 +15,9 @@ export interface CallbackResult<T> {
  * The ref guard matters: the state GitHub echoes back is single use, so the
  * second effect run React's strict mode makes in development would spend it and
  * fail. `run` returning null means there is nothing to call.
+ *
+ * @param run - The run.
+ * @returns The call's outcome so far.
  */
 export function useCallbackOnce<T>(
   run: () => Promise<T> | null

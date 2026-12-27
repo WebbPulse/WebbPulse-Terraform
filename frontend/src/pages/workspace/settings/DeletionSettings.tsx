@@ -11,7 +11,11 @@ import { useWorkspace } from '../../workspaceContext';
 import { WORKSPACES_KEY } from '../../Workspaces';
 import { DestroyPlanSection } from './DestroyPlanSection';
 
-/** The destruction and deletion page. */
+/**
+ * The destruction and deletion page.
+ *
+ * @returns The destruction and deletion page.
+ */
 export function DeletionSettings(): React.ReactElement {
   const { workspace } = useWorkspace();
   const [confirming, setConfirming] = useState(false);
@@ -71,6 +75,8 @@ const FORCE_DELETE_PHRASE = 'force delete';
  * The confirmation form: the name typed back, then a safe delete. When the API
  * refuses because state still tracks resources, the form turns into a force
  * delete held behind a second typed confirmation.
+ *
+ * @returns The confirmation form: the name typed back, then a safe delete.
  */
 function DeleteForm({
   name,

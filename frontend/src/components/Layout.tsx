@@ -220,10 +220,15 @@ const SETTINGS_SECTIONS: readonly {
   },
 ];
 
-/** The email on the session, if the user record carries one. */
+/**
+ * The email on the session, if the user record carries one.
+ *
+ * @param user - The user.
+ * @returns The email on the session, if the user record carries one.
+ */
 function emailOf(user: unknown): string | null {
   if (typeof user === 'object' && user !== null && 'email' in user) {
-    const email = (user as { email?: unknown }).email;
+    const email: unknown = user.email;
     return typeof email === 'string' ? email : null;
   }
   return null;
@@ -372,7 +377,11 @@ export function Layout({ banner }: LayoutProps = {}): React.ReactElement {
   );
 }
 
-/** The product mark on its own, where the wordmark would not fit. */
+/**
+ * The product mark on its own, where the wordmark would not fit.
+ *
+ * @returns The product mark on its own, where the wordmark would not fit.
+ */
 export function Mark({
   className = 'size-5',
 }: {

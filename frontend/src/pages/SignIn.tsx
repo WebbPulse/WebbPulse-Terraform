@@ -13,6 +13,7 @@ import {
   usePasskeySignInButton,
   useSignInFlow,
 } from '@webbpulse/auth/react';
+import { useIdentityHandOff } from '@webbpulse/auth/react-router';
 import {
   PASSKEY_AVAILABILITY_PATH,
   identityUrl,
@@ -20,14 +21,13 @@ import {
 } from '@webbpulse/discovery';
 
 import { API_BASE_URL, identityOriginFrom } from '../api';
+import { DEVICE_APPROVAL_PATH } from '../components/RequireAuth';
 import { leaveForDeviceApproval } from '../components/deviceNavigation';
-import {
-  ErrorNotice,
-  INPUT_CLASS,
-  Mark,
-  useDeviceHandOff,
-} from '../components';
+import { ErrorNotice, INPUT_CLASS, Mark } from '../components';
 import { LegalFooter } from '../components/LegalFooter';
+
+/** The identity routes whose sign-in hand-off this page honours. */
+const HAND_OFF_PATHS: readonly string[] = [DEVICE_APPROVAL_PATH];
 
 /**
  * Asks the identity service whether a passkey is a way in on this deployment.
@@ -64,7 +64,10 @@ export function SignIn({
   const [password, setPassword] = useState('');
   const [code, setCode] = useState('');
   const [passkeyError, setPasskeyError] = useState<unknown>(null);
-  const handOff = useDeviceHandOff();
+  const handOff = useIdentityHandOff({
+    handOffPaths: HAND_OFF_PATHS,
+    identityOrigin: identityOriginFrom(API_BASE_URL),
+  });
 
   const signedIn = (): void => {
     if (handOff?.reauthenticate) {

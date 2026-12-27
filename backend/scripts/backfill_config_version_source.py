@@ -10,6 +10,10 @@ conditioned on the row still reading `source = vcs`, so a rerun or an overlappin
 run changes nothing twice. Each call scans at most `--max-pages` pages; continue
 with `--after NEXT_AFTER` until it prints null.
 
+AWS profile: a dry run needs only `WebbPulse-Terraform-<Env>/AgentToolkit` (read-only
+Scan); `--write` needs `WebbPulse-Terraform-<Env>/AdministratorAccess`, because no
+scoped write permission set exists.
+
     uv run python -m scripts.backfill_config_version_source --table TABLE --region us-west-2 [--write]
 """
 
@@ -127,7 +131,11 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--table", required=True)
     parser.add_argument("--region", required=True)
-    parser.add_argument("--write", action="store_true")
+    parser.add_argument(
+        "--write",
+        action="store_true",
+        help="apply updates; needs WebbPulse-Terraform-<Env>/AdministratorAccess (dry runs need AgentToolkit)",
+    )
     parser.add_argument("--page-size", type=int, default=100)
     parser.add_argument("--max-pages", type=int, default=10)
     parser.add_argument("--after")

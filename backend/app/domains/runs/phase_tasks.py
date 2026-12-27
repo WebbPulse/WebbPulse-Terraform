@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import json
 import logging
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 import boto3
 from botocore.exceptions import ClientError
@@ -128,7 +128,9 @@ def report(run_id: str, result: dict[str, Any], *, settings: Settings | None = N
     `PhaseFailed` when its exit code says the phase failed.
 
     The token is resolved before anything is written, so a report from a task that
-    cannot be matched to the phase changes nothing.
+    cannot be matched to the phase changes nothing. Diagnostics the result carries
+    are stored before the token is resolved as failed, so the run is errored only
+    once they are on it, and the check reporting its failure can list them.
 
     Raises:
         RunNotFoundError: No such run.
@@ -143,6 +145,9 @@ def report(run_id: str, result: dict[str, Any], *, settings: Settings | None = N
         msg = f"{run_id} is {run.get('status')}, not {expected}"
         raise service.PhaseMismatchError(msg)
     token = phase_token(run, phase, settings=resolved)
+    diagnostics = list(result.get("diagnostics") or [])
+    if diagnostics:
+        service.record_diagnostics(run, cast("Phase", phase), diagnostics, settings=resolved)
 
     error_name = str(result.get("error_name") or "")
     if error_name:

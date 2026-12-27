@@ -707,7 +707,25 @@ def test_assume_role_failure_fails_the_task(
 
     assert run(make_env("plan"), clients, tmp_path) == 1
     assert recorder.failure_names() == ["AssumeRoleFailed"]
+    assert recorder.phase_results[-1]["error"] == "bundle fetch returned 409: assume role failed: AccessDenied"
     assert log_stream_messages(f"{RUN_ID}/plan") == []
+
+
+@pytest.mark.usefixtures("aws")
+def test_a_bundle_refusal_without_a_message_names_only_its_status(
+    config_tarball: bytes,
+    fake_engine: Callable[..., Path],
+    tmp_path: Path,
+) -> None:
+    """A refusal whose body carries no message still fails with its status as the cause."""
+    fake_engine()
+    recorder = ApiRecorder()
+    transport = make_transport(None, config_tarball, recorder, bundle_status=503, bundle_body={"detail": "down"})
+    clients = make_clients(transport)
+
+    assert run(make_env("plan"), clients, tmp_path) == 1
+    assert recorder.failure_names() == ["BundleFetchFailed"]
+    assert recorder.phase_results[-1]["error"] == "bundle fetch returned 503"
 
 
 @pytest.mark.usefixtures("aws")

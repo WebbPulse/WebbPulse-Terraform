@@ -24,6 +24,7 @@ from app.domains.runs.consumers import confirmations
 from app.domains.workspaces import service as workspaces_service
 from scripts.backfill_config_version_source import backfill
 from tests.conftest import ENVIRONMENT, REGION, WORKSPACE_PAYLOAD
+from tests.domains.runs.aws_calls import recorded_operations, writes
 
 V1_RUNS = "/api/v1/runs"
 V2 = "/api/v2"
@@ -416,19 +417,24 @@ def test_backfill_splits_legacy_vcs_rows_and_is_idempotent(vcs_workspace):
     table = boto3.resource("dynamodb", region_name=REGION).Table(local_table_name(CONFIG_VERSIONS, ENVIRONMENT))
     rows = repositories.config_versions(get_settings())
 
-    dry = backfill(table)
+    with recorded_operations(table.meta.client) as operations:
+        dry = backfill(table)
+    assert "Scan" in operations
+    assert writes(operations) == []
     assert (dry["eligible"], dry["pull_requests"], dry["pushes"], dry["updated"]) == (2, 1, 1, 0)
     assert (rows.get({"config_version_id": pull_request}) or {})["source"] == "vcs"
 
     after = None
     updated = 0
-    for _ in range(10):
-        result = backfill(table, write=True, page_size=1, max_pages=1, after=after)
-        updated += result["updated"]
-        after = result["next_after"]
-        if after is None:
-            break
+    with recorded_operations(table.meta.client) as operations:
+        for _ in range(10):
+            result = backfill(table, write=True, page_size=1, max_pages=1, after=after)
+            updated += result["updated"]
+            after = result["next_after"]
+            if after is None:
+                break
 
+    assert writes(operations) == ["UpdateItem", "UpdateItem"]
     assert after is None
     assert updated == 2
     pr_row = rows.get({"config_version_id": pull_request}) or {}

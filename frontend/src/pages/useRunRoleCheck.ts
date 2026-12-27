@@ -42,6 +42,10 @@ function parseRunRoleReading(value: unknown): RunRoleReading {
  * registered under the workspace's `runRoleCheck` key, so a manual check or a
  * run finishing refreshes every mounted reader at once. An answer is returned
  * only while it belongs to the ARN still saved, and a new ARN is read at once.
+ *
+ * @param workspace - The workspace.
+ * @param intervalMs - How often to read the check again, in milliseconds.
+ * @returns The check for the saved role ARN, or null until one arrives.
  */
 export function useRunRoleCheck(
   workspace: Workspace | null,
@@ -82,6 +86,9 @@ export function useRunRoleCheck(
  * verification plan got past AssumeRole. The recording `POST run-role/check`
  * is what makes it the workspace's run role, so it is sent once per staged ARN
  * and every reader of the workspace and the check is refreshed after it.
+ *
+ * @param workspace - The workspace.
+ * @param check - The check to describe.
  */
 export function useSwitchToVerifiedRole(
   workspace: Workspace | null,

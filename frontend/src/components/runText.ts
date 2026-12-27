@@ -3,7 +3,12 @@
 import type { Run } from '../api';
 import { shortRunId } from './format';
 
-/** The plan counts as a single line, or a hyphen when the plan has not reported. */
+/**
+ * The plan counts as a single line, or a hyphen when the plan has not reported.
+ *
+ * @param run - The run.
+ * @returns The plan counts as a single line, or a hyphen when the plan has not reported.
+ */
 export function changeSummary(run: Run): string {
   if (run.changes === null || run.changes === undefined) {
     return '-';
@@ -12,12 +17,22 @@ export function changeSummary(run: Run): string {
   return `+${String(add)} ~${String(change)} -${String(destroy)}`;
 }
 
-/** Whether a newer commit of the same pull request replaced this plan. */
+/**
+ * Whether a newer commit of the same pull request replaced this plan.
+ *
+ * @param run - The run.
+ * @returns Whether a newer commit of the same pull request replaced this plan.
+ */
 export function isSuperseded(run: Pick<Run, 'superseded_by'>): boolean {
   return run.superseded_by !== undefined && run.superseded_by !== null;
 }
 
-/** The page a run opens on. */
+/**
+ * The page a run opens on.
+ *
+ * @param run - The run.
+ * @returns The page a run opens on.
+ */
 export function runPath(run: Pick<Run, 'run_id' | 'workspace_id'>): string {
   return `/workspaces/${run.workspace_id}/runs/${run.run_id}`;
 }
@@ -25,6 +40,9 @@ export function runPath(run: Pick<Run, 'run_id' | 'workspace_id'>): string {
 /**
  * The run's title. A VCS run is titled by its commit's first line, as HCP
  * Terraform's run list does; any other run by its message, or its id.
+ *
+ * @param run - The run.
+ * @returns The run's title.
  */
 export function runTitle(run: Run): string {
   const headline = commitHeadline(run);
@@ -37,7 +55,12 @@ export function runTitle(run: Run): string {
   return `Run ${shortRunId(run.run_id)}`;
 }
 
-/** The first line of the commit message a VCS run was started from, if known. */
+/**
+ * The first line of the commit message a VCS run was started from, if known.
+ *
+ * @param run - The run.
+ * @returns The first line of the commit message a VCS run was started from, if known.
+ */
 export function commitHeadline(run: Pick<Run, 'vcs'>): string | null {
   const message = run.vcs?.commit_message;
   if (message === undefined || message === null) {
@@ -59,7 +82,12 @@ export interface RunSource {
   prUrl: string | null;
 }
 
-/** The GitHub source of a VCS run, or null for a run started by hand or by the API. */
+/**
+ * The GitHub source of a VCS run, or null for a run started by hand or by the API.
+ *
+ * @param run - The run.
+ * @returns The GitHub source of a VCS run, or null for a run started by hand or by the API.
+ */
 export function runSource(run: Pick<Run, 'vcs'>): RunSource | null {
   const vcs = run.vcs;
   if (vcs === undefined || vcs === null) {
@@ -89,12 +117,22 @@ export function runSource(run: Pick<Run, 'vcs'>): RunSource | null {
   };
 }
 
-/** Whether the run plans the destruction of every resource the workspace manages. */
+/**
+ * Whether the run plans the destruction of every resource the workspace manages.
+ *
+ * @param run - The run.
+ * @returns Whether the run plans the destruction of every resource the workspace manages.
+ */
 export function isDestroyRun(run: Pick<Run, 'is_destroy'>): boolean {
   return run.is_destroy === true;
 }
 
-/** What kind of run it is, as a sentence-case phrase such as "Destroy run". */
+/**
+ * What kind of run it is, as a sentence-case phrase such as "Destroy run".
+ *
+ * @param run - The run.
+ * @returns What kind of run it is, as a sentence-case phrase such as "Destroy run".
+ */
 export function runKind(run: Pick<Run, 'is_destroy' | 'plan_only'>): string {
   if (isDestroyRun(run)) {
     return run.plan_only ? 'Plan only destroy run' : 'Destroy run';

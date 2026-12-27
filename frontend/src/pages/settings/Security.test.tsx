@@ -64,6 +64,9 @@ describe('refusalMessage', () => {
     expect(
       refusalMessage({ reason: 'rate-limited', message: '', retryAfter: 30 })
     ).toMatch(/Try again in 30 seconds\.$/);
+    expect(refusalMessage({ reason: 'request-failed', message: '' })).toBe(
+      'That request could not be completed. Try again.'
+    );
     expect(refusalMessage({ reason: 'other', message: ' ' })).toBe(
       'That request was refused.'
     );
@@ -146,5 +149,52 @@ describe('Security', () => {
 
     expect(await screen.findByRole('alert')).not.toBeEmptyDOMElement();
     expect(screen.getByTestId('totp-secret')).toHaveTextContent(SECRET);
+  });
+  it('shows a failed request as a sentence and leaves the setup button ready', async () => {
+    const user = userEvent.setup();
+    const { client, calls } = clientWith({
+      '/api/auth/totp/enrol': () =>
+        jsonResponse(
+          { success: false, status: 500, message: 'The server is busy.' },
+          500
+        ),
+    });
+    renderPage(client);
+
+    await user.click(
+      await screen.findByRole('button', {
+        name: 'Set up an authenticator app',
+      })
+    );
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'The server is busy.'
+    );
+    expect(calls).toContain('/api/auth/totp/enrol');
+    expect(
+      screen.getByRole('button', { name: 'Set up an authenticator app' })
+    ).toBeEnabled();
+    expect(screen.getByTestId('factor-status')).not.toHaveTextContent(
+      'An authenticator app is on'
+    );
+  });
+
+  it('says the session has ended when an MFA call is refused for the session', async () => {
+    const user = userEvent.setup();
+    const { client } = clientWith({
+      '/api/auth/totp/enrol': () =>
+        jsonResponse({ success: false, status: 401, message: '' }, 401),
+    });
+    renderPage(client);
+
+    await user.click(
+      await screen.findByRole('button', {
+        name: 'Set up an authenticator app',
+      })
+    );
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Your session has ended. Sign in again to continue.'
+    );
   });
 });

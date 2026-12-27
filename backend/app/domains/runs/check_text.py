@@ -10,11 +10,12 @@ cut short with a count of what it left out.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Final
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Mapping
+    from collections.abc import Iterable, Mapping, Sequence
 
 GITHUB_TEXT_LIMIT: Final = 65_535
 """The most characters GitHub accepts in a check run output's `text`."""
@@ -77,6 +78,72 @@ def code(text: str) -> str:
     fence = "`" * (longest + 1)
     padding = " " if text.startswith("`") or text.endswith("`") else ""
     return f"{fence}{padding}{text}{padding}{fence}"
+
+
+DIAGNOSTICS_SHOWN: Final = 3
+"""How many of a failed run's diagnostics its check lists before pointing at the run page."""
+
+DIAGNOSTIC_DETAIL_SHOWN: Final = 600
+"""How much of one diagnostic's detail its check shows."""
+
+_MARKDOWN_PUNCTUATION: Final = re.compile(r"([!-/:-@\[-`{-~])")
+
+
+def escape(text: str) -> str:
+    """`text` as literal Markdown prose: every ASCII punctuation character is backslash escaped.
+
+    CommonMark lets any ASCII punctuation be escaped, so nothing in `text` can open
+    emphasis, a link, an HTML tag, an entity or a mention, and a newline is folded
+    to a space so it cannot start a block.
+    """
+    return _MARKDOWN_PUNCTUATION.sub(r"\\\1", " ".join(text.split()))
+
+
+def fenced(text: str) -> str:
+    """`text` as a fenced code block whose fence is longer than any backtick run inside it."""
+    longest = max((len(run) for run in re.findall(r"`+", text)), default=0)
+    fence = "`" * max(3, longest + 1)
+    return f"{fence}text\n{text}\n{fence}"
+
+
+def _diagnostic_lines(diagnostic: Mapping[str, Any]) -> str:
+    """One diagnostic as Markdown: its summary in bold, where it points, and its detail."""
+    lines = [f"**{escape(str(diagnostic.get('summary') or ''))}**"]
+    where = [code(str(diagnostic["address"]))] if diagnostic.get("address") else []
+    if diagnostic.get("filename"):
+        location = str(diagnostic["filename"])
+        if diagnostic.get("line") is not None:
+            location = f"{location}:{int(diagnostic['line'])}"
+        where.append(code(location))
+    if where:
+        lines.append(" in ".join(where))
+    detail = str(diagnostic.get("detail") or "")
+    if detail:
+        if len(detail) > DIAGNOSTIC_DETAIL_SHOWN:
+            detail = detail[: DIAGNOSTIC_DETAIL_SHOWN - 1] + "…"
+        lines.append(fenced(detail))
+    return "\n".join(lines)
+
+
+def diagnostics_text(diagnostics: Sequence[Mapping[str, Any]], shown: int = DIAGNOSTICS_SHOWN) -> str:
+    """A failed run's first `shown` diagnostics as Markdown, counting the rest.
+
+    Each diagnostic's detail is the engine's redacted prose with the quoted
+    configuration already left out by the runner, and it is fenced so nothing in
+    it renders as Markdown on a check a public repository shows to anyone.
+
+    Args:
+        diagnostics: The run's diagnostics, in the order the engine printed them.
+        shown: How many to list.
+
+    Returns:
+        The Markdown, empty when there are no diagnostics.
+    """
+    parts = [_diagnostic_lines(diagnostic) for diagnostic in diagnostics[:shown]]
+    hidden = len(diagnostics) - shown
+    if hidden > 0:
+        parts.append(f"+{hidden} more on the run page.")
+    return "\n\n".join(parts)
 
 
 def change_line(section: Section, change: Mapping[str, Any]) -> str:
@@ -142,11 +209,16 @@ def render(message: str, changes: Iterable[Mapping[str, Any]], limit: int = GITH
 
 
 __all__ = [
+    "DIAGNOSTICS_SHOWN",
+    "DIAGNOSTIC_DETAIL_SHOWN",
     "GITHUB_TEXT_LIMIT",
     "SECTIONS",
     "Section",
     "change_line",
     "code",
+    "diagnostics_text",
+    "escape",
+    "fenced",
     "render",
     "section_of",
 ]

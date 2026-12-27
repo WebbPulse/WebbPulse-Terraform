@@ -13,7 +13,11 @@ export interface RailLinkProps {
   compact?: boolean;
 }
 
-/** A rail link. */
+/**
+ * A rail link.
+ *
+ * @returns A rail link.
+ */
 export function RailLink({
   to,
   label,
@@ -45,7 +49,11 @@ export function RailLink({
   );
 }
 
-/** The small caps label above a group of rail links. */
+/**
+ * The small caps label above a group of rail links.
+ *
+ * @returns The small caps label above a group of rail links.
+ */
 export function RailGroupLabel({
   children,
   className = '',

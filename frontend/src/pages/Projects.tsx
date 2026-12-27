@@ -32,7 +32,11 @@ import { contract } from '../api/contract';
 /** The longest project name the API accepts. */
 const PROJECT_NAME_MAX = 40;
 
-/** The projects page. */
+/**
+ * The projects page.
+ *
+ * @returns The projects page.
+ */
 export function Projects(): React.ReactElement {
   const auth = useQueryAuth();
   const [params, setParams] = useSearchParams();
@@ -159,7 +163,11 @@ export function Projects(): React.ReactElement {
   );
 }
 
-/** The project's name, workspace count and description. */
+/**
+ * The project's name, workspace count and description.
+ *
+ * @returns The project's name, workspace count and description.
+ */
 function ProjectCell({ project }: { project: Project }): React.ReactElement {
   return (
     <>
@@ -183,7 +191,11 @@ function ProjectCell({ project }: { project: Project }): React.ReactElement {
   );
 }
 
-/** Each of a project's workspaces and the state of its newest run. */
+/**
+ * Each of a project's workspaces and the state of its newest run.
+ *
+ * @returns Each of a project's workspaces and the state of its newest run.
+ */
 function ProjectWorkspaces({
   workspaces,
 }: {
@@ -211,7 +223,11 @@ function ProjectWorkspaces({
   );
 }
 
-/** The inline form that adds a project. */
+/**
+ * The inline form that adds a project.
+ *
+ * @returns The inline form that adds a project.
+ */
 function CreateProjectForm({
   onDone,
 }: {

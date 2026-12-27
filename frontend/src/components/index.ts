@@ -60,7 +60,6 @@ export {
   RequireGuest,
   type RequireAuthProps,
 } from './RequireAuth';
-export { useDeviceHandOff } from './deviceHandOff';
 export { RelativeTime, type RelativeTimeProps } from './RelativeTime';
 export {
   RouteErrorBoundary,
@@ -68,8 +67,10 @@ export {
   type RouteErrorBoundaryProps,
 } from './RouteErrorBoundary';
 export { RELATIVE_TIME_TICK_MS, useClock } from './useClock';
-export { RunLogs, type RunLogsProps } from './RunLogs';
+export { RunLogs, type RunLogJump, type RunLogsProps } from './RunLogs';
+export { RunErrorPanel, type RunErrorPanelProps } from './RunErrorPanel';
 export { RunLogViewer, type RunLogViewerProps } from './RunLogViewer';
+export { TARGET_PAGE_LIMIT, logLineId, type LogLineTarget } from './logLines';
 export { RailGroupLabel, RailLink, type RailLinkProps } from './RailLink';
 export { RunList, type RunListProps } from './RunList';
 export { RunSourceLine, type RunSourceLineProps } from './RunSourceLine';

@@ -22,7 +22,11 @@ import {
 const NAME_PATTERN = /^[0-9A-Za-z](?:[0-9A-Za-z_-]{0,62}[0-9A-Za-z])?$/;
 const PROVIDER_PATTERN = /^[0-9a-z]{1,64}$/;
 
-/** The connect module page. */
+/**
+ * The connect module page.
+ *
+ * @returns The connect module page.
+ */
 export function ConnectModule(): React.ReactElement {
   const navigate = useNavigate();
   const [repository, setRepository] = useState<string | null>(null);

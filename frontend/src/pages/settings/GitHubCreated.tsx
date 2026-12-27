@@ -19,7 +19,11 @@ const CRUMBS = [
   { label: 'GitHub', to: '/settings/github' },
 ] as const;
 
-/** The create callback page. */
+/**
+ * The create callback page.
+ *
+ * @returns The create callback page.
+ */
 export function GitHubCreated(): React.ReactElement {
   const params = useInitialParams();
   const code = params.get('code') ?? '';
@@ -66,7 +70,11 @@ export function GitHubCreated(): React.ReactElement {
   );
 }
 
-/** The App was created: the manual logo steps, then install. */
+/**
+ * The App was created: the manual logo steps, then install.
+ *
+ * @returns The App was created: the manual logo steps, then install.
+ */
 function Created({ app }: { app: GitHubAppStatus }): React.ReactElement {
   const install = useMutationWithRefetch(
     () => api.startGitHubInstall(),
