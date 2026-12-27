@@ -100,7 +100,7 @@ output "runner_task_role_arns" {
 
 output "ecr_repository_urls" {
   description = "ECR repository URL per image, for the deploy workflows"
-  value       = module.runner_repository.repository_urls
+  value       = module.registry.repository_urls
 }
 
 output "app_secret_arn" {

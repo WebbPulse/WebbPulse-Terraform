@@ -1,4 +1,4 @@
-module "runner_repository" {
+module "registry" {
   source  = "terraform.webbpulse.com/WebbPulse/platform-modules/aws//modules/ecr-repository"
   version = "2.95.2"
 
@@ -7,26 +7,12 @@ module "runner_repository" {
   keep_last_tagged_images = 3
 
   repositories = {
+    workspaces = {}
+    runs       = {}
+    github     = {}
+    registry   = {}
     runner = {
       image_tag_mutability = "MUTABLE"
     }
-  }
-}
-
-moved {
-  from = module.registry.aws_ecr_repository.this["runner"]
-  to   = module.runner_repository.aws_ecr_repository.this["runner"]
-}
-
-moved {
-  from = module.registry.aws_ecr_lifecycle_policy.this["runner"]
-  to   = module.runner_repository.aws_ecr_lifecycle_policy.this["runner"]
-}
-
-removed {
-  from = module.registry
-
-  lifecycle {
-    destroy = false
   }
 }

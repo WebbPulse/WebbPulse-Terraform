@@ -346,10 +346,33 @@ output "lambda_environment_bytes" {
   }
 }
 
-removed {
-  from = module.lambda_domain.aws_cloudwatch_log_group.this
+resource "aws_cloudwatch_log_group" "retired_domain" {
+  for_each = toset(["workspaces", "runs", "github", "registry"])
+
+  name              = "/aws/lambda/${local.prefix}-${each.key}"
+  retention_in_days = 7
 
   lifecycle {
-    destroy = false
+    prevent_destroy = true
   }
+}
+
+moved {
+  from = module.lambda_domain["workspaces"].aws_cloudwatch_log_group.this
+  to   = aws_cloudwatch_log_group.retired_domain["workspaces"]
+}
+
+moved {
+  from = module.lambda_domain["runs"].aws_cloudwatch_log_group.this
+  to   = aws_cloudwatch_log_group.retired_domain["runs"]
+}
+
+moved {
+  from = module.lambda_domain["github"].aws_cloudwatch_log_group.this
+  to   = aws_cloudwatch_log_group.retired_domain["github"]
+}
+
+moved {
+  from = module.lambda_domain["registry"].aws_cloudwatch_log_group.this
+  to   = aws_cloudwatch_log_group.retired_domain["registry"]
 }

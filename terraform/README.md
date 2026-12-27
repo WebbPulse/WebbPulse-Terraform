@@ -31,8 +31,8 @@ applies this root locally against the same state object (see Break-glass).
 | `variables.tf`, `locals.tf`, `data.tf` | Inputs, the derived names, the caller identity |
 | `dynamodb.tf` | The tables: workspaces, runs, variables, config-versions, users, github, registry, and vcs-uploads, whose ingest records expire through TTL |
 | `s3.tf` | The state bucket and the artifacts bucket, each with its own KMS key. The artifacts bucket sends EventBridge notifications and `ingest/` expires after 3 days. Published modules under `registry/modules/` never expire |
-| `ecr.tf` | `webbpulse-terraform/runner`. The retired `workspaces`, `runs`, `github` and `registry` repositories left state through a `removed` block and still hold their last images (PLAT-688) |
-| `app_runtime.tf` | The app's tables, queue and stream sources, per-domain grants and environment that the `-api` and `-worker` functions share. The retired domain functions' log groups left state through a `removed` block (PLAT-688) |
+| `ecr.tf` | `webbpulse-terraform/{workspaces,runs,github,registry,runner}`. Only `runner` is still pushed; the four domain repositories keep the retired functions' last images (PLAT-688) |
+| `app_runtime.tf` | The app's tables, queue and stream sources, per-domain grants and environment that the `-api` and `-worker` functions share. It also keeps the retired domain functions' log groups (PLAT-688) |
 | `lambda_api.tf` | The zip `-api` function (Root A behind the Lambda Web Adapter) and the `-worker` function, on the shared `lambda-api` module, their roles and the app-owned managed policies they share, the deploy role's publish grant, and one event source mapping per worker alias. Every HTTP route targets `-api` |
 | `apigateway.tf` | The HTTP API, the route keys and the JWT authorizer. The runner routes, the GitHub webhook route, the `/v1/modules/` and `/v1/providers/` registry protocol routes and `POST /v1/oauth/token` carry `authorization_type = "NONE"`, so neither the identity JWT nor the access gate applies; each verifies its own token in the function |
 | `identity.tf`, `app_secrets.tf` | The identity platform module and the single JSON `app` secret |

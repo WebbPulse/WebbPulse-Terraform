@@ -167,7 +167,7 @@ module "github_actions_role" {
   subjects = ["${local.github_subject_prefix}:environment:${var.environment}"]
 
   ecr_push = {
-    repository_arns      = module.runner_repository.repository_arns_list
+    repository_arns      = module.registry.repository_arns_list
     pull_repository_arns = [local.shared_base_image_repository_arn]
   }
 
