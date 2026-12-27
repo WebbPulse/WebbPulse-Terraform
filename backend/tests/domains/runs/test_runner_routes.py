@@ -8,6 +8,7 @@ and is tested from every angle a caller could come at it.
 import fnmatch
 import json
 from typing import Any
+from urllib.parse import parse_qs, urlparse
 
 import boto3
 import pytest
@@ -17,9 +18,12 @@ from fastapi.testclient import TestClient
 from app.common.composition import settings as settings_module
 from app.common.core.auth import RUNNER_SCOPE
 from app.common.db import repositories
+from app.common.policies.run_policies import NO_USABLE_VERSION
+from app.common.policies.sets import bundle_key, find_version_row
 from app.domains.runs import phase_tasks, run_options, vending
 from app.domains.runs import service as runs_service
 from tests.conftest import ARTIFACTS_BUCKET, REGION, STATE_KMS_KEY_ARN, mint_key, runner_token
+from tests.domains.policies.test_effective_policy_sets import _attach, _set, _upload
 
 BASE = "/api/v1/runs"
 TASK_TOKEN = "phase-task-token"  # noqa: S105
@@ -379,6 +383,53 @@ def test_an_apply_bundle_carries_the_planned_working_directory(auth_client, runn
     assert f"runs/{run_id}/workdir.tar.gz" in applying["workdir_get_url"]
 
 
+def test_a_bundle_without_attached_sets_carries_none(runner_client, created_run):
+    """An empty list tells the runner to evaluate nothing."""
+    assert runner_client.get(f"{BASE}/{created_run['run_id']}/bundle").json()["policy_sets"] == []
+
+
+def test_a_plan_bundle_carries_the_attached_policy_sets(auth_client, runner_client, created_run, workspace):
+    """The runner gets every field it judges with, and a URL for the version the upload settled on."""
+    policies = [{"name": "deny", "query": "data.terraform.deny", "enforcement-level": "mandatory"}]
+    policy_set_id = _set(auth_client, "guard", policies=policies, **{"policies-path": "opa"})
+    _attach(auth_client, policy_set_id, "workspaces", workspace["workspace_id"])
+    version_id = _upload(auth_client, policy_set_id)
+
+    (entry,) = runner_client.get(f"{BASE}/{created_run['run_id']}/bundle").json()["policy_sets"]
+    source = urlparse(entry.pop("source_url"))
+    assert source.path.endswith(bundle_key(policy_set_id, version_id))
+    assert parse_qs(source.query)["versionId"] == [find_version_row(version_id)["object_version_id"]]
+    assert entry == {
+        "policy_set_id": policy_set_id,
+        "name": "guard",
+        "overridable": False,
+        "policies": [{"name": "deny", "query": "data.terraform.deny", "enforcement_level": "hard-mandatory"}],
+        "policies_path": "opa",
+        "policy_tool_version": "",
+        "unavailable_reason": "",
+    }
+
+
+def test_a_set_with_no_bundle_still_reaches_the_runner(auth_client, runner_client, created_run, workspace):
+    """An attached set that cannot be fetched travels with the reason, so its policies fail rather than vanish."""
+    policy_set_id = _set(auth_client, "empty")
+    _attach(auth_client, policy_set_id, "workspaces", workspace["workspace_id"])
+    (entry,) = runner_client.get(f"{BASE}/{created_run['run_id']}/bundle").json()["policy_sets"]
+    assert entry["source_url"] is None
+    assert entry["unavailable_reason"] == NO_USABLE_VERSION
+
+
+def test_an_apply_bundle_carries_no_policy_sets(auth_client, runner_client, awaiting_confirmation, workspace):
+    """The plan was already judged, so the apply is not."""
+    policy_set_id = _set(auth_client, "guard")
+    _attach(auth_client, policy_set_id, "workspaces", workspace["workspace_id"])
+    run_id = awaiting_confirmation["run_id"]
+    auth_client.post(f"{BASE}/{run_id}/confirm")
+    bundle = runner_client.get(f"{BASE}/{run_id}/bundle").json()
+    assert bundle["phase"] == "apply"
+    assert bundle["policy_sets"] == []
+
+
 def test_a_plan_bundle_never_carries_a_working_directory(runner_client, created_run):
     """A plan builds its working directory, even when an earlier archive is in the bucket."""
 
@@ -405,6 +456,24 @@ def test_the_workdir_upload_is_a_plan_artifact(auth_client, runner_client, creat
     refused = runner_client.post(
         f"{BASE}/{run_id}/artifact-uploads",
         json={"artifact": "workdir", "size_bytes": 64},
+    )
+    assert refused.status_code == 422
+
+
+def test_the_policy_results_upload_is_a_plan_artifact(auth_client, runner_client, created_run, awaiting_confirmation):
+    """Only a planning run writes its policy results, so an apply cannot replace the verdict it was confirmed on."""
+    body = runner_client.post(
+        f"{BASE}/{created_run['run_id']}/artifact-uploads",
+        json={"artifact": "policy_results", "size_bytes": 64},
+    ).json()
+    assert f"runs/{created_run['run_id']}/policy-results.json" in body["url"]
+    assert body["headers"]["Content-Type"] == "application/json"
+
+    run_id = awaiting_confirmation["run_id"]
+    auth_client.post(f"{BASE}/{run_id}/confirm")
+    refused = runner_client.post(
+        f"{BASE}/{run_id}/artifact-uploads",
+        json={"artifact": "policy_results", "size_bytes": 64},
     )
     assert refused.status_code == 422
 
@@ -484,7 +553,13 @@ def test_the_outputs_upload_is_an_apply_artifact(auth_client, runner_client, cre
 
 @pytest.mark.parametrize(
     ("artifact", "size_bytes"),
-    [("plan", 500_000_001), ("plan_json", 500_000_001), ("log", 50_000_001), ("workdir", 500_000_001)],
+    [
+        ("plan", 500_000_001),
+        ("plan_json", 500_000_001),
+        ("log", 50_000_001),
+        ("workdir", 500_000_001),
+        ("policy_results", 10_000_001),
+    ],
 )
 def test_an_upload_above_the_ceiling_is_413(runner_client, created_run, artifact, size_bytes):
     """A size past the artifact's ceiling is refused rather than signed.
@@ -840,6 +915,21 @@ def test_an_unpack_failure_writes_its_cause_onto_the_run(runner_client, created_
     assert failure["error"] == "ConfigUnpackFailed"
     error = runs_service.get_run(created_run["run_id"])["error"]
     assert error == f"The run failed with ConfigUnpackFailed: {cause}"
+
+
+@pytest.mark.parametrize("error_name", ["PolicyCheckFailed", "PolicyOverrideRequired"])
+def test_a_policy_failure_names_the_policies_on_the_run(runner_client, created_run, stepfunctions, error_name):
+    """The run's error says which mandatory policies stopped it, and the task fails under the same name."""
+    cause = "guard/deny failed, guard/tags errored"
+    response = runner_client.post(
+        f"{BASE}/{created_run['run_id']}/phase-result",
+        json={"phase": "plan", "exit_code": 1, "changes": {}, "error": cause, "error_name": error_name},
+    )
+    assert response.status_code == 200, response.text
+    (failure,) = stepfunctions.failures
+    assert failure["error"] == error_name
+    error = runs_service.get_run(created_run["run_id"])["error"]
+    assert error == f"The run failed with {error_name}: {cause}"
 
 
 def test_an_explained_cause_replaces_the_bare_error_the_state_machine_wrote(created_run):

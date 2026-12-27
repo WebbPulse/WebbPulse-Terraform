@@ -6,6 +6,7 @@ from typing import Any, Final, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from app.common.policies.run_policies import BundlePolicySet
 from app.common.runs.workspace_runs import RunStatus
 
 MAX_HEADER_NAME_LENGTH: Final = 64
@@ -497,10 +498,10 @@ class WorkloadIdentity(BaseModel):
     azure: AzureWorkloadIdentity | None = None
 
 
-ArtifactKind = Literal["plan", "plan_json", "log", "outputs_json", "workdir"]
+ArtifactKind = Literal["plan", "plan_json", "log", "outputs_json", "workdir", "policy_results"]
 """The objects a phase uploads: the binary plan, its JSON rendering, the
-redacted transcript and, after an apply, the outputs with sensitive values
-dropped."""
+redacted transcript, what the attached policy sets made of the plan and, after
+an apply, the outputs with sensitive values dropped."""
 
 
 class ArtifactUploadCreate(BaseModel):
@@ -591,6 +592,8 @@ class RunBundle(BaseModel):
     """True for `-refresh-only`."""
     run_variables: dict[str, str] = {}
     """`-var` values set on this run, HCL expressions the runner writes to a tfvars file."""
+    policy_sets: list[BundlePolicySet] = Field(default_factory=list)
+    """The policy sets the runner judges the plan against, empty when none is attached and for an apply."""
 
 
 class PhaseResult(BaseModel):

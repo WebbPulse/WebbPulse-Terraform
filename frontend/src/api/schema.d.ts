@@ -2119,7 +2119,7 @@ export interface components {
              * Artifact
              * @enum {string}
              */
-            artifact: "plan" | "plan_json" | "log" | "outputs_json" | "workdir";
+            artifact: "plan" | "plan_json" | "log" | "outputs_json" | "workdir" | "policy_results";
             /** Size Bytes */
             size_bytes: number;
         };
@@ -2281,6 +2281,38 @@ export interface components {
             kms_key_id?: string;
             /** Region */
             region: string;
+        };
+        /**
+         * BundlePolicySet
+         * @description One policy set as the runner reads it from its bundle.
+         *
+         *     Attributes:
+         *         policy_set_id: The set's id.
+         *         name: The set's name.
+         *         overridable: Whether a failed mandatory policy can be overridden.
+         *         policies: Each policy with its resolved enforcement level.
+         *         policies_path: The directory within the bundle holding the policies, empty for its root.
+         *         policy_tool_version: The OPA version the set asks for, empty for the runner's own.
+         *         source_url: The presigned GET of the pinned bundle version, or `None` when there is none to fetch.
+         *         unavailable_reason: Why there is no `source_url`, empty when there is one.
+         */
+        BundlePolicySet: {
+            /** Name */
+            name: string;
+            /** Overridable */
+            overridable: boolean;
+            /** Policies */
+            policies: components["schemas"]["ResolvedPolicy"][];
+            /** Policies Path */
+            policies_path: string;
+            /** Policy Set Id */
+            policy_set_id: string;
+            /** Policy Tool Version */
+            policy_tool_version: string;
+            /** Source Url */
+            source_url: string | null;
+            /** Unavailable Reason */
+            unavailable_reason: string;
         };
         /**
          * ConfigReadme
@@ -3463,6 +3495,22 @@ export interface components {
             items: components["schemas"]["Repository"][];
         };
         /**
+         * ResolvedPolicy
+         * @description One policy as the runner evaluates it.
+         *
+         *     Attributes:
+         *         name: The policy's name.
+         *         query: The OPA query.
+         *         enforcement_level: The level resolved against the set's `overridable`.
+         */
+        ResolvedPolicy: {
+            enforcement_level: components["schemas"]["EnforcementLevel"];
+            /** Name */
+            name: string;
+            /** Query */
+            query: string;
+        };
+        /**
          * Run
          * @description A stored run as the API renders it.
          *
@@ -3608,6 +3656,8 @@ export interface components {
             phase: "plan" | "apply";
             /** Plan Only */
             plan_only: boolean;
+            /** Policy Sets */
+            policy_sets?: components["schemas"]["BundlePolicySet"][];
             /**
              * Refresh
              * @default true
