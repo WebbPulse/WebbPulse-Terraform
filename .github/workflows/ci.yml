@@ -48,6 +48,7 @@ jobs:
             terraform:
               - 'terraform/**'
               - '.github/scripts/check_ungated_routes.py'
+              - '.github/terraform-policy-exceptions.yaml'
               - '.github/workflows/ci.yml'
             api-contract:
               - 'backend/app/**'

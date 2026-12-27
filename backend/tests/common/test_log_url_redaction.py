@@ -1,7 +1,8 @@
-"""A plan or apply log token reaches no access log, span or log line (TF-427)."""
+"""A plan or apply log token reaches no access log, span or log line (TF-427, TF-432)."""
 
 from __future__ import annotations
 
+import io
 import logging
 import re
 from pathlib import Path
@@ -9,43 +10,53 @@ from typing import TYPE_CHECKING
 
 import pytest
 from fastapi.testclient import TestClient
-from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
+from opentelemetry import trace
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
-from webbpulse.http import create_app
+from webbpulse.logging import JsonFormatter
 
+from app.common.composition.settings import get_settings
 from app.common.composition.wiring import build_domain_app
-from app.common.core.log_url_redaction import (
-    HTTP_LOGGER,
-    LogUrlSpanMiddleware,
-    LogUrlTokenFilter,
-    install_log_filter,
-    redact_log_tokens,
-)
+from app.domains.runs import tfe_runs
 
 if TYPE_CHECKING:
-    from fastapi import FastAPI
+    from collections.abc import Iterator
 
 TERRAFORM: Path = Path(__file__).resolve().parents[3] / "terraform"
 
-TOKEN: str = "1766900000.q7Zk-example_signature"  # noqa: S105
+ULID: str = "01M4MERJW1XV5D79VDF213GY5V"
 
-LOG_PATHS: tuple[str, ...] = (f"/api/v2/plans/plan-1/logs/{TOKEN}", f"/api/v2/applies/apply-1/logs/{TOKEN}")
+PHASES: tuple[str, ...] = (f"plans/plan-{ULID}", f"applies/apply-{ULID}")
 
 
-def _failing_app() -> FastAPI:
-    """An application on the shared error handlers whose log routes always raise."""
-    app = create_app(title="redaction", version="0")
+@pytest.fixture
+def spans(monkeypatch: pytest.MonkeyPatch) -> InMemorySpanExporter:
+    """Every span of an application built after this, through a process-wide provider."""
+    monkeypatch.delenv("WEBBPULSE_OTEL_DISABLED", raising=False)
+    monkeypatch.delenv("OTEL_SDK_DISABLED", raising=False)
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    monkeypatch.setattr(trace, "_TRACER_PROVIDER", provider)
+    return exporter
 
-    @app.get("/api/v2/{kind}/{phase_id}/logs/{token}")
-    def read_log(kind: str, phase_id: str, token: str) -> None:
-        """Fail the way an unforeseen fault would."""
-        msg = f"{kind} {phase_id} failed after {len(token)} characters"
-        raise RuntimeError(msg)
 
-    app.add_middleware(LogUrlSpanMiddleware)
-    return app
+@pytest.fixture
+def log_output() -> Iterator[io.StringIO]:
+    """Everything the process logs, formatted the way the deployed function writes it."""
+    output = io.StringIO()
+    handler = logging.StreamHandler(output)
+    handler.setFormatter(JsonFormatter())
+    loggers = [logging.getLogger(), logging.getLogger("webbpulse.http")]
+    levels = [logger.level for logger in loggers]
+    for logger in loggers:
+        logger.setLevel(logging.INFO)
+        logger.addHandler(handler)
+    yield output
+    for logger, level in zip(loggers, levels, strict=True):
+        logger.removeHandler(handler)
+        logger.setLevel(level)
 
 
 def test_the_api_access_log_records_the_route_and_never_the_path() -> None:
@@ -60,50 +71,31 @@ def test_the_api_access_log_records_the_route_and_never_the_path() -> None:
     assert not [value for value in fields.values() if "path" in value.lower()]
 
 
-@pytest.mark.parametrize("path", LOG_PATHS)
-def test_a_log_url_keeps_its_phase_and_loses_its_token(path: str) -> None:
-    """Only the token goes, wherever the URL is quoted."""
-    text = redact_log_tokens(f"GET https://api.example.com{path}?limit=10&offset=0 failed")
-    assert TOKEN not in text
-    assert text.endswith("/logs/{token}?limit=10&offset=0 failed")
+@pytest.mark.parametrize("phase", PHASES)
+@pytest.mark.parametrize("suffix", ["", "/unrouted"])
+def test_a_failed_log_read_exports_and_logs_no_token(
+    phase: str,
+    suffix: str,
+    spans: InMemorySpanExporter,
+    log_output: io.StringIO,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The runs application keeps a signed token out of its spans and logs, routed or not."""
 
+    def fail(*_: object) -> bool:
+        """Fail the way an unforeseen fault would."""
+        msg = "unforeseen"
+        raise RuntimeError(msg)
 
-def test_other_paths_are_left_alone() -> None:
-    """A path with no log token reads as it was."""
-    path = "/api/v1/runs/run-1/logs"
-    assert redact_log_tokens(path) == path
-
-
-@pytest.mark.parametrize("path", LOG_PATHS)
-def test_no_exported_span_carries_the_token(path: str) -> None:
-    """The server span is exported with the template's placeholder in every URL attribute."""
-    exporter = InMemorySpanExporter()
-    provider = TracerProvider()
-    provider.add_span_processor(SimpleSpanProcessor(exporter))
-    app = _failing_app()
-    FastAPIInstrumentor.instrument_app(app, tracer_provider=provider)
-    TestClient(app, raise_server_exceptions=False).get(path, params={"limit": 10})
-    exported = "".join(span.to_json() for span in exporter.get_finished_spans())
-    assert "/logs/{token}" in exported
-    assert TOKEN not in exported
-
-
-@pytest.mark.parametrize("path", LOG_PATHS)
-def test_an_unhandled_error_logs_no_token(path: str, caplog: pytest.LogCaptureFixture) -> None:
-    """The shared 500 handler's record names the phase without its token."""
-    install_log_filter()
-    with caplog.at_level(logging.INFO, logger=HTTP_LOGGER):
-        response = TestClient(_failing_app(), raise_server_exceptions=False).get(path)
-    assert response.status_code == 500
-    fields = [str(record.__dict__) for record in caplog.records if record.name == HTTP_LOGGER]
-    assert any("/logs/{token}" in field for field in fields)
-    assert not [field for field in fields if TOKEN in field]
-
-
-def test_the_runs_application_installs_both_guards() -> None:
-    """The deployed composition carries the middleware and exactly one filter."""
-    app = build_domain_app("runs")
-    build_domain_app("runs")
-    assert LogUrlSpanMiddleware in [middleware.cls for middleware in app.user_middleware]
-    filters = logging.getLogger(HTTP_LOGGER).filters
-    assert sum(isinstance(existing, LogUrlTokenFilter) for existing in filters) == 1
+    kind, _, phase_id = phase.partition("/")
+    token = tfe_runs.log_token(phase_id, get_settings())
+    monkeypatch.setattr(tfe_runs, "verify_log_token", fail)
+    client = TestClient(build_domain_app("runs"), raise_server_exceptions=False)
+    response = client.get(f"/api/v2/{phase}/logs/{token}{suffix}", params={"limit": 10})
+    assert response.status_code == (404 if suffix else 500)
+    exported = "".join(span.to_json() for span in spans.get_finished_spans())
+    logged = log_output.getvalue()
+    assert f"/api/v2/{kind}/" in exported
+    assert f"/api/v2/{kind}/" in logged
+    assert token not in exported
+    assert token not in logged
