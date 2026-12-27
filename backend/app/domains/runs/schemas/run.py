@@ -226,7 +226,7 @@ class Run(BaseModel):
     auto_apply: bool = False
     """Whether a plan with changes is confirmed by the control plane rather than a person,
     taken from the workspace's `auto_apply` at create. Never set on a plan only, pull
-    request or role check run."""
+    request or role check run, nor on one whose creator lacked `runs:apply`."""
     run_role_arn: str | None = None
     """The role this run was created with, and for a role check the role it assumes."""
     plan_role_arn: str | None = None
