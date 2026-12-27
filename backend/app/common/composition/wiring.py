@@ -265,11 +265,9 @@ def _product_middleware(settings: Settings, *, local_authorizer: bool) -> AppCon
 
     The order is the stack, innermost first: the local authorizer when asked for,
     the trailing slash redirect, the domain header naming the serving domain or the
-    monolith, the log URL token redaction, and last each domain's outer middleware.
+    monolith, and last each domain's outer middleware.
     """
     from webbpulse.http import MONOLITH_DOMAIN, DomainHeaderMiddleware, TrailingSlashMiddleware  # noqa: PLC0415
-
-    from app.common.core.log_url_redaction import LogUrlSpanMiddleware, install_log_filter  # noqa: PLC0415
 
     def install(app: FastAPI, domains: Sequence[Domain]) -> None:
         """Add the product middleware to one built application."""
@@ -277,8 +275,6 @@ def _product_middleware(settings: Settings, *, local_authorizer: bool) -> AppCon
             _install_local_authorizer(app, settings)
         app.add_middleware(TrailingSlashMiddleware, router=app.router)
         app.add_middleware(DomainHeaderMiddleware, domain=domains[0].name if len(domains) == 1 else MONOLITH_DOMAIN)
-        app.add_middleware(LogUrlSpanMiddleware)
-        install_log_filter()
         for domain in domains:
             outer: OuterMiddleware | None = domain.metadata.get(OUTER_MIDDLEWARE)
             if outer is not None:
