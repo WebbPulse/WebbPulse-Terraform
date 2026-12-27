@@ -33,7 +33,11 @@ import { contract } from '../api/contract';
 /** How many runs the recent runs list shows. */
 const RECENT_RUNS = 20;
 
-/** The project page. */
+/**
+ * The project page.
+ *
+ * @returns The project page.
+ */
 export function ProjectDetail(): React.ReactElement {
   const { projectId = '' } = useParams();
   const auth = useQueryAuth();
@@ -172,7 +176,11 @@ export function ProjectDetail(): React.ReactElement {
   );
 }
 
-/** The rename form and the delete button of a project other than the default. */
+/**
+ * The rename form and the delete button of a project other than the default.
+ *
+ * @returns The rename form and the delete button of a project other than the default.
+ */
 function ProjectSettings({
   project,
   queryKey,

@@ -12,7 +12,11 @@ export interface CollapsibleProps {
   children: ReactNode;
 }
 
-/** A bordered row whose body renders only while open, so a closed one fetches nothing. */
+/**
+ * A bordered row whose body renders only while open, so a closed one fetches nothing.
+ *
+ * @returns A bordered row whose body renders only while open, so a closed one fetches nothing.
+ */
 export function Collapsible({
   title,
   summary,

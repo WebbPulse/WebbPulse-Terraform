@@ -7,7 +7,12 @@ import type {
   ModuleVersionDetail,
 } from '../../api';
 
-/** A published version, overridable field by field. */
+/**
+ * A published version, overridable field by field.
+ *
+ * @param overrides - Fields to override on the fixture.
+ * @returns A published version, overridable field by field.
+ */
 export function aVersion(
   overrides: Partial<ModuleVersion> = {}
 ): ModuleVersion {
@@ -26,7 +31,12 @@ export function aVersion(
   };
 }
 
-/** A connected module with a published and a failed version. */
+/**
+ * A connected module with a published and a failed version.
+ *
+ * @param overrides - Fields to override on the fixture.
+ * @returns A connected module with a published and a failed version.
+ */
 export function aModule(overrides: Partial<Module> = {}): Module {
   return {
     namespace: 'WebbPulse',
@@ -50,7 +60,12 @@ export function aModule(overrides: Partial<Module> = {}): Module {
   };
 }
 
-/** Documentation with one of everything, and a submodule. */
+/**
+ * Documentation with one of everything, and a submodule.
+ *
+ * @param overrides - Fields to override on the fixture.
+ * @returns Documentation with one of everything, and a submodule.
+ */
 export function someDocs(overrides: Partial<ModuleDocs> = {}): ModuleDocs {
   return {
     readme: '# Network\n\nBuilds a **VPC**.\n\n<script>alert(1)</script>\n',
@@ -100,7 +115,12 @@ export function someDocs(overrides: Partial<ModuleDocs> = {}): ModuleDocs {
   };
 }
 
-/** The detail of the published version with its documentation. */
+/**
+ * The detail of the published version with its documentation.
+ *
+ * @param overrides - Fields to override on the fixture.
+ * @returns The detail of the published version with its documentation.
+ */
 export function aVersionDetail(
   overrides: Partial<ModuleVersionDetail> = {}
 ): ModuleVersionDetail {

@@ -31,7 +31,11 @@ import {
 import { VersionStatusBadge } from './VersionStatusBadge';
 import { contract } from '../../api/contract';
 
-/** The provider page. */
+/**
+ * The provider page.
+ *
+ * @returns The provider page.
+ */
 export function ProviderDetail(): React.ReactElement {
   const params = useParams();
   const namespace = params['namespace'] ?? '';
@@ -198,7 +202,11 @@ export function ProviderDetail(): React.ReactElement {
   );
 }
 
-/** The resync and delete buttons an admin sees. */
+/**
+ * The resync and delete buttons an admin sees.
+ *
+ * @returns The resync and delete buttons an admin sees.
+ */
 function ProviderActions({
   provider,
 }: {

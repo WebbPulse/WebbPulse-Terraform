@@ -1,8 +1,14 @@
 /** Whether the signed in person holds the admin role, for hiding admin only navigation. */
 
 import { useAuth } from '@webbpulse/auth/react';
+import { isRecord } from '../api/contract';
 
-/** The `roles` claim of a JWT, or an empty list when it cannot be read. */
+/**
+ * The `roles` claim of a JWT, or an empty list when it cannot be read.
+ *
+ * @param token - The token.
+ * @returns The `roles` claim of a JWT, or an empty list when it cannot be read.
+ */
 export function rolesFromToken(token: string | null): string[] {
   const payload = token?.split('.')[1];
   if (payload === undefined || payload === '') {
@@ -10,8 +16,8 @@ export function rolesFromToken(token: string | null): string[] {
   }
   try {
     const padded = payload.replace(/-/g, '+').replace(/_/g, '/');
-    const claims = JSON.parse(atob(padded)) as { roles?: unknown };
-    const roles = claims.roles;
+    const claims: unknown = JSON.parse(atob(padded));
+    const roles = isRecord(claims) ? claims['roles'] : undefined;
     if (Array.isArray(roles)) {
       return roles.map(String);
     }
@@ -21,15 +27,20 @@ export function rolesFromToken(token: string | null): string[] {
   }
 }
 
-/** Whether a user record says it is an admin, for a loader that returns the flag. */
+/**
+ * Whether a user record says it is an admin, for a loader that returns the flag.
+ *
+ * @param user - The user.
+ * @returns Whether a user record says it is an admin, for a loader that returns the flag.
+ */
 function userIsAdmin(user: unknown): boolean {
-  if (typeof user !== 'object' || user === null) {
+  if (!isRecord(user)) {
     return false;
   }
-  const record = user as { is_admin?: unknown; roles?: unknown };
+  const roles = user['roles'];
   return (
-    record.is_admin === true ||
-    (Array.isArray(record.roles) && record.roles.includes('admin'))
+    user['is_admin'] === true ||
+    (Array.isArray(roles) && roles.includes('admin'))
   );
 }
 
@@ -39,6 +50,8 @@ function userIsAdmin(user: unknown): boolean {
  * Only ever a hint for what the rail shows: every admin route is enforced by the
  * API's `admin` scope, so a wrong answer here hides a link or shows one that
  * answers 403, and grants nothing.
+ *
+ * @returns Whether the session is an admin's.
  */
 export function useIsAdmin(): boolean {
   const { user, getAccessToken } = useAuth();

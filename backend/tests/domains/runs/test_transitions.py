@@ -26,6 +26,13 @@ PLAN_OUTPUTS_ONLY = {
     "has_changes": True,
     "error": "",
 }
+PLAN_IMPORTS_ONLY = {
+    "phase": "plan",
+    "exit_code": 0,
+    "changes": {"add": 0, "change": 0, "destroy": 0},
+    "has_changes": True,
+    "error": "",
+}
 PLAN_NO_CHANGES = {
     "phase": "plan",
     "exit_code": 0,
@@ -72,6 +79,21 @@ def test_a_plan_changing_only_outputs_awaits_confirmation(created_run):
     assert updated["status"] == "awaiting_confirmation"
     assert updated["changes"] == {"add": 0, "change": 0, "destroy": 0}
     assert stored_run(created_run["run_id"])["has_changes"] is True
+
+
+def test_an_import_only_plan_awaits_confirmation(created_run):
+    """A plan that only imports counts no add, change or destroy, yet its imports need the apply."""
+    updated = runs_service.record_phase_result(created_run["run_id"], PLAN_IMPORTS_ONLY)
+    assert updated["status"] == "awaiting_confirmation"
+    assert updated["changes"] == {"add": 0, "change": 0, "destroy": 0}
+    assert stored_run(created_run["run_id"])["has_changes"] is True
+
+
+def test_a_true_no_op_plan_still_finishes(created_run):
+    """With no counts and no state change reported, the run ends at its plan."""
+    updated = runs_service.record_phase_result(created_run["run_id"], {**PLAN_NO_CHANGES, "has_changes": False})
+    assert updated["status"] == "planned_and_finished"
+    assert stored_run(created_run["run_id"])["has_changes"] is False
 
 
 def test_a_plan_with_no_changes_records_that_it_has_none(created_run):

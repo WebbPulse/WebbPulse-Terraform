@@ -21,7 +21,11 @@ const CRUMBS = [
 const PRIMARY_LINK_CLASS =
   'inline-flex h-8 items-center rounded-md bg-accent px-3 text-sm font-medium text-accent-contrast hover:bg-accent-hover';
 
-/** The setup callback page. */
+/**
+ * The setup callback page.
+ *
+ * @returns The setup callback page.
+ */
 export function GitHubSetup(): React.ReactElement {
   const params = useInitialParams();
   const installationId = Number(params.get('installation_id') ?? '');
@@ -82,7 +86,11 @@ export function GitHubSetup(): React.ReactElement {
   );
 }
 
-/** The confirmed installation, its repositories and what to do next. */
+/**
+ * The confirmed installation, its repositories and what to do next.
+ *
+ * @returns The confirmed installation, its repositories and what to do next.
+ */
 function Installed({
   installation,
   updated,

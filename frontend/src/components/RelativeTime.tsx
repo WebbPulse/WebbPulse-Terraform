@@ -15,6 +15,8 @@ export interface RelativeTimeProps {
  *
  * A value computed once at render goes stale the moment nothing else changes,
  * which is how "just now" ended up beside a minute long duration.
+ *
+ * @returns The timestamp as "3 min ago", re-rendered as the clock moves.
  */
 export function RelativeTime({
   iso,

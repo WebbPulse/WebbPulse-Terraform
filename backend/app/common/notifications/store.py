@@ -17,6 +17,7 @@ from boto3.dynamodb.conditions import Attr, Key
 from webbpulse.dynamodb import ConditionFailed, Repository, new_ulid, now_iso
 from webbpulse.http.safe_client import UnsafeDestination, parse_destination
 from webbpulse.identity.crypto import EnvelopeDecryptionFailed, SealedSecret
+from webbpulse.pagination import iter_all
 
 from app.common.composition.settings import Settings, get_settings
 from app.common.core import variable_cipher
@@ -191,7 +192,9 @@ def _validate_name(name: object) -> str:
 def list_configurations(workspace_id: str, *, settings: Settings | None = None) -> list[dict[str, Any]]:
     """Every configuration on one workspace, oldest first."""
     resolved = settings or get_settings()
-    return list(_repository(resolved).iter_query(Key("workspace_id").eq(workspace_id)))
+    return list(
+        iter_all(_repository(resolved).query_pages(Key("workspace_id").eq(workspace_id)), reason="completeness-check")
+    )
 
 
 def get_configuration(workspace_id: str, notification_id: str, *, settings: Settings | None = None) -> dict[str, Any]:

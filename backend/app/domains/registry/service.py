@@ -34,6 +34,7 @@ import boto3
 from boto3.dynamodb.conditions import Attr, Key
 from botocore.exceptions import BotoCoreError, ClientError
 from webbpulse.dynamodb import ConditionFailed, now_iso
+from webbpulse.pagination import iter_all
 from webbpulse.storage import presigned_get
 
 from app.common.composition.settings import Settings, get_settings
@@ -311,16 +312,22 @@ def connected_modules(repository_id: str, *, settings: Settings | None = None) -
     """
     resolved = settings or get_settings()
     return list(
-        repositories.registry(resolved).iter_scan(
-            filter_expression=Attr("sk").eq(MODULE_SK) & Attr("vcs_repository_id").eq(str(repository_id))
+        iter_all(
+            repositories.registry(resolved).scan_pages(
+                filter_expression=Attr("sk").eq(MODULE_SK) & Attr("vcs_repository_id").eq(str(repository_id))
+            ),
+            reason="lookup-without-index",
         )
     )
 
 
 def version_rows(namespace: str, name: str, provider: str, *, settings: Settings) -> Iterable[dict[str, Any]]:
     """Every version row of one module, whatever its status."""
-    return repositories.registry(settings).iter_query(
-        Key("pk").eq(module_pk(namespace, name, provider)) & Key("sk").begins_with(VERSION_SK_PREFIX)
+    return iter_all(
+        repositories.registry(settings).query_pages(
+            Key("pk").eq(module_pk(namespace, name, provider)) & Key("sk").begins_with(VERSION_SK_PREFIX)
+        ),
+        reason="completeness-check",
     )
 
 
@@ -403,7 +410,10 @@ def list_modules(*, settings: Settings | None = None) -> list[dict[str, Any]]:
     resolved = settings or get_settings()
     heads: dict[str, Mapping[str, Any]] = {}
     versions: dict[str, list[Mapping[str, Any]]] = {}
-    for row in repositories.registry(resolved).iter_scan(filter_expression=Attr("pk").begins_with(MODULE_PK_PREFIX)):
+    for row in iter_all(
+        repositories.registry(resolved).scan_pages(filter_expression=Attr("pk").begins_with(MODULE_PK_PREFIX)),
+        reason="operator-listing",
+    ):
         pk = str(row["pk"])
         if row.get("sk") == MODULE_SK:
             heads[pk] = row
@@ -420,7 +430,12 @@ def get_module(namespace: str, name: str, provider: str, *, settings: Settings |
         RegistryModuleNotFoundError: Nothing sits at the address.
     """
     resolved = settings or get_settings()
-    rows = list(repositories.registry(resolved).iter_query(Key("pk").eq(module_pk(namespace, name, provider))))
+    rows = list(
+        iter_all(
+            repositories.registry(resolved).query_pages(Key("pk").eq(module_pk(namespace, name, provider))),
+            reason="completeness-check",
+        )
+    )
     if not rows:
         msg = f"{namespace}/{name}/{provider}"
         raise RegistryModuleNotFoundError(msg)
@@ -522,7 +537,7 @@ def delete_module(namespace: str, name: str, provider: str, *, settings: Setting
     """
     resolved = settings or get_settings()
     table = repositories.registry(resolved)
-    rows = list(table.iter_query(Key("pk").eq(module_pk(namespace, name, provider))))
+    rows = list(iter_all(table.query_pages(Key("pk").eq(module_pk(namespace, name, provider))), reason="cleanup-sweep"))
     if not rows:
         msg = f"{namespace}/{name}/{provider}"
         raise RegistryModuleNotFoundError(msg)

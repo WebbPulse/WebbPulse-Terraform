@@ -28,7 +28,7 @@ from vcs_helpers import BASE_SHA, HEAD_SHA, MERGE_SHA, REPO, REPOSITORY_ID
 from app.common.composition import settings as settings_module
 from app.common.db import repositories
 from app.common.github import loader
-from app.domains.runs import reporting
+from app.domains.runs import check_text, reporting
 from app.domains.runs import service as runs_service
 from app.domains.runs.consumers import dispatch, reports
 from tests.conftest import ARTIFACTS_BUCKET, REGION, RUNNER_LOG_GROUP
@@ -1232,6 +1232,72 @@ def test_a_finished_plan_lists_each_changed_address_in_its_check(pr_ready, setti
     assert "visible-name" not in text
 
 
+def test_an_apply_run_s_check_names_the_resources_its_refresh_found_drifted(push_ready, settings):
+    """The push run's plan refreshed, and its summary names each drifted address after the counts."""
+    store_run(settings, "run-1", "ws-1", "awaiting_confirmation", changes={"add": 0, "change": 1, "destroy": 0})
+    boto3.client("s3", region_name=REGION).put_object(
+        Bucket=ARTIFACTS_BUCKET,
+        Key=runs_service.plan_json_key("run-1"),
+        Body=json.dumps(
+            {
+                "resource_changes": [planned("aws_iam_role.ci", ["update"])],
+                "resource_drift": [
+                    planned("aws_iam_role.ci", ["update"]),
+                    planned("aws_s3_bucket.logs", ["delete"]),
+                    planned("aws_s3_bucket.same", ["no-op"]),
+                ],
+            }
+        ).encode(),
+        ContentType="application/json",
+    )
+    reporting.report_run("run-1", settings=settings)
+
+    [own] = push_ready.named("webbpulse-terraform/network")
+    assert own["output"]["summary"] == (
+        "Terraform plan: 0 to add, 1 to change, 0 to destroy.\n\n"
+        "Drift: the refresh found 2 resources changed outside Terraform.\n"
+        "- `aws_iam_role.ci`\n"
+        "- `aws_s3_bucket.logs`"
+    )
+
+
+def test_a_refreshing_plan_without_drift_says_nothing_about_it(push_ready, settings):
+    """No drift line is added to a refreshing plan that found none."""
+    store_run(settings, "run-1", "ws-1", "awaiting_confirmation", changes={"add": 3, "change": 0, "destroy": 1})
+    upload_plan("run-1", [planned("aws_s3_bucket.logs", ["create"])])
+    reporting.report_run("run-1", settings=settings)
+    [own] = push_ready.named("webbpulse-terraform/network")
+    assert own["output"]["summary"] == "Terraform plan: 3 to add, 0 to change, 1 to destroy."
+
+
+def test_a_pull_request_plan_without_refresh_says_it_cannot_show_drift(pr_ready, settings):
+    """A `-refresh=false` plan's summary says it compared against stored state rather than implying no drift."""
+    store_run(
+        settings,
+        "run-1",
+        "ws-1",
+        "planned_and_finished",
+        source="vcs_pr",
+        refresh=False,
+        changes={"add": 0, "change": 0, "destroy": 0},
+    )
+    upload_plan("run-1", [])
+    reporting.report_run("run-1", settings=settings)
+    [own] = pr_ready.named("webbpulse-terraform/network")
+    summary = own["output"]["summary"]
+    assert summary.startswith("Terraform plan: no changes.\n\nPlanned with `-refresh=false`")
+    assert "not shown" in summary
+
+
+def test_refresh_line_counts_drift_past_the_shown_limit():
+    """Past `DRIFT_SHOWN` addresses the line counts the rest instead of naming them."""
+    drifted = [f"aws_s3_bucket.b{index}" for index in range(reporting.DRIFT_SHOWN + 3)]
+    line = reporting.refresh_line({"refresh": True}, drifted)
+    assert line is not None
+    assert line.endswith("- and 3 more")
+    assert line.count("- `") == reporting.DRIFT_SHOWN
+
+
 def test_a_run_whose_plan_has_not_finished_keeps_its_message_as_the_text(pr_ready, settings):
     """Before the plan finishes, or without its plan JSON, the text is the run's message alone."""
     store_run(settings, "run-1", "ws-1", "planning", source="vcs_pr", message="Pull request #7 at aaaaaaa")
@@ -1293,6 +1359,83 @@ def test_an_errored_run_without_a_log_still_reports_its_error(push_ready, settin
     reporting.report_run("run-1", settings=settings)
     [own] = push_ready.named("webbpulse-terraform/network")
     assert own["output"]["summary"] == "Plan did not finish.\n\nThe run failed with InitFailed."
+
+
+def diagnostic(index: int, phase: str = "plan", **fields: Any) -> dict[str, Any]:
+    """One stored diagnostic, numbered so a test can tell which were listed."""
+    return {"phase": phase, "summary": f"Error number {index}", "detail": "", "log_line": index + 1, **fields}
+
+
+@pytest.mark.usefixtures("runner_log_group")
+def test_an_errored_run_lists_its_diagnostic_in_the_check(pr_ready, settings):
+    """The summary keeps the run's error, then lists the diagnostic instead of the first log line."""
+    store_run(
+        settings,
+        "run-1",
+        "ws-1",
+        "errored",
+        source="vcs_pr",
+        error="The run failed with PlanFailed.",
+        diagnostics=[
+            diagnostic(
+                1,
+                summary="Resource precondition failed",
+                detail="At least two replicas are required.",
+                address="null_resource.gate",
+                filename="main.tf",
+                line=Decimal(12),
+            )
+        ],
+    )
+    write_log("run-1", "plan", ["Error: Resource precondition failed"])
+    reporting.report_run("run-1", settings=settings)
+
+    [own] = pr_ready.named("webbpulse-terraform/network")
+    assert own["output"]["summary"] == (
+        "Plan did not finish.\n\nThe run failed with PlanFailed.\n\n"
+        "**Resource precondition failed**\n"
+        "`null_resource.gate` in `main.tf:12`\n"
+        "```text\nAt least two replicas are required.\n```"
+    )
+
+
+def test_an_errored_run_lists_three_diagnostics_and_counts_the_rest(push_ready, settings):
+    """Five diagnostics show the first three, the apply's first, and point at the run page for two."""
+    stored = [diagnostic(1, "plan"), diagnostic(2, "plan"), *(diagnostic(index, "apply") for index in (3, 4, 5))]
+    store_run(settings, "run-1", "ws-1", "errored", diagnostics=stored)
+    reporting.report_run("run-1", settings=settings)
+
+    [own] = push_ready.named("webbpulse-terraform/network")
+    summary = own["output"]["summary"]
+    assert [index for index in range(1, 6) if f"Error number {index}" in summary] == [3, 4, 5]
+    assert summary.endswith("+2 more on the run page.")
+
+
+def test_a_diagnostic_cannot_inject_markdown_into_the_check(push_ready, settings):
+    """A summary renders as literal text and a detail cannot close its fence."""
+    store_run(
+        settings,
+        "run-1",
+        "ws-1",
+        "errored",
+        diagnostics=[diagnostic(1, summary="**bold** @octocat [x](https://e.invalid)", detail="```\n# heading")],
+    )
+    reporting.report_run("run-1", settings=settings)
+
+    [own] = push_ready.named("webbpulse-terraform/network")
+    summary = own["output"]["summary"]
+    assert "**\\*\\*bold\\*\\* \\@octocat \\[x\\]\\(https\\:\\/\\/e\\.invalid\\)**" in summary
+    assert "````text\n```\n# heading\n````" in summary
+
+
+def test_a_long_detail_is_cut_in_the_check(push_ready, settings):
+    """A detail longer than the check shows ends in an ellipsis."""
+    store_run(settings, "run-1", "ws-1", "errored", diagnostics=[diagnostic(1, detail="d" * 2000)])
+    reporting.report_run("run-1", settings=settings)
+
+    [own] = push_ready.named("webbpulse-terraform/network")
+    assert ("d" * (check_text.DIAGNOSTIC_DETAIL_SHOWN - 1) + "…\n```") in own["output"]["summary"]
+    assert "d" * check_text.DIAGNOSTIC_DETAIL_SHOWN not in own["output"]["summary"]
 
 
 def write_log(run_id: str, phase: str, messages: list[str]) -> None:

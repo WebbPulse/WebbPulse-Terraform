@@ -73,7 +73,11 @@ interface Address {
   provider: string;
 }
 
-/** The module page. */
+/**
+ * The module page.
+ *
+ * @returns The module page.
+ */
 export function ModuleDetail(): React.ReactElement {
   const params = useParams();
   const address: Address = {
@@ -140,7 +144,11 @@ export function ModuleDetail(): React.ReactElement {
   );
 }
 
-/** The page once the module has loaded. */
+/**
+ * The page once the module has loaded.
+ *
+ * @returns The page once the module has loaded.
+ */
 function ModulePage({
   module,
   selected,
@@ -320,7 +328,11 @@ function ModulePage({
   );
 }
 
-/** The resync and delete buttons an admin sees. */
+/**
+ * The resync and delete buttons an admin sees.
+ *
+ * @returns The resync and delete buttons an admin sees.
+ */
 function ModuleActions({ module }: { module: Module }): React.ReactElement {
   const navigate = useNavigate();
   const [confirming, setConfirming] = useState(false);
@@ -419,7 +431,11 @@ function ModuleActions({ module }: { module: Module }): React.ReactElement {
   );
 }
 
-/** Where the selected version came from and when it was published. */
+/**
+ * Where the selected version came from and when it was published.
+ *
+ * @returns Where the selected version came from and when it was published.
+ */
 function VersionFacts({
   module,
   version,
@@ -483,7 +499,11 @@ function VersionFacts({
   );
 }
 
-/** One documentation tab, or why the selected version has none to show. */
+/**
+ * One documentation tab, or why the selected version has none to show.
+ *
+ * @returns One documentation tab, or why the selected version has none to show.
+ */
 function DocsPanel({
   tab,
   module,
@@ -586,7 +606,11 @@ function DocsPanel({
   );
 }
 
-/** Each submodule with its own usage snippet, inputs and outputs. */
+/**
+ * Each submodule with its own usage snippet, inputs and outputs.
+ *
+ * @returns Each submodule with its own usage snippet, inputs and outputs.
+ */
 function Submodules({
   module,
   version,
@@ -631,7 +655,11 @@ function Submodules({
   );
 }
 
-/** Every version, newest first, with its status and any publishing error. */
+/**
+ * Every version, newest first, with its status and any publishing error.
+ *
+ * @returns Every version, newest first, with its status and any publishing error.
+ */
 function VersionsTable({
   module,
   selected,
@@ -700,7 +728,11 @@ function VersionsTable({
   );
 }
 
-/** A quiet line in place of a panel's content. */
+/**
+ * A quiet line in place of a panel's content.
+ *
+ * @returns A quiet line in place of a panel's content.
+ */
 function Notice({
   children,
 }: {

@@ -1,4 +1,4 @@
-"""The App settings loader: a short TTL over the `app` secret, and nothing longer."""
+"""The App settings loader: `app_secrets` with a short TTL over the `app` secret, and nothing longer."""
 
 from __future__ import annotations
 
@@ -74,6 +74,38 @@ def test_invalidate_rereads_at_once(secret_arn, private_key_pem):
     write(secret_arn, {"GITHUB_APP_ID": str(APP_ID), "GITHUB_PRIVATE_KEY": private_key_pem})
     loader.invalidate(secret_arn)
     assert loader.github_app_settings(secret_arn, clock=clock).app_id == str(APP_ID)
+
+
+def test_a_secret_written_later_is_seen_after_the_ttl(private_key_pem):
+    """A secret that does not exist yet reads as unconfigured, and that miss is cached."""
+    clock = Clock()
+    name = "loader-test-later"
+    with pytest.raises(GitHubNotConfigured):
+        loader.github_app_settings(name, clock=clock)
+
+    boto3.client("secretsmanager", region_name="us-west-2").create_secret(
+        Name=name, SecretString=json.dumps({"GITHUB_APP_ID": str(APP_ID), "GITHUB_PRIVATE_KEY": private_key_pem})
+    )
+    clock.now = loader.TTL_SECONDS - 1
+    with pytest.raises(GitHubNotConfigured):
+        loader.github_app_settings(name, clock=clock)
+
+    clock.now = loader.TTL_SECONDS + 1
+    assert loader.github_app_settings(name, clock=clock).app_id == str(APP_ID)
+
+
+def test_the_environment_wins_over_the_secret(secret_arn, private_key_pem, monkeypatch):
+    """A non-empty environment variable overrides the secret key of the same name."""
+    write(secret_arn, {"GITHUB_APP_ID": "1", "GITHUB_PRIVATE_KEY": private_key_pem})
+    monkeypatch.setenv("GITHUB_APP_ID", str(APP_ID))
+    assert loader.github_app_settings(secret_arn, clock=Clock()).app_id == str(APP_ID)
+
+
+def test_an_empty_environment_variable_does_not_hide_the_secret(secret_arn, private_key_pem, monkeypatch):
+    """An empty environment variable leaves the secret's value in place."""
+    write(secret_arn, {"GITHUB_APP_ID": str(APP_ID), "GITHUB_PRIVATE_KEY": private_key_pem})
+    monkeypatch.setenv("GITHUB_APP_ID", "")
+    assert loader.github_app_settings(secret_arn, clock=Clock()).app_id == str(APP_ID)
 
 
 def test_the_error_names_keys_not_values(secret_arn):

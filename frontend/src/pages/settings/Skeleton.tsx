@@ -1,6 +1,10 @@
 /** Placeholders shaped like the GitHub settings content, shown while it loads. */
 
-/** One pulsing bar. */
+/**
+ * One pulsing bar.
+ *
+ * @returns One pulsing bar.
+ */
 export function SkeletonBar({
   className = '',
 }: {
@@ -14,7 +18,11 @@ export function SkeletonBar({
   );
 }
 
-/** A section frame with a heading and a few lines, labelled for assistive technology. */
+/**
+ * A section frame with a heading and a few lines, labelled for assistive technology.
+ *
+ * @returns A section frame with a heading and a few lines, labelled for assistive technology.
+ */
 export function SectionSkeleton({
   label,
   lines = 3,
@@ -44,7 +52,11 @@ export function SectionSkeleton({
   );
 }
 
-/** Rows standing in for a list or table body. */
+/**
+ * Rows standing in for a list or table body.
+ *
+ * @returns Rows standing in for a list or table body.
+ */
 export function RowsSkeleton({
   label,
   rows = 3,

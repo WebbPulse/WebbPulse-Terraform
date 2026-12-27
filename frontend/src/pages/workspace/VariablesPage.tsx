@@ -21,7 +21,11 @@ import { contract } from '../../api/contract';
 /** The categories a variable can be in. */
 const CATEGORIES: readonly VariableCategory[] = ['terraform', 'env'];
 
-/** The variables page. */
+/**
+ * The variables page.
+ *
+ * @returns The variables page.
+ */
 export function VariablesPage(): React.ReactElement {
   const { workspace } = useWorkspace();
   const workspaceId = workspace.workspace_id;
@@ -102,7 +106,11 @@ export function VariablesPage(): React.ReactElement {
   );
 }
 
-/** The table of variables, each row with an edit and a delete. */
+/**
+ * The table of variables, each row with an edit and a delete.
+ *
+ * @returns The table of variables, each row with an edit and a delete.
+ */
 function VariableTable({
   workspaceId,
   queryKey,
@@ -225,6 +233,8 @@ function VariableTable({
  * Editing a sensitive variable starts with an empty value box, because the API
  * never returns the stored one: a save re-enters it rather than round-tripping
  * a value the browser was never given.
+ *
+ * @returns The form that writes one variable.
  */
 function VariableForm({
   workspaceId,
@@ -320,7 +330,12 @@ function VariableForm({
               {...control}
               value={category}
               onChange={(event) => {
-                setCategory(event.target.value as VariableCategory);
+                const picked = CATEGORIES.find(
+                  (candidate) => candidate === event.target.value
+                );
+                if (picked !== undefined) {
+                  setCategory(picked);
+                }
               }}
               className={INPUT_CLASS}
             >

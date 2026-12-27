@@ -43,7 +43,12 @@ import {
 /** One step of the flow. */
 type StepId = 'workflow' | 'repository' | 'settings';
 
-/** The steps a workflow walks through, with their labels. */
+/**
+ * The steps a workflow walks through, with their labels.
+ *
+ * @param workflow - The workflow.
+ * @returns The steps a workflow walks through, with their labels.
+ */
 function stepsFor(
   workflow: Workflow | null
 ): readonly { id: StepId; label: string }[] {
@@ -54,7 +59,11 @@ function stepsFor(
     : [first, last];
 }
 
-/** The new workspace page. */
+/**
+ * The new workspace page.
+ *
+ * @returns The new workspace page.
+ */
 export function NewWorkspace(): React.ReactElement {
   const navigate = useNavigate();
   const isAdmin = useIsAdmin();
@@ -210,6 +219,8 @@ export function NewWorkspace(): React.ReactElement {
  *
  * A finished step is a button back to itself, so a choice can be revisited
  * without walking back one step at a time.
+ *
+ * @returns The numbered steps across the top, as HCP Terraform draws them.
  */
 function StepIndicator({
   steps,
@@ -300,7 +311,11 @@ function StepIndicator({
   );
 }
 
-/** A step's panel: its heading, one line of context, the body and its buttons. */
+/**
+ * A step's panel: its heading, one line of context, the body and its buttons.
+ *
+ * @returns A step's panel: its heading, one line of context, the body and its buttons.
+ */
 function StepSection({
   title,
   description,
@@ -366,7 +381,11 @@ const WORKFLOW_ICONS: Record<Workflow, ReactNode> = {
   ),
 };
 
-/** Step one: three wide tiles, version control first, each advancing on a click. */
+/**
+ * Step one: three wide tiles, version control first, each advancing on a click.
+ *
+ * @returns Step one: three wide tiles, version control first, each advancing on a click.
+ */
 function WorkflowStep({
   onChoose,
 }: {
@@ -452,7 +471,11 @@ interface SettingsStepProps {
   onSubmit: () => void;
 }
 
-/** The last step: name and description, with the rest under advanced options. */
+/**
+ * The last step: name and description, with the rest under advanced options.
+ *
+ * @returns The last step: name and description, with the rest under advanced options.
+ */
 function SettingsStep({
   workflow,
   repository,

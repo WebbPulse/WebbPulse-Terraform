@@ -34,7 +34,12 @@ export interface MockFetch {
   route: (key: string, response: RouteResponse) => void;
 }
 
-/** Parses a request body back into a value, or undefined when there is none. */
+/**
+ * Parses a request body back into a value, or undefined when there is none.
+ *
+ * @param init - The request init.
+ * @returns The parsed body, or undefined.
+ */
 function readBody(init: RequestInit | undefined): unknown {
   const body = init?.body;
   if (body === undefined || body === null) {
@@ -55,6 +60,9 @@ function readBody(init: RequestInit | undefined): unknown {
  *
  * An unrouted request answers 404 with the shared error envelope, so a missing
  * route fails the test that needed it rather than hanging.
+ *
+ * @param routes - Responses by route.
+ * @returns A `fetch` serving a route table.
  */
 export function mockFetch(routes: Routes = {}): MockFetch {
   const table = { ...routes };

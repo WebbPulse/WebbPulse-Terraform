@@ -1,6 +1,7 @@
 /** Turning a plan's before and after objects into the rows a diff renders. */
 
 import type { PlanAction, PlanResourceChange } from '../../api/runPlan';
+import { isRecord } from '../../api/contract';
 
 /** The glyph Terraform prints beside a resource for each action. */
 const GLYPHS: Record<PlanAction, string> = {
@@ -13,7 +14,12 @@ const GLYPHS: Record<PlanAction, string> = {
   'no-op': ' ',
 };
 
-/** The glyph for an action, as the engine's own plan output prints it. */
+/**
+ * The glyph for an action, as the engine's own plan output prints it.
+ *
+ * @param action - The action to apply.
+ * @returns The glyph for an action, as the engine's own plan output prints it.
+ */
 export function actionGlyph(action: PlanAction): string {
   return GLYPHS[action];
 }
@@ -29,7 +35,12 @@ const ACTION_LABELS: Record<PlanAction, string> = {
   'no-op': 'unchanged',
 };
 
-/** What the action does to the resource, in words. */
+/**
+ * What the action does to the resource, in words.
+ *
+ * @param action - The action to apply.
+ * @returns What the action does to the resource, in words.
+ */
 export function actionLabel(action: PlanAction): string {
   return ACTION_LABELS[action];
 }
@@ -38,7 +49,12 @@ export function actionLabel(action: PlanAction): string {
 export type ActionTone =
   'add' | 'change' | 'destroy' | 'replace' | 'read' | 'none';
 
-/** The colour family for an action. */
+/**
+ * The colour family for an action.
+ *
+ * @param action - The action to apply.
+ * @returns The colour family for an action.
+ */
 export function actionTone(action: PlanAction): ActionTone {
   switch (action) {
     case 'create':
@@ -80,14 +96,23 @@ export interface AttributeDiff {
 /** A record with unknown values, which is what a plan's objects are. */
 type Bag = Record<string, unknown>;
 
-/** Reads a value as a bag, or an empty one when it is not an object. */
+/**
+ * Reads a value as a bag, or an empty one when it is not an object.
+ *
+ * @param value - The value to check.
+ * @returns A value as a bag, or an empty one when it is not an object.
+ */
 function asBag(value: unknown): Bag {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-    ? (value as Bag)
-    : {};
+  return isRecord(value) ? value : {};
 }
 
-/** Whether a sensitive marker covers this key. */
+/**
+ * Whether a sensitive marker covers this key.
+ *
+ * @param marker - The marker.
+ * @param key - The key.
+ * @returns Whether a sensitive marker covers this key.
+ */
 function isSensitiveAt(marker: unknown, key: string): boolean {
   if (marker === true) {
     return true;
@@ -101,6 +126,10 @@ function isSensitiveAt(marker: unknown, key: string): boolean {
  *
  * `after_unknown` mirrors the shape of the resource, carrying `true` at a key
  * whose value the engine cannot know until the change is applied.
+ *
+ * @param afterUnknown - The values known only after apply.
+ * @param key - The key.
+ * @returns Whether the value after is unknown at plan time.
  */
 function isUnknownAt(afterUnknown: unknown, key: string): boolean {
   if (afterUnknown === true) {
@@ -120,7 +149,13 @@ function isUnknownAt(afterUnknown: unknown, key: string): boolean {
   return false;
 }
 
-/** Whether two plan values are the same, compared structurally. */
+/**
+ * Whether two plan values are the same, compared structurally.
+ *
+ * @param left - The left-hand value.
+ * @param right - The right-hand value.
+ * @returns Whether two plan values are the same, compared structurally.
+ */
 function sameValue(left: unknown, right: unknown): boolean {
   if (left === right) {
     return true;
@@ -134,7 +169,12 @@ function sameValue(left: unknown, right: unknown): boolean {
   return JSON.stringify(left) === JSON.stringify(right);
 }
 
-/** The attribute names a replace path points at, at the top level. */
+/**
+ * The attribute names a replace path points at, at the top level.
+ *
+ * @param paths - The paths.
+ * @returns The attribute names a replace path points at, at the top level.
+ */
 function replacedKeys(paths: (string | number)[][]): Set<string> {
   const keys = new Set<string>();
   for (const path of paths) {
@@ -155,6 +195,9 @@ function replacedKeys(paths: (string | number)[][]): Set<string> {
  * how the engine's own output reads them. An attribute that is null or absent
  * on both sides and not unknown is left out, the way the engine and HCP
  * Terraform leave out the unset arguments of a create.
+ *
+ * @param change - The change.
+ * @returns Every attribute of a resource change, ordered by name.
  */
 export function attributeDiffs(
   change: PlanResourceChange
@@ -213,7 +256,12 @@ export function attributeDiffs(
   });
 }
 
-/** How a value is printed in a diff cell. */
+/**
+ * How a value is printed in a diff cell.
+ *
+ * @param value - The value to check.
+ * @returns How a value is printed in a diff cell.
+ */
 export function formatPlanValue(value: unknown): string {
   if (value === null) {
     return 'null';
@@ -230,7 +278,11 @@ export function formatPlanValue(value: unknown): string {
   return JSON.stringify(value, null, 2) ?? '-';
 }
 
-/** The plan's counts, restated as the sentence HCP puts above the list. */
+/**
+ * The plan's counts, restated as the sentence HCP puts above the list.
+ *
+ * @returns The plan's counts, restated as the sentence HCP puts above the list.
+ */
 export function planSummaryLine(changes: {
   add: number;
   change: number;
@@ -239,7 +291,12 @@ export function planSummaryLine(changes: {
   return `${String(changes.add)} to add, ${String(changes.change)} to change, ${String(changes.destroy)} to destroy`;
 }
 
-/** How many of a resource's attributes did not change. */
+/**
+ * How many of a resource's attributes did not change.
+ *
+ * @param attributes - The attributes.
+ * @returns How many of a resource's attributes did not change.
+ */
 export function unchangedCount(attributes: readonly AttributeDiff[]): number {
   return attributes.filter((attribute) => attribute.kind === 'unchanged')
     .length;

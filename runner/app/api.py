@@ -40,11 +40,11 @@ REFUSED_HEARTBEAT_STATUSES = frozenset({401, 403, 404, 409})
 """Heartbeat answers that mean the run ended or moved on, as opposed to a passing outage."""
 
 
-def _error_code(response: httpx.Response) -> str:
-    """The `error_code` of a rejection, empty when the body has none.
+def _rejection_field(response: httpx.Response, field: str) -> str:
+    """One string field of a rejection's body, empty when the body has none.
 
-    The API's error envelope carries it at the top level; a bare FastAPI detail
-    object is read too.
+    The API's error envelope carries its fields at the top level; a bare FastAPI
+    detail object is read too.
     """
     try:
         body: object = response.json()
@@ -55,8 +55,22 @@ def _error_code(response: httpx.Response) -> str:
     envelope = cast("dict[str, object]", body)
     detail = envelope.get("detail")
     source = cast("dict[str, object]", detail) if isinstance(detail, dict) else envelope
-    code = source.get("error_code")
-    return code if isinstance(code, str) else ""
+    value = source.get(field)
+    return value if isinstance(value, str) else ""
+
+
+def _error_code(response: httpx.Response) -> str:
+    """The `error_code` of a rejection, empty when the body has none."""
+    return _rejection_field(response, "error_code")
+
+
+REJECTION_MESSAGE_MAX_LENGTH = 1024
+"""How much of a rejection's message a failure's cause keeps."""
+
+
+def _error_message(response: httpx.Response) -> str:
+    """The `message` of a rejection, whitespace collapsed and capped, empty when the body has none."""
+    return " ".join(_rejection_field(response, "message").split())[:REJECTION_MESSAGE_MAX_LENGTH]
 
 
 class RunnerApi:
@@ -108,7 +122,8 @@ class RunnerApi:
             msg = f"bundle fetch failed: {type(error).__name__}"
             raise ApiError(msg) from error
         if response.status_code != HTTPStatus.OK:
-            msg = f"bundle fetch returned {response.status_code}"
+            message = _error_message(response)
+            msg = f"bundle fetch returned {response.status_code}" + (f": {message}" if message else "")
             raise ApiError(msg, _error_code(response))
         try:
             return Bundle.model_validate(response.json())
@@ -120,13 +135,15 @@ class RunnerApi:
         """Report the phase outcome, raising `ApiError` when the API rejects it.
 
         `None` fields are left out rather than sent as null, which the API's
-        phase result schema reads as absent and so as the empty default.
+        phase result schema reads as absent and so as the empty default. Empty
+        `diagnostics` are left out too, so a successful phase's payload is what an
+        API that predates them reads.
         """
         url = f"{self._env.api_base_url}/api/v1/runs/{self._env.run_id}/phase-result"
+        excluded = None if result.diagnostics else {"diagnostics"}
+        payload = result.model_dump(mode="json", exclude_none=True, exclude=excluded)
         try:
-            response = self._client.post(
-                url, headers=self._headers, json=result.model_dump(mode="json", exclude_none=True)
-            )
+            response = self._client.post(url, headers=self._headers, json=payload)
         except httpx.HTTPError as error:
             msg = f"phase result post failed: {type(error).__name__}"
             raise ApiError(msg) from error

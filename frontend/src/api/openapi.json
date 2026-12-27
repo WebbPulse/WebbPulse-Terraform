@@ -2701,6 +2701,70 @@
         "title": "PendingRunRoleCheck",
         "type": "object"
       },
+      "PhaseDiagnostic": {
+        "description": "One error diagnostic the engine printed in a failed phase, as the runner reports it.\n\nThe runner parses it from the phase's redacted log and leaves out the\nconfiguration snippet the engine quotes, so the detail is the engine's prose.",
+        "properties": {
+          "address": {
+            "anyOf": [
+              {
+                "maxLength": 300,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Address"
+          },
+          "detail": {
+            "default": "",
+            "maxLength": 2000,
+            "title": "Detail",
+            "type": "string"
+          },
+          "filename": {
+            "anyOf": [
+              {
+                "maxLength": 300,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Filename"
+          },
+          "line": {
+            "anyOf": [
+              {
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Line"
+          },
+          "log_line": {
+            "minimum": 1.0,
+            "title": "Log Line",
+            "type": "integer"
+          },
+          "summary": {
+            "maxLength": 300,
+            "minLength": 1,
+            "title": "Summary",
+            "type": "string"
+          }
+        },
+        "required": [
+          "summary",
+          "log_line"
+        ],
+        "title": "PhaseDiagnostic",
+        "type": "object"
+      },
       "PhaseResult": {
         "description": "What the runner reports when a phase ends.\n\nExtra top level fields the runner sends, such as `run_id`, are ignored: the id\ncomes from the path.",
         "properties": {
@@ -2711,6 +2775,14 @@
               "change": 0,
               "destroy": 0
             }
+          },
+          "diagnostics": {
+            "items": {
+              "$ref": "#/components/schemas/PhaseDiagnostic"
+            },
+            "maxItems": 20,
+            "title": "Diagnostics",
+            "type": "array"
           },
           "error": {
             "anyOf": [
@@ -3486,6 +3558,13 @@
               }
             ]
           },
+          "diagnostics": {
+            "items": {
+              "$ref": "#/components/schemas/RunDiagnostic"
+            },
+            "title": "Diagnostics",
+            "type": "array"
+          },
           "error": {
             "anyOf": [
               {
@@ -3581,7 +3660,8 @@
               "api",
               "vcs_push",
               "vcs_pr",
-              "aws_connect"
+              "aws_connect",
+              "run_trigger"
             ],
             "title": "Source",
             "type": "string"
@@ -3622,6 +3702,20 @@
                 "type": "null"
               }
             ]
+          },
+          "triggered_by": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/RunTriggeredBy"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Triggered By"
           },
           "updated_at": {
             "anyOf": [
@@ -3989,6 +4083,13 @@
               }
             ]
           },
+          "diagnostics": {
+            "items": {
+              "$ref": "#/components/schemas/RunDiagnostic"
+            },
+            "title": "Diagnostics",
+            "type": "array"
+          },
           "error": {
             "anyOf": [
               {
@@ -4084,7 +4185,8 @@
               "api",
               "vcs_push",
               "vcs_pr",
-              "aws_connect"
+              "aws_connect",
+              "run_trigger"
             ],
             "title": "Source",
             "type": "string"
@@ -4125,6 +4227,20 @@
                 "type": "null"
               }
             ]
+          },
+          "triggered_by": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/RunTriggeredBy"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Triggered By"
           },
           "updated_at": {
             "anyOf": [
@@ -4220,6 +4336,79 @@
         "title": "RunDecisionRequest",
         "type": "object"
       },
+      "RunDiagnostic": {
+        "description": "A stored diagnostic, naming the phase whose log it came from.",
+        "properties": {
+          "address": {
+            "anyOf": [
+              {
+                "maxLength": 300,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Address"
+          },
+          "detail": {
+            "default": "",
+            "maxLength": 2000,
+            "title": "Detail",
+            "type": "string"
+          },
+          "filename": {
+            "anyOf": [
+              {
+                "maxLength": 300,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Filename"
+          },
+          "line": {
+            "anyOf": [
+              {
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Line"
+          },
+          "log_line": {
+            "minimum": 1.0,
+            "title": "Log Line",
+            "type": "integer"
+          },
+          "phase": {
+            "enum": [
+              "plan",
+              "apply"
+            ],
+            "title": "Phase",
+            "type": "string"
+          },
+          "summary": {
+            "maxLength": 300,
+            "minLength": 1,
+            "title": "Summary",
+            "type": "string"
+          }
+        },
+        "required": [
+          "summary",
+          "log_line",
+          "phase"
+        ],
+        "title": "RunDiagnostic",
+        "type": "object"
+      },
       "RunList": {
         "description": "A list of runs, newest first.\n\nOne workspace's runs in full when the request named a workspace, otherwise a\npage of every workspace's runs continued through `next_cursor`.",
         "properties": {
@@ -4267,6 +4456,13 @@
           },
           "changes": {
             "$ref": "#/components/schemas/RunChanges"
+          },
+          "drifted_addresses": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Drifted Addresses",
+            "type": "array"
           },
           "has_changes": {
             "default": false,
@@ -4602,6 +4798,169 @@
           "sha"
         ],
         "title": "RunSupersededBy",
+        "type": "object"
+      },
+      "RunTrigger": {
+        "description": "A stored trigger.",
+        "properties": {
+          "created_at": {
+            "title": "Created At",
+            "type": "string"
+          },
+          "downstream_workspace_id": {
+            "title": "Downstream Workspace Id",
+            "type": "string"
+          },
+          "trigger_id": {
+            "title": "Trigger Id",
+            "type": "string"
+          },
+          "updated_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Updated At"
+          },
+          "upstream_workspace_id": {
+            "title": "Upstream Workspace Id",
+            "type": "string"
+          },
+          "watched_outputs": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Watched Outputs"
+          }
+        },
+        "required": [
+          "trigger_id",
+          "upstream_workspace_id",
+          "downstream_workspace_id",
+          "created_at"
+        ],
+        "title": "RunTrigger",
+        "type": "object"
+      },
+      "RunTriggerCreate": {
+        "additionalProperties": false,
+        "description": "A new trigger from the workspace in the path to `downstream_workspace_id`.",
+        "properties": {
+          "downstream_workspace_id": {
+            "pattern": "^ws-[0-9A-HJKMNP-TV-Z]{26}$",
+            "title": "Downstream Workspace Id",
+            "type": "string"
+          },
+          "watched_outputs": {
+            "anyOf": [
+              {
+                "items": {
+                  "pattern": "^[A-Za-z_][A-Za-z0-9_-]{0,127}$",
+                  "type": "string"
+                },
+                "maxItems": 50,
+                "minItems": 1,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Watched Outputs"
+          }
+        },
+        "required": [
+          "downstream_workspace_id"
+        ],
+        "title": "RunTriggerCreate",
+        "type": "object"
+      },
+      "RunTriggerList": {
+        "description": "Every trigger a workspace fires as upstream.",
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/RunTrigger"
+            },
+            "title": "Items",
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "RunTriggerList",
+        "type": "object"
+      },
+      "RunTriggerUpdate": {
+        "additionalProperties": false,
+        "description": "A replacement of a trigger's watched outputs.",
+        "properties": {
+          "watched_outputs": {
+            "anyOf": [
+              {
+                "items": {
+                  "pattern": "^[A-Za-z_][A-Za-z0-9_-]{0,127}$",
+                  "type": "string"
+                },
+                "maxItems": 50,
+                "minItems": 1,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Watched Outputs"
+          }
+        },
+        "required": [
+          "watched_outputs"
+        ],
+        "title": "RunTriggerUpdate",
+        "type": "object"
+      },
+      "RunTriggeredBy": {
+        "description": "One upstream apply that queued, or folded into, a triggered run.",
+        "properties": {
+          "outputs": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Outputs",
+            "type": "array"
+          },
+          "run_id": {
+            "title": "Run Id",
+            "type": "string"
+          },
+          "trigger_id": {
+            "title": "Trigger Id",
+            "type": "string"
+          },
+          "workspace_id": {
+            "title": "Workspace Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "workspace_id",
+          "run_id",
+          "trigger_id"
+        ],
+        "title": "RunTriggeredBy",
         "type": "object"
       },
       "RunVcs": {
@@ -5350,6 +5709,19 @@
             "title": "Global Remote State",
             "type": "boolean"
           },
+          "max_concurrent_speculative_plans": {
+            "anyOf": [
+              {
+                "maximum": 50.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Concurrent Speculative Plans"
+          },
           "name": {
             "title": "Name",
             "type": "string"
@@ -5587,6 +5959,19 @@
             "title": "File Triggers Enabled",
             "type": "boolean"
           },
+          "max_concurrent_speculative_plans": {
+            "anyOf": [
+              {
+                "maximum": 50.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Concurrent Speculative Plans"
+          },
           "name": {
             "maxLength": 90,
             "minLength": 1,
@@ -5788,6 +6173,19 @@
                 "type": "null"
               }
             ]
+          },
+          "max_concurrent_speculative_plans": {
+            "anyOf": [
+              {
+                "maximum": 50.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Concurrent Speculative Plans"
           },
           "name": {
             "title": "Name",
@@ -6134,6 +6532,19 @@
             ],
             "title": "Global Remote State"
           },
+          "max_concurrent_speculative_plans": {
+            "anyOf": [
+              {
+                "maximum": 50.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Concurrent Speculative Plans"
+          },
           "pending_run_role_arn": {
             "anyOf": [
               {
@@ -6333,6 +6744,13 @@
         },
         "title": "WorkspaceUpdate",
         "type": "object"
+      }
+    },
+    "securitySchemes": {
+      "HTTPBearer": {
+        "description": "An identity access token or a `wpk_` API key, sent as `Authorization: Bearer`.",
+        "scheme": "bearer",
+        "type": "http"
       }
     }
   },
@@ -7480,6 +7898,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "List Api Keys",
         "tags": [
           "workspaces"
@@ -7520,6 +7943,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Create Api Key",
         "tags": [
           "workspaces"
@@ -7566,6 +7994,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Revoke Api Key",
         "tags": [
           "workspaces"
@@ -7743,6 +8176,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "List Audit Events",
         "tags": [
           "workspaces"
@@ -7887,6 +8325,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Export Audit Events",
         "tags": [
           "workspaces"
@@ -7919,6 +8362,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Get App",
         "tags": [
           "github"
@@ -7961,6 +8409,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Convert Manifest",
         "tags": [
           "github"
@@ -8003,6 +8456,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Start Manifest",
         "tags": [
           "github"
@@ -8035,6 +8493,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Configure Webhook",
         "tags": [
           "github"
@@ -8067,6 +8530,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Start Install",
         "tags": [
           "github"
@@ -8099,6 +8567,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "List Installations",
         "tags": [
           "github"
@@ -8139,6 +8612,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Record Installation",
         "tags": [
           "github"
@@ -8177,6 +8655,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Remove Installation",
         "tags": [
           "github"
@@ -8222,6 +8705,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Refresh Installation",
         "tags": [
           "github"
@@ -8267,6 +8755,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "List Repositories",
         "tags": [
           "github"
@@ -8299,6 +8792,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Read Legal Acceptance",
         "tags": [
           "workspaces"
@@ -8339,6 +8837,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Accept Legal Documents",
         "tags": [
           "workspaces"
@@ -8381,6 +8884,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Create Authorization",
         "tags": [
           "workspaces"
@@ -8413,6 +8921,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "List Projects",
         "tags": [
           "workspaces"
@@ -8453,6 +8966,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Create Project",
         "tags": [
           "workspaces"
@@ -8492,6 +9010,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Delete Project",
         "tags": [
           "workspaces"
@@ -8536,6 +9059,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Get Project",
         "tags": [
           "workspaces"
@@ -8590,6 +9118,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Update Project",
         "tags": [
           "workspaces"
@@ -8622,6 +9155,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "List Modules",
         "tags": [
           "registry"
@@ -8658,6 +9196,11 @@
             "description": "The App is not installed on the repository, or the address is not valid."
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Create Module",
         "tags": [
           "registry"
@@ -8724,6 +9267,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Delete Module",
         "tags": [
           "registry"
@@ -8795,6 +9343,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Get Module",
         "tags": [
           "registry"
@@ -8871,6 +9424,11 @@
             "description": "The sync could not be queued."
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Resync Module",
         "tags": [
           "registry"
@@ -8956,6 +9514,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Get Version",
         "tags": [
           "registry"
@@ -8988,6 +9551,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "List Providers",
         "tags": [
           "registry"
@@ -9024,6 +9592,11 @@
             "description": "The App is not installed on the repository, or it is not a provider repository."
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Create Provider",
         "tags": [
           "registry"
@@ -9078,6 +9651,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Delete Provider",
         "tags": [
           "registry"
@@ -9137,6 +9715,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Get Provider",
         "tags": [
           "registry"
@@ -9201,6 +9784,11 @@
             "description": "The sync could not be queued."
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Resync Provider",
         "tags": [
           "registry"
@@ -9307,6 +9895,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "List Runs",
         "tags": [
           "runs"
@@ -9347,6 +9940,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Create Run",
         "tags": [
           "runs"
@@ -9393,6 +9991,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Get Run",
         "tags": [
           "runs"
@@ -9535,6 +10138,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Cancel Run",
         "tags": [
           "runs"
@@ -9598,6 +10206,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Confirm Run",
         "tags": [
           "runs"
@@ -9714,6 +10327,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Discard Run",
         "tags": [
           "runs"
@@ -9768,7 +10386,7 @@
     },
     "/api/v1/runs/{run_id}/logs": {
       "get": {
-        "description": "One page of a phase's logs. Pass `next_after` back as `after` to continue.",
+        "description": "One page of a phase's logs. Pass `next_after` back as `after` to continue.\n\nA page is empty only at the end of what the stream holds so far, where\n`next_after` is the `after` that was passed. `tail` returns the phase's last\n`tail` events in order instead, with a `next_after` that follows them; it\ncannot be combined with `after`.",
         "operationId": "run_logs_api_v1_runs__run_id__logs_get",
         "parameters": [
           {
@@ -9810,6 +10428,24 @@
               ],
               "title": "After"
             }
+          },
+          {
+            "in": "query",
+            "name": "tail",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maximum": 10000,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Tail"
+            }
           }
         ],
         "responses": {
@@ -9834,6 +10470,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Run Logs",
         "tags": [
           "runs"
@@ -9933,6 +10574,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Run Plan",
         "tags": [
           "runs"
@@ -10088,6 +10734,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "List Workspaces",
         "tags": [
           "workspaces"
@@ -10128,6 +10779,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Create Workspace",
         "tags": [
           "workspaces"
@@ -10179,6 +10835,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Delete Workspace",
         "tags": [
           "workspaces"
@@ -10223,13 +10884,18 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Get Workspace",
         "tags": [
           "workspaces"
         ]
       },
       "patch": {
-        "description": "Edit one workspace. The name and the id are not editable.\n\nThe body is JSON Merge Patch: an omitted key leaves the stored value exactly\nas it was, and an explicit null on any field but `engine` and `engine_version`\nclears it. `model_dump(exclude_unset=True)` is what keeps the two apart, so a\nfield is only touched when the request carried its key.\n\nChanging or clearing `run_role_arn` drops the recorded check outcome, so the\nrole reads as unchecked until `run-role/check` says otherwise.\n\nConnecting another `vcs_repo` resolves it through the GitHub App the way the\ncreate does, and a null disconnects the repository.\n\nChanging a run role, the plan role or the reader roles is the workspace's AWS\nconnection, so a person has to have signed in within the step-up window; resending\nthe stored value is not a change.\n\nChanging `plan_role_arn`, `plan_assume_role_arns` or `plan_secret_arns` decides what\nevery plan, a pull request plan included, may reach, so it takes `admin`, or a run\ntoken holding the factory grant, as well as the step-up. The reader roles and the\nplan secrets together must fit the plan's session policy, or the edit is a 422\n`PLAN_SESSION_POLICY_TOO_LARGE`. An organization wide reader role,\n`arn:aws:iam::*:role/<name>`, on a deployment with no `ORGANIZATION_ID` is a 422\n`ORGANIZATION_ID_UNSET`.\n\nChanging `run_api_token_scopes` hands every later run of this workspace a key on\nthis API, so it takes `admin` as well as the step-up.\n\nChanging `auto_apply` turns `runs:write` into the power to apply, so it takes\n`admin`, or a run token holding the factory grant, and is recorded as the\n`workspace.auto_apply_changed` audit event. Turning it on also\ntakes the step-up, since it hands every later run's confirmation to the system.\n\n`global_remote_state` and `remote_state_consumer_ids` decide which other workspaces'\nruns may read this workspace's non-sensitive outputs. Every named consumer has to\nexist, or the edit is a 422 `REMOTE_STATE_CONSUMER_NOT_FOUND`.",
+        "description": "Edit one workspace. The name and the id are not editable.\n\nThe body is JSON Merge Patch: an omitted key leaves the stored value exactly\nas it was, and an explicit null on any field but `engine` and `engine_version`\nclears it. `model_dump(exclude_unset=True)` is what keeps the two apart, so a\nfield is only touched when the request carried its key.\n\nChanging or clearing `run_role_arn` drops the recorded check outcome, so the\nrole reads as unchecked until `run-role/check` says otherwise.\n\nConnecting another `vcs_repo` resolves it through the GitHub App the way the\ncreate does, and a null disconnects the repository.\n\nChanging a run role, the plan role or the reader roles is the workspace's AWS\nconnection, so a person has to have signed in within the step-up window; resending\nthe stored value is not a change.\n\nChanging `plan_role_arn`, `plan_assume_role_arns` or `plan_secret_arns` decides what\nevery plan, a pull request plan included, may reach, so it takes `admin`, or a run\ntoken holding the factory grant, as well as the step-up. The reader roles and the\nplan secrets together must fit the plan's session policy, or the edit is a 422\n`PLAN_SESSION_POLICY_TOO_LARGE`. An organization wide reader role,\n`arn:aws:iam::*:role/<name>`, on a deployment with no `ORGANIZATION_ID` is a 422\n`ORGANIZATION_ID_UNSET`.\n\nChanging `run_api_token_scopes` hands every later run of this workspace a key on\nthis API, so it takes `admin` as well as the step-up. The one exception is a run\ntoken holding the factory grant and `workspaces:write`, which may move a grant\nbetween values within `[\"workspaces:read\"]`, the empty grant included; any other\nchange from it is a 403 `RUN_API_SCOPES_FACTORY_READ_ONLY`. The grant is written only\nif it still holds the value the change was authorized against, or the edit is a 409\n`RUN_API_SCOPES_CHANGED`; a resent grant is held to the same condition.\n\nChanging `auto_apply` turns `runs:write` into the power to apply, so it takes\n`admin`, or a run token holding the factory grant, and is recorded as the\n`workspace.auto_apply_changed` audit event. Turning it on also\ntakes the step-up, since it hands every later run's confirmation to the system.\n\n`global_remote_state` and `remote_state_consumer_ids` decide which other workspaces'\nruns may read this workspace's non-sensitive outputs. Every named consumer has to\nexist, or the edit is a 422 `REMOTE_STATE_CONSUMER_NOT_FOUND`.",
         "operationId": "update_workspace_api_v1_workspaces__workspace_id__patch",
         "parameters": [
           {
@@ -10277,6 +10943,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Update Workspace",
         "tags": [
           "workspaces"
@@ -10323,6 +10994,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "List Config Versions",
         "tags": [
           "workspaces"
@@ -10377,6 +11053,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Create Config Version",
         "tags": [
           "workspaces"
@@ -10435,6 +11116,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Get Config Version",
         "tags": [
           "workspaces"
@@ -10481,6 +11167,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "List Notification Configurations",
         "tags": [
           "workspaces"
@@ -10535,6 +11226,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Create Notification Configuration",
         "tags": [
           "workspaces"
@@ -10586,6 +11282,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Delete Notification Configuration",
         "tags": [
           "workspaces"
@@ -10642,6 +11343,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Get Notification Configuration",
         "tags": [
           "workspaces"
@@ -10708,6 +11414,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Update Notification Configuration",
         "tags": [
           "workspaces"
@@ -10766,6 +11477,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Verify Notification Configuration",
         "tags": [
           "workspaces"
@@ -10812,6 +11528,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Read Workspace Outputs",
         "tags": [
           "workspaces"
@@ -10858,6 +11579,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Read Run Role Check",
         "tags": [
           "workspaces"
@@ -10902,6 +11628,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Check Run Role",
         "tags": [
           "workspaces"
@@ -10958,7 +11689,310 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Start Run Role Quick Setup",
+        "tags": [
+          "workspaces"
+        ]
+      }
+    },
+    "/api/v1/workspaces/{workspace_id}/run-triggers": {
+      "get": {
+        "description": "Every trigger the workspace fires as upstream, ordered by trigger id.",
+        "operationId": "list_run_triggers_api_v1_workspaces__workspace_id__run_triggers_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "maxLength": 64,
+              "minLength": 4,
+              "pattern": "^ws-[0-9A-HJKMNP-TV-Z]{26}$",
+              "title": "Workspace Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunTriggerList"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed."
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "List Run Triggers",
+        "tags": [
+          "workspaces"
+        ]
+      },
+      "post": {
+        "description": "Queue a run on `downstream_workspace_id` whenever this workspace applies a change to a watched output.\n\nThe run plans the newest commit of the downstream's tracked branch. While one\ntriggered run is still waiting, later triggers fold into it rather than queue\nanother. A workspace triggers at most 20 others. 422 when the downstream is\nmissing, has no repository and tracked branch, or would close a cycle; 409 when\nthe pair already exists or the cap is reached.",
+        "operationId": "create_run_trigger_api_v1_workspaces__workspace_id__run_triggers_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "maxLength": 64,
+              "minLength": 4,
+              "pattern": "^ws-[0-9A-HJKMNP-TV-Z]{26}$",
+              "title": "Workspace Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RunTriggerCreate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunTrigger"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed."
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Create Run Trigger",
+        "tags": [
+          "workspaces"
+        ]
+      }
+    },
+    "/api/v1/workspaces/{workspace_id}/run-triggers/{trigger_id}": {
+      "delete": {
+        "description": "Delete the trigger. A run it already queued is left to finish.",
+        "operationId": "delete_run_trigger_api_v1_workspaces__workspace_id__run_triggers__trigger_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "maxLength": 64,
+              "minLength": 4,
+              "pattern": "^ws-[0-9A-HJKMNP-TV-Z]{26}$",
+              "title": "Workspace Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "trigger_id",
+            "required": true,
+            "schema": {
+              "maxLength": 64,
+              "minLength": 4,
+              "pattern": "^rt-[0-9A-HJKMNP-TV-Z]{26}$",
+              "title": "Trigger Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed."
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Delete Run Trigger",
+        "tags": [
+          "workspaces"
+        ]
+      },
+      "get": {
+        "description": "One trigger of the workspace.",
+        "operationId": "get_run_trigger_api_v1_workspaces__workspace_id__run_triggers__trigger_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "maxLength": 64,
+              "minLength": 4,
+              "pattern": "^ws-[0-9A-HJKMNP-TV-Z]{26}$",
+              "title": "Workspace Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "trigger_id",
+            "required": true,
+            "schema": {
+              "maxLength": 64,
+              "minLength": 4,
+              "pattern": "^rt-[0-9A-HJKMNP-TV-Z]{26}$",
+              "title": "Trigger Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunTrigger"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed."
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Get Run Trigger",
+        "tags": [
+          "workspaces"
+        ]
+      },
+      "patch": {
+        "description": "Replace the trigger's watched outputs; `null` fires it on any output change.",
+        "operationId": "update_run_trigger_api_v1_workspaces__workspace_id__run_triggers__trigger_id__patch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "maxLength": 64,
+              "minLength": 4,
+              "pattern": "^ws-[0-9A-HJKMNP-TV-Z]{26}$",
+              "title": "Workspace Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "trigger_id",
+            "required": true,
+            "schema": {
+              "maxLength": 64,
+              "minLength": 4,
+              "pattern": "^rt-[0-9A-HJKMNP-TV-Z]{26}$",
+              "title": "Trigger Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RunTriggerUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunTrigger"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed."
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Update Run Trigger",
         "tags": [
           "workspaces"
         ]
@@ -11033,6 +12067,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "List State Versions",
         "tags": [
           "workspaces"
@@ -11091,6 +12130,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Get State Version",
         "tags": [
           "workspaces"
@@ -11149,6 +12193,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Download State Version",
         "tags": [
           "workspaces"
@@ -11195,6 +12244,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "List Variables",
         "tags": [
           "workspaces"
@@ -11246,6 +12300,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Delete Variable",
         "tags": [
           "workspaces"
@@ -11302,6 +12361,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Get Variable",
         "tags": [
           "workspaces"
@@ -11368,6 +12432,11 @@
             "description": "Request validation failed."
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Put Variable",
         "tags": [
           "workspaces"

@@ -39,6 +39,11 @@ VERIFY_LIMIT: int = 20
 
 VERIFY_WINDOW_SECONDS: int = 60
 
+VERIFY_LIMIT_NAME: str = "notification-verify"
+"""The name a test delivery 429 gives its limit, in the body and in `X-RateLimit-Policy`."""
+
+RATE_LIMITED_CODE: str = "RATE_LIMITED"
+
 CHANGE_EVENT = "workspaces.notification.change"
 """The log event a configuration change is recorded under, naming who, which and what."""
 
@@ -240,8 +245,17 @@ def verify_notification_configuration(
     if not decision.allowed:
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-            detail="Too many test deliveries for this configuration. Try again in a minute.",
-            headers={"Retry-After": str(max(1, int(decision.reset_after)))},
+            detail={
+                "message": (
+                    f"Too many test deliveries for this configuration: the {VERIFY_LIMIT_NAME} limit allows "
+                    f"{VERIFY_LIMIT} every {VERIFY_WINDOW_SECONDS} seconds. Try again in a minute."
+                ),
+                "error_code": RATE_LIMITED_CODE,
+            },
+            headers={
+                "Retry-After": str(max(1, int(decision.reset_after))),
+                "X-RateLimit-Policy": f"{VERIFY_LIMIT_NAME};q={VERIFY_LIMIT};w={VERIFY_WINDOW_SECONDS}",
+            },
         )
     return store.render({**configuration, "last_delivery": delivery.verify(configuration, workspace)})["last_delivery"]
 

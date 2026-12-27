@@ -55,7 +55,12 @@ export interface ConnectAccountPanelProps {
   keys: WorkspaceKeys;
 }
 
-/** Whether a link is out and its stack has not reported back yet. */
+/**
+ * Whether a link is out and its stack has not reported back yet.
+ *
+ * @param connection - The connection.
+ * @returns Whether a link is out and its stack has not reported back yet.
+ */
 function isWaiting(connection: AwsConnection | null): boolean {
   if (connection?.status !== 'waiting') {
     return false;
@@ -64,7 +69,12 @@ function isWaiting(connection: AwsConnection | null): boolean {
   return expiresAt === null || Date.parse(expiresAt) > Date.now();
 }
 
-/** Whether a link ran out before any stack reported back. */
+/**
+ * Whether a link ran out before any stack reported back.
+ *
+ * @param connection - The connection.
+ * @returns Whether a link ran out before any stack reported back.
+ */
 function isExpired(connection: AwsConnection | null): boolean {
   return (
     connection?.status === 'expired' ||
@@ -72,7 +82,13 @@ function isExpired(connection: AwsConnection | null): boolean {
   );
 }
 
-/** The connection a stack reported for `arn`, when that role is still the one it names. */
+/**
+ * The connection a stack reported for `arn`, when that role is still the one it names.
+ *
+ * @param connection - The connection.
+ * @param arn - The ARN.
+ * @returns The connection a stack reported for `arn`, when that role is still the one it names.
+ */
 function connectionFor(
   connection: AwsConnection | null,
   arn: string
@@ -86,6 +102,10 @@ function connectionFor(
  * Rereads the workspace while a stack is due to report back, and the check while
  * the verification run it started has not answered yet or its outcome is still
  * pending.
+ *
+ * @param workspace - The workspace.
+ * @param runRoleCheck - The run role check.
+ * @param keys - The keys.
  */
 function useConnectionPolling(
   workspace: Workspace,
@@ -157,6 +177,8 @@ function useConnectionPolling(
  * signed in to, and the stack reports its account and role back, so the panel
  * follows it from waiting to connected with nothing typed or copied. The manual
  * path is folded away for anyone creating the role with their own tooling.
+ *
+ * @returns The saved role as a connected card, or the ways to connect one.
  */
 export function ConnectAccountPanel({
   workspace,
@@ -296,6 +318,8 @@ export function ConnectAccountPanel({
  * The role came from a stack whose trust is older than the current template.
  * The stack name is the role name, so a second stack cannot be created beside
  * it: the old one is deleted first.
+ *
+ * @returns The role came from a stack whose trust is older than the current template.
  */
 function ReconnectNotice({
   connection,
@@ -327,7 +351,11 @@ function ReconnectNotice({
   );
 }
 
-/** A link to the verification run a stack's report started, when there is one. */
+/**
+ * A link to the verification run a stack's report started, when there is one.
+ *
+ * @returns A link to the verification run a stack's report started, when there is one.
+ */
 function VerificationRunLink({
   workspace,
   connection,
@@ -353,6 +381,8 @@ function VerificationRunLink({
 /**
  * The badge beside a connected account: Verified, Verifying while the run the
  * stack started is going, or Verification failed once it ended badly.
+ *
+ * @returns The badge beside a connected account: Verified, Verifying while the run the stack started is going, or Verification failed once it ended badly.
  */
 function VerificationBadge({
   verified,
@@ -394,7 +424,11 @@ function VerificationBadge({
   return null;
 }
 
-/** The sentence under a connection whose verification run has not succeeded. */
+/**
+ * The sentence under a connection whose verification run has not succeeded.
+ *
+ * @returns The sentence under a connection whose verification run has not succeeded.
+ */
 function VerificationOutcome({
   verification,
 }: {
@@ -422,7 +456,11 @@ function VerificationOutcome({
   return null;
 }
 
-/** The connected state: the account, the role ARN, whether it is verified, and Change role. */
+/**
+ * The connected state: the account, the role ARN, whether it is verified, and Change role.
+ *
+ * @returns The connected state: the account, the role ARN, whether it is verified, and Change role.
+ */
 function ConnectedRole({
   workspace,
   arn,
@@ -513,6 +551,8 @@ function ConnectedRole({
  * staged role, and the workspace switches over once it connects. A stack that
  * reported back has already started that run. Discarding the staged role leaves
  * the current one as it is.
+ *
+ * @returns A role staged beside the working one, as HCP Terraform keeps an integration in place until the new credentials are proven.
  */
 function PendingRole({
   workspace,
@@ -657,6 +697,8 @@ function PendingRole({
  * The tab is opened blank inside the click, before the request, because a
  * window opened after an await is treated as a popup and blocked. It is pointed
  * at the console once the link arrives, and closed again if the request fails.
+ *
+ * @returns The connect AWS section.
  */
 function QuickSetup({
   workspace,
@@ -734,7 +776,12 @@ function QuickSetup({
                 {...control}
                 value={permissions}
                 onChange={(event) => {
-                  setPermissions(event.target.value as RunRolePermissions);
+                  const picked = PERMISSIONS_CHOICES.find(
+                    (entry) => entry.id === event.target.value
+                  );
+                  if (picked !== undefined) {
+                    setPermissions(picked.id);
+                  }
                 }}
                 className={INPUT_CLASS}
               >
@@ -790,6 +837,8 @@ function QuickSetup({
  *
  * Waiting is amber because a person has to finish it in AWS. A connected stack
  * needs nothing here, since the connected card takes over the panel.
+ *
+ * @returns Where the last link stands: waiting on the stack, or run out unused.
  */
 function ConnectProgress({
   connection,
@@ -870,7 +919,11 @@ function ConnectProgress({
   return null;
 }
 
-/** The live connection state and the button that records it on the workspace. */
+/**
+ * The live connection state and the button that records it on the workspace.
+ *
+ * @returns The live connection state and the button that records it on the workspace.
+ */
 function ConnectionCheck({
   workspace,
   runRoleCheck,
@@ -941,7 +994,11 @@ function ConnectionCheck({
   );
 }
 
-/** One label and copyable monospace value. */
+/**
+ * One label and copyable monospace value.
+ *
+ * @returns One label and copyable monospace value.
+ */
 function ValueRow({
   label,
   value,
@@ -962,7 +1019,11 @@ function ValueRow({
   );
 }
 
-/** The segmented control over the four ways to create the role. */
+/**
+ * The segmented control over the four ways to create the role.
+ *
+ * @returns The segmented control over the four ways to create the role.
+ */
 function RoleSnippets({
   workspace,
 }: {
@@ -993,7 +1054,11 @@ function RoleSnippets({
   );
 }
 
-/** The ARN input for a role created outside quick setup. */
+/**
+ * The ARN input for a role created outside quick setup.
+ *
+ * @returns The ARN input for a role created outside quick setup.
+ */
 function RoleArnForm({
   workspace,
   keys,
@@ -1096,7 +1161,11 @@ function RoleArnForm({
   );
 }
 
-/** What the runner's record says about the role, fresh or as last recorded. */
+/**
+ * What the runner's record says about the role, fresh or as last recorded.
+ *
+ * @returns What the runner's record says about the role, fresh or as last recorded.
+ */
 function ConnectionStatus({
   workspace,
   check,
@@ -1138,6 +1207,9 @@ function ConnectionStatus({
 /**
  * Why a staged role was not switched to. The check's error already says so when
  * the run assumed the role but did not finish its plan.
+ *
+ * @param error - The error to describe.
+ * @returns Why a staged role was not switched to.
  */
 function pendingFailure(error: string | null): string {
   if (error?.startsWith('The verification run') === true) {
@@ -1146,7 +1218,11 @@ function pendingFailure(error: string | null): string {
   return `The verification run could not assume this role. ${error ?? ''}`.trim();
 }
 
-/** One status sentence with a coloured dot. */
+/**
+ * One status sentence with a coloured dot.
+ *
+ * @returns One status sentence with a coloured dot.
+ */
 function StatusLine({
   tone,
   testValue,

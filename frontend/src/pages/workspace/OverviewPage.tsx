@@ -28,7 +28,11 @@ import { SetupChecklist } from './SetupChecklist';
 import { WorkspaceReadme } from './WorkspaceReadme';
 import { readmeVersion } from './readme';
 
-/** The overview page. */
+/**
+ * The overview page.
+ *
+ * @returns The overview page.
+ */
 export function OverviewPage(): React.ReactElement {
   const {
     workspace,
@@ -105,7 +109,11 @@ export function OverviewPage(): React.ReactElement {
   );
 }
 
-/** The latest run, with its duration and resource counts. */
+/**
+ * The latest run, with its duration and resource counts.
+ *
+ * @returns The latest run, with its duration and resource counts.
+ */
 function LatestRunCard({ run }: { run: Run }): React.ReactElement {
   const active = isActive(run.status);
   const now = useNow(active);
@@ -150,7 +158,11 @@ function LatestRunCard({ run }: { run: Run }): React.ReactElement {
   );
 }
 
-/** One figure in a metric row. */
+/**
+ * One figure in a metric row.
+ *
+ * @returns One figure in a metric row.
+ */
 function Metric({
   label,
   children,
@@ -166,7 +178,11 @@ function Metric({
   );
 }
 
-/** The workspace's settings at a glance, each linking to where it is changed. */
+/**
+ * The workspace's settings at a glance, each linking to where it is changed.
+ *
+ * @returns The workspace's settings at a glance, each linking to where it is changed.
+ */
 function WorkspaceFacts({
   workspace,
   runRoleCheck,

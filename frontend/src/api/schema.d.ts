@@ -1337,6 +1337,11 @@ export interface paths {
         /**
          * Run Logs
          * @description One page of a phase's logs. Pass `next_after` back as `after` to continue.
+         *
+         *     A page is empty only at the end of what the stream holds so far, where
+         *     `next_after` is the `after` that was passed. `tail` returns the phase's last
+         *     `tail` events in order instead, with a `next_after` that follows them; it
+         *     cannot be combined with `after`.
          */
         get: operations["run_logs_api_v1_runs__run_id__logs_get"];
         put?: never;
@@ -1516,7 +1521,12 @@ export interface paths {
          *     `ORGANIZATION_ID_UNSET`.
          *
          *     Changing `run_api_token_scopes` hands every later run of this workspace a key on
-         *     this API, so it takes `admin` as well as the step-up.
+         *     this API, so it takes `admin` as well as the step-up. The one exception is a run
+         *     token holding the factory grant and `workspaces:write`, which may move a grant
+         *     between values within `["workspaces:read"]`, the empty grant included; any other
+         *     change from it is a 403 `RUN_API_SCOPES_FACTORY_READ_ONLY`. The grant is written only
+         *     if it still holds the value the change was authorized against, or the edit is a 409
+         *     `RUN_API_SCOPES_CHANGED`; a resent grant is held to the same condition.
          *
          *     Changing `auto_apply` turns `runs:write` into the power to apply, so it takes
          *     `admin`, or a run token holding the factory grant, and is recorded as the
@@ -1757,6 +1767,64 @@ export interface paths {
         options?: never;
         head?: never;
         patch?: never;
+        trace?: never;
+    };
+    "/api/v1/workspaces/{workspace_id}/run-triggers": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Run Triggers
+         * @description Every trigger the workspace fires as upstream, ordered by trigger id.
+         */
+        get: operations["list_run_triggers_api_v1_workspaces__workspace_id__run_triggers_get"];
+        put?: never;
+        /**
+         * Create Run Trigger
+         * @description Queue a run on `downstream_workspace_id` whenever this workspace applies a change to a watched output.
+         *
+         *     The run plans the newest commit of the downstream's tracked branch. While one
+         *     triggered run is still waiting, later triggers fold into it rather than queue
+         *     another. A workspace triggers at most 20 others. 422 when the downstream is
+         *     missing, has no repository and tracked branch, or would close a cycle; 409 when
+         *     the pair already exists or the cap is reached.
+         */
+        post: operations["create_run_trigger_api_v1_workspaces__workspace_id__run_triggers_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/workspaces/{workspace_id}/run-triggers/{trigger_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Run Trigger
+         * @description One trigger of the workspace.
+         */
+        get: operations["get_run_trigger_api_v1_workspaces__workspace_id__run_triggers__trigger_id__get"];
+        put?: never;
+        post?: never;
+        /**
+         * Delete Run Trigger
+         * @description Delete the trigger. A run it already queued is left to finish.
+         */
+        delete: operations["delete_run_trigger_api_v1_workspaces__workspace_id__run_triggers__trigger_id__delete"];
+        options?: never;
+        head?: never;
+        /**
+         * Update Run Trigger
+         * @description Replace the trigger's watched outputs; `null` fires it on any output change.
+         */
+        patch: operations["update_run_trigger_api_v1_workspaces__workspace_id__run_triggers__trigger_id__patch"];
         trace?: never;
     };
     "/api/v1/workspaces/{workspace_id}/state-versions": {
@@ -2949,6 +3017,30 @@ export interface components {
             status: "connected" | "failed" | "unverified";
         };
         /**
+         * PhaseDiagnostic
+         * @description One error diagnostic the engine printed in a failed phase, as the runner reports it.
+         *
+         *     The runner parses it from the phase's redacted log and leaves out the
+         *     configuration snippet the engine quotes, so the detail is the engine's prose.
+         */
+        PhaseDiagnostic: {
+            /** Address */
+            address?: string | null;
+            /**
+             * Detail
+             * @default
+             */
+            detail?: string;
+            /** Filename */
+            filename?: string | null;
+            /** Line */
+            line?: number | null;
+            /** Log Line */
+            log_line: number;
+            /** Summary */
+            summary: string;
+        };
+        /**
          * PhaseResult
          * @description What the runner reports when a phase ends.
          *
@@ -2964,6 +3056,8 @@ export interface components {
              *     }
              */
             changes?: components["schemas"]["RunChanges"];
+            /** Diagnostics */
+            diagnostics?: components["schemas"]["PhaseDiagnostic"][];
             /**
              * Error
              * @default
@@ -3313,6 +3407,8 @@ export interface components {
             /** Created At */
             created_at: string;
             decision?: components["schemas"]["RunDecision"] | null;
+            /** Diagnostics */
+            diagnostics?: components["schemas"]["RunDiagnostic"][];
             /** Error */
             error?: string | null;
             /** Execution Arn */
@@ -3349,7 +3445,7 @@ export interface components {
              * @default api
              * @enum {string}
              */
-            source?: "api" | "vcs_push" | "vcs_pr" | "aws_connect";
+            source?: "api" | "vcs_push" | "vcs_pr" | "aws_connect" | "run_trigger";
             /** Started At */
             started_at?: string | null;
             /**
@@ -3358,6 +3454,10 @@ export interface components {
              */
             status: "pending" | "planning" | "planned" | "awaiting_confirmation" | "applying" | "applied" | "planned_and_finished" | "errored" | "cancelled" | "discarded";
             superseded_by?: components["schemas"]["RunSupersededBy"] | null;
+            /** Triggered By */
+            triggered_by?: {
+                [key: string]: components["schemas"]["RunTriggeredBy"];
+            } | null;
             /** Updated At */
             updated_at?: string | null;
             vcs?: components["schemas"]["RunVcs"] | null;
@@ -3545,6 +3645,8 @@ export interface components {
             /** Created At */
             created_at: string;
             decision?: components["schemas"]["RunDecision"] | null;
+            /** Diagnostics */
+            diagnostics?: components["schemas"]["RunDiagnostic"][];
             /** Error */
             error?: string | null;
             /** Execution Arn */
@@ -3581,7 +3683,7 @@ export interface components {
              * @default api
              * @enum {string}
              */
-            source?: "api" | "vcs_push" | "vcs_pr" | "aws_connect";
+            source?: "api" | "vcs_push" | "vcs_pr" | "aws_connect" | "run_trigger";
             /** Started At */
             started_at?: string | null;
             /**
@@ -3590,6 +3692,10 @@ export interface components {
              */
             status: "pending" | "planning" | "planned" | "awaiting_confirmation" | "applying" | "applied" | "planned_and_finished" | "errored" | "cancelled" | "discarded";
             superseded_by?: components["schemas"]["RunSupersededBy"] | null;
+            /** Triggered By */
+            triggered_by?: {
+                [key: string]: components["schemas"]["RunTriggeredBy"];
+            } | null;
             /** Updated At */
             updated_at?: string | null;
             vcs?: components["schemas"]["RunVcs"] | null;
@@ -3626,6 +3732,32 @@ export interface components {
             comment?: string;
         };
         /**
+         * RunDiagnostic
+         * @description A stored diagnostic, naming the phase whose log it came from.
+         */
+        RunDiagnostic: {
+            /** Address */
+            address?: string | null;
+            /**
+             * Detail
+             * @default
+             */
+            detail?: string;
+            /** Filename */
+            filename?: string | null;
+            /** Line */
+            line?: number | null;
+            /** Log Line */
+            log_line: number;
+            /**
+             * Phase
+             * @enum {string}
+             */
+            phase: "plan" | "apply";
+            /** Summary */
+            summary: string;
+        };
+        /**
          * RunList
          * @description A list of runs, newest first.
          *
@@ -3650,6 +3782,8 @@ export interface components {
             /** Applied Outputs */
             applied_outputs?: components["schemas"]["AppliedOutput"][] | null;
             changes: components["schemas"]["RunChanges"];
+            /** Drifted Addresses */
+            drifted_addresses?: string[];
             /**
              * Has Changes
              * @default false
@@ -3798,6 +3932,64 @@ export interface components {
             run_id: string;
             /** Sha */
             sha: string;
+        };
+        /**
+         * RunTrigger
+         * @description A stored trigger.
+         */
+        RunTrigger: {
+            /** Created At */
+            created_at: string;
+            /** Downstream Workspace Id */
+            downstream_workspace_id: string;
+            /** Trigger Id */
+            trigger_id: string;
+            /** Updated At */
+            updated_at?: string | null;
+            /** Upstream Workspace Id */
+            upstream_workspace_id: string;
+            /** Watched Outputs */
+            watched_outputs?: string[] | null;
+        };
+        /**
+         * RunTriggerCreate
+         * @description A new trigger from the workspace in the path to `downstream_workspace_id`.
+         */
+        RunTriggerCreate: {
+            /** Downstream Workspace Id */
+            downstream_workspace_id: string;
+            /** Watched Outputs */
+            watched_outputs?: string[] | null;
+        };
+        /**
+         * RunTriggerList
+         * @description Every trigger a workspace fires as upstream.
+         */
+        RunTriggerList: {
+            /** Items */
+            items: components["schemas"]["RunTrigger"][];
+        };
+        /**
+         * RunTriggerUpdate
+         * @description A replacement of a trigger's watched outputs.
+         */
+        RunTriggerUpdate: {
+            /** Watched Outputs */
+            watched_outputs: string[] | null;
+        };
+        /**
+         * RunTriggeredBy
+         * @description One upstream apply that queued, or folded into, a triggered run.
+         */
+        RunTriggeredBy: {
+            /** Outputs */
+            outputs?: string[];
+            /** Run Id */
+            run_id: string;
+            /** Trigger Id */
+            trigger_id: string;
+            /** Workspace Id */
+            workspace_id: string;
         };
         /**
          * RunVcs
@@ -4173,6 +4365,8 @@ export interface components {
              * @default false
              */
             global_remote_state?: boolean;
+            /** Max Concurrent Speculative Plans */
+            max_concurrent_speculative_plans?: number | null;
             /** Name */
             name: string;
             /** Pending Run Role Arn */
@@ -4262,6 +4456,8 @@ export interface components {
              * @default true
              */
             file_triggers_enabled?: boolean;
+            /** Max Concurrent Speculative Plans */
+            max_concurrent_speculative_plans?: number | null;
             /** Name */
             name: string;
             /** Plan Assume Role Arns */
@@ -4343,6 +4539,8 @@ export interface components {
             /** Latest Change At */
             latest_change_at: string;
             latest_run?: components["schemas"]["LatestRun"] | null;
+            /** Max Concurrent Speculative Plans */
+            max_concurrent_speculative_plans?: number | null;
             /** Name */
             name: string;
             /** Pending Run Role Arn */
@@ -4465,6 +4663,8 @@ export interface components {
             file_triggers_enabled?: boolean | null;
             /** Global Remote State */
             global_remote_state?: boolean | null;
+            /** Max Concurrent Speculative Plans */
+            max_concurrent_speculative_plans?: number | null;
             /** Pending Run Role Arn */
             pending_run_role_arn?: string | null;
             /** Plan Assume Role Arns */
@@ -7215,6 +7415,7 @@ export interface operations {
             query?: {
                 phase?: string;
                 after?: string | null;
+                tail?: number | null;
             };
             header?: never;
             path: {
@@ -7921,6 +8122,170 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["RunRoleQuickSetup"];
+                };
+            };
+            /** @description Request validation failed. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    list_run_triggers_api_v1_workspaces__workspace_id__run_triggers_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspace_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RunTriggerList"];
+                };
+            };
+            /** @description Request validation failed. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    create_run_trigger_api_v1_workspaces__workspace_id__run_triggers_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspace_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RunTriggerCreate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RunTrigger"];
+                };
+            };
+            /** @description Request validation failed. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    get_run_trigger_api_v1_workspaces__workspace_id__run_triggers__trigger_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspace_id: string;
+                trigger_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RunTrigger"];
+                };
+            };
+            /** @description Request validation failed. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    delete_run_trigger_api_v1_workspaces__workspace_id__run_triggers__trigger_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspace_id: string;
+                trigger_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Request validation failed. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    update_run_trigger_api_v1_workspaces__workspace_id__run_triggers__trigger_id__patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspace_id: string;
+                trigger_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RunTriggerUpdate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RunTrigger"];
                 };
             };
             /** @description Request validation failed. */

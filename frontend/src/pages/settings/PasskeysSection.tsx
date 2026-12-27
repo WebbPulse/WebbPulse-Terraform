@@ -11,7 +11,11 @@ export interface PasskeysSectionProps {
   client: AuthClient<unknown>;
 }
 
-/** One passkey: its name and dates, or the rename form while it is open. */
+/**
+ * One passkey: its name and dates, or the rename form while it is open.
+ *
+ * @returns One passkey: its name and dates, or the rename form while it is open.
+ */
 function PasskeyRow({
   passkey,
   panel,
@@ -103,7 +107,11 @@ function PasskeyRow({
   );
 }
 
-/** The passkey list with its add form, hidden where passkeys are off. */
+/**
+ * The passkey list with its add form, hidden where passkeys are off.
+ *
+ * @returns The passkey list with its add form, hidden where passkeys are off.
+ */
 export function PasskeysSection({
   client,
 }: PasskeysSectionProps): React.ReactElement | null {

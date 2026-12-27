@@ -23,7 +23,11 @@ const DOT_CLASSES: Record<NonNullable<DisclosureProps['tone']>, string> = {
   danger: 'bg-danger',
 };
 
-/** A section whose body shows only while open, so a collapsed phase does no work. */
+/**
+ * A section whose body shows only while open, so a collapsed phase does no work.
+ *
+ * @returns A section whose body shows only while open, so a collapsed phase does no work.
+ */
 export function Disclosure({
   title,
   summary,

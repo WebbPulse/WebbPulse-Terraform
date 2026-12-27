@@ -8,8 +8,10 @@ import {
 import type { ReactNode } from 'react';
 
 import { API_BASE_URL, identityOriginFrom } from '../api';
-import { DEVICE_APPROVAL_PATH } from './deviceHandOff';
 import { leaveForDeviceApproval } from './deviceNavigation';
+
+/** Where the identity service serves the `wp-tf login` approval page. */
+export const DEVICE_APPROVAL_PATH = '/api/auth/device';
 
 /** The sign-in route, which no return path may point back at. */
 const SIGN_IN_PATH = '/sign-in';

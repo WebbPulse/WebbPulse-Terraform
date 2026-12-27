@@ -32,7 +32,12 @@ export interface WorkspaceContext {
   openNewRun: () => void;
 }
 
-/** The workspace the page sits in. Throws outside the workspace routes. */
+/**
+ * The workspace the page sits in. Throws outside the workspace routes.
+ *
+ * @returns The workspace the page sits in.
+ * @throws Error when called outside the workspace routes.
+ */
 export function useWorkspace(): WorkspaceContext {
   const context = useOutletContext<WorkspaceContext | undefined>();
   if (context === undefined) {
@@ -41,12 +46,21 @@ export function useWorkspace(): WorkspaceContext {
   return context;
 }
 
-/** The workspace the page sits in, or null when the page is mounted on its own. */
+/**
+ * The workspace the page sits in, or null when the page is mounted on its own.
+ *
+ * @returns The workspace the page sits in, or null when the page is mounted on its own.
+ */
 export function useOptionalWorkspace(): WorkspaceContext | null {
   return useOutletContext<WorkspaceContext | undefined>() ?? null;
 }
 
-/** The refetch keys for a workspace id. */
+/**
+ * The refetch keys for a workspace id.
+ *
+ * @param workspaceId - The workspace id.
+ * @returns The refetch keys for a workspace id.
+ */
 export function workspaceKeys(workspaceId: string): WorkspaceKeys {
   return {
     workspace: `workspace:${workspaceId}`,

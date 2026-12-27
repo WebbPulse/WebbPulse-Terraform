@@ -352,6 +352,31 @@ def test_verify_is_rate_limited_per_configuration(auth_client, workspace, monkey
     assert answers[20] == 429
 
 
+@pytest.mark.usefixtures("receiver")
+def test_a_rate_limited_verify_names_its_limit_and_when_to_retry(auth_client, workspace, monkeypatch):
+    """The 429 body and `X-RateLimit-Policy` name the limit, and `Retry-After` is whole seconds."""
+    pinned = functools.partial(RateLimiter, clock=lambda: PINNED_EPOCH)
+    monkeypatch.setattr(notifications_router, "RateLimiter", pinned)
+    boto3.client("dynamodb", region_name=REGION).create_table(
+        TableName=f"{TABLE_PREFIX}-rate-limits",
+        KeySchema=[{"AttributeName": "pk", "KeyType": "HASH"}],
+        AttributeDefinitions=[{"AttributeName": "pk", "AttributeType": "S"}],
+        BillingMode="PAY_PER_REQUEST",
+    )
+    created = _create(auth_client, workspace)
+    verify = _path(workspace, f"/{created['id']}/actions/verify")
+    for _ in range(20):
+        auth_client.post(verify)
+
+    refused = auth_client.post(verify)
+
+    assert refused.status_code == 429
+    assert refused.json()["error_code"] == "RATE_LIMITED"
+    assert "notification-verify limit" in refused.json()["message"]
+    assert refused.headers["X-RateLimit-Policy"] == "notification-verify;q=20;w=60"
+    assert 1 <= int(refused.headers["Retry-After"]) <= 60
+
+
 def test_deleting_the_workspace_deletes_its_configurations(auth_client, workspace):
     """No configuration outlives its workspace."""
     _create(auth_client, workspace)

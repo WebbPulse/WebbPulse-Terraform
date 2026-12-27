@@ -14,6 +14,7 @@ import pytest
 
 from app.common.composition.settings import get_settings
 from app.common.core.auth import RUNS_READ, RUNS_WRITE, WORKSPACES_READ
+from app.common.db import repositories
 from app.domains.runs import run_options, tfe_runs
 from app.domains.runs import service as runs_service
 from app.domains.workspaces import service as workspaces_service
@@ -423,6 +424,101 @@ def test_an_apply_log_carries_the_lines_the_cli_skips(auth_client, client, await
     assert body.startswith(b"\x02" + tfe_runs.APPLY_LOG_PREAMBLE.encode())
     assert tfe_runs.APPLY_LOG_PREAMBLE.count("\n") == 3
     assert body.endswith(b"\x03")
+
+
+ASSUME_ROLE_ERROR = (
+    "The run failed with AssumeRoleFailed: bundle fetch returned 409: assume role failed: AccessDenied: "
+    "User is not authorized to perform: sts:AssumeRole on resource: arn:aws:iam::123456789012:role/run"
+)
+
+
+def _errored(run_id: str, error: str | None) -> None:
+    """Mark a run errored the way the state machine's `MarkErrored` does, with or without an error."""
+    if error is None:
+        repositories.runs(get_settings()).update(
+            {"run_id": run_id},
+            update_expression="SET #status = :status",
+            expression_names={"#status": "status"},
+            expression_values={":status": "errored"},
+        )
+        return
+    repositories.runs(get_settings()).update(
+        {"run_id": run_id},
+        update_expression="SET #status = :status, #error = :error",
+        expression_names={"#status": "status", "#error": "error"},
+        expression_values={":status": "errored", ":error": error},
+    )
+
+
+def test_an_errored_run_carries_its_error_message(auth_client, created_run):
+    """A run that errored before Terraform started says why through the runs API."""
+    run_id = created_run["run_id"]
+    _errored(run_id, ASSUME_ROLE_ERROR)
+    attributes = auth_client.get(f"{API}/runs/{run_id}").json()["data"]["attributes"]
+    assert attributes["status"] == "errored"
+    assert attributes["error-message"] == ASSUME_ROLE_ERROR
+
+
+def test_a_run_without_an_error_has_a_null_error_message(auth_client, created_run):
+    """A run that has not failed carries a null error message, as before."""
+    attributes = auth_client.get(f"{API}/runs/{created_run['run_id']}").json()["data"]["attributes"]
+    assert attributes["error-message"] is None
+
+
+@pytest.mark.usefixtures("runner_log_group")
+def test_an_errored_plan_with_no_log_reads_its_error(auth_client, client, created_run):
+    """A plan that failed before the runner wrote a line still ends its log with the reason."""
+    run_id = created_run["run_id"]
+    _errored(run_id, ASSUME_ROLE_ERROR)
+    url = auth_client.get(f"{API}/plans/{tfe_runs.plan_id(run_id)}").json()["data"]["attributes"]["log-read-url"]
+    response = client.get(_log_path(url), params={"limit": 65536, "offset": 0})
+    assert response.content == b"\x02Error: " + ASSUME_ROLE_ERROR.encode() + b"\n\x03"
+
+
+def test_an_errored_plan_log_keeps_its_lines_and_ends_with_the_error(auth_client, client, created_run):
+    """The run's error follows the transcript, so offsets the CLI already read stay valid."""
+    run_id = created_run["run_id"]
+    error = "The run failed with RunnerStopped: OutOfMemoryError: Container killed; runner exited 137"
+    boto3.client("s3", region_name=REGION).put_object(
+        Bucket=ARTIFACTS_BUCKET, Key=runs_service.log_key(run_id, "plan"), Body=b"Initializing..."
+    )
+    _errored(run_id, error)
+    url = auth_client.get(f"{API}/plans/{tfe_runs.plan_id(run_id)}").json()["data"]["attributes"]["log-read-url"]
+    response = client.get(_log_path(url), params={"limit": 65536, "offset": 0})
+    assert response.content == b"\x02Initializing...\nError: " + error.encode() + b"\n\x03"
+
+
+def test_an_errored_plan_log_does_not_repeat_an_error_it_already_holds(auth_client, client, created_run):
+    """A transcript that already ends with the run's error is served unchanged."""
+    run_id = created_run["run_id"]
+    error = "The run failed with InitFailed: init exited 1"
+    transcript = f"Initializing...\nError: {error}\n".encode()
+    boto3.client("s3", region_name=REGION).put_object(
+        Bucket=ARTIFACTS_BUCKET, Key=runs_service.log_key(run_id, "plan"), Body=transcript
+    )
+    _errored(run_id, error)
+    url = auth_client.get(f"{API}/plans/{tfe_runs.plan_id(run_id)}").json()["data"]["attributes"]["log-read-url"]
+    response = client.get(_log_path(url), params={"limit": 65536, "offset": 0})
+    assert response.content == b"\x02" + transcript + b"\x03"
+
+
+@pytest.mark.usefixtures("runner_log_group")
+def test_an_errored_run_without_an_error_reads_an_empty_log(auth_client, client, created_run):
+    """With nothing to say, the errored plan's log is still just its frame."""
+    run_id = created_run["run_id"]
+    _errored(run_id, None)
+    url = auth_client.get(f"{API}/plans/{tfe_runs.plan_id(run_id)}").json()["data"]["attributes"]["log-read-url"]
+    response = client.get(_log_path(url), params={"limit": 65536, "offset": 0})
+    assert response.content == b"\x02\x03"
+
+
+def test_an_unreachable_apply_log_does_not_carry_the_plans_error(auth_client, client, created_run):
+    """The error belongs to the phase that failed, never to an apply that never ran."""
+    run_id = created_run["run_id"]
+    _errored(run_id, ASSUME_ROLE_ERROR)
+    url = auth_client.get(f"{API}/applies/{tfe_runs.apply_id(run_id)}").json()["data"]["attributes"]["log-read-url"]
+    body = client.get(_log_path(url), params={"limit": 65536, "offset": 0}).content
+    assert b"AssumeRoleFailed" not in body
 
 
 def test_a_log_token_reads_only_its_own_phase(auth_client, client, created_run):

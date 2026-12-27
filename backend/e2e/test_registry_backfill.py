@@ -1,11 +1,11 @@
 """Importing a repository's existing tags into the registry, against the deployed staging stage.
 
-The fixture is the `registry-backfill-fixture` branch of
-`WebbPulse/webbpulse-terraform-staging-e2e`: one commit holding a root `main.tf`, tagged
-`v0.2.0` and with the non-semver tag `registry-backfill-fixture`. Both tags predate every
-module these cases connect, so no push event can publish them: a published `0.2.0` proves
-the import. The repository's older `v0.1.0` tag keeps its module under a subdirectory, so
-it is imported too and settles `failed`, which is expected and asserted.
+The fixture is `WebbPulse/webbpulse-terraform-staging-e2e`. Its default branch holds a root
+`main.tf` at the commit tagged `v0.3.0`, which predates every module these cases connect, so
+no push event can publish it: a published `0.3.0` proves the import. Two tags sit on commits
+that are not on the default branch and are refused under TF-332, so neither is ever imported:
+`v0.2.0` on the orphan `registry-backfill-fixture` branch (also carrying the non-semver tag
+`registry-backfill-fixture`), and the older `v0.1.0` on the `registry-proof` branch.
 
 Each case connects its own module under the run's prefix and deletes it on teardown,
 whatever the outcome, after its versions settle so no queued tag outlives the module.
@@ -27,10 +27,10 @@ if TYPE_CHECKING:
 
 REPOSITORY = "WebbPulse/webbpulse-terraform-staging-e2e"
 NAMESPACE, PROVIDER = "WebbPulse", "null"
-VERSION = "0.2.0"
+VERSION = "0.3.0"
 FIXTURE_TAG = f"v{VERSION}"
-FIXTURE_SHA = "ded16beffd7111ef571296af462b637df8353202"
-UNPUBLISHABLE_VERSION = "0.1.0"
+FIXTURE_SHA = "38fdd8a00c3f0806bf0ba9fbee57eaf28e509136"
+OFF_DEFAULT_BRANCH_VERSIONS = frozenset({"0.2.0", "0.1.0"})
 NON_SEMVER_TAG = "registry-backfill-fixture"
 MODULES = "/api/v1/registry/modules"
 SETTLE_TIMEOUT_SECONDS = 180
@@ -78,10 +78,8 @@ def _wait_for(api: Any, name: str, done: Callable[[dict[str, dict[str, Any]]], b
 
 
 def _settled(versions: dict[str, dict[str, Any]]) -> bool:
-    """Both tagged versions imported and none still pending."""
-    return {VERSION, UNPUBLISHABLE_VERSION} <= set(versions) and all(
-        row["status"] != "pending" for row in versions.values()
-    )
+    """The default-branch version imported and none still pending."""
+    return VERSION in versions and all(row["status"] != "pending" for row in versions.values())
 
 
 @pytest.fixture
@@ -120,15 +118,15 @@ def connect(api: Any, step_up_again: Callable[[], Any]) -> Iterator[Callable[...
 
 
 def _assert_imported(versions: dict[str, dict[str, Any]]) -> None:
-    """The fixture tag published from its commit, the subdirectory tag failed, and nothing else was imported."""
-    assert set(versions) == {VERSION, UNPUBLISHABLE_VERSION}, f"imported {sorted(versions)}"
+    """The default-branch tag published from its commit and no tag off the default branch was imported."""
+    assert not OFF_DEFAULT_BRANCH_VERSIONS & set(versions), f"imported tags off the default branch: {sorted(versions)}"
+    assert set(versions) == {VERSION}, f"imported {sorted(versions)}"
     published = versions[VERSION]
     assert published["status"] == "published", f"{VERSION} is {published['status']}: {published.get('error')}"
     assert published["tag"] == FIXTURE_TAG
     assert published["sha"] == FIXTURE_SHA
     assert published["repository"].lower() == REPOSITORY.lower()
     assert published["size_bytes"], "the published version recorded no size"
-    assert versions[UNPUBLISHABLE_VERSION]["status"] == "failed"
     assert NON_SEMVER_TAG not in {row.get("tag") for row in versions.values()}
 
 
