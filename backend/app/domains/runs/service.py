@@ -41,7 +41,7 @@ from typing import TYPE_CHECKING, Any, Final
 
 import boto3
 from boto3.dynamodb.conditions import Attr, Key
-from botocore.exceptions import ClientError
+from botocore.exceptions import BotoCoreError, ClientError
 from webbpulse.dynamodb import ConditionFailed, Repository, new_ulid, now_iso
 from webbpulse.pagination import iter_all
 from webbpulse.storage import presigned_get, presigned_put
@@ -2086,6 +2086,17 @@ def _uploaded_policy_results(run_id: str, *, settings: Settings) -> bytes | None
 
     One byte past the ceiling is read, so an oversized object arrives cut short and
     fails to parse.
+
+    Args:
+        run_id: The run whose results to read.
+        settings: The deployment settings.
+
+    Returns:
+        The object's bytes, or None when there is no object.
+
+    Raises:
+        ClientError: S3 refused the read for any reason but a missing object.
+        BotoCoreError: S3 could not be reached, or the body broke off.
     """
     try:
         response = _s3(settings).get_object(Bucket=settings.ARTIFACTS_BUCKET, Key=policy_results_key(run_id))
@@ -2103,7 +2114,8 @@ def plan_policy_refusal(
 
     The plan is held to the sets its bundle carried. A run that never asked for its
     bundle recorded none, so it is held to the sets reaching its workspace now: a report
-    cannot avoid the policies by skipping the bundle.
+    cannot avoid the policies by skipping the bundle. Results storage will not hand over
+    are refused like missing ones, since nothing shows the policies passed.
 
     Args:
         run: The stored run row.
@@ -2123,7 +2135,16 @@ def plan_policy_refusal(
     if not recorded:
         return None
     run_id = str(run["run_id"])
-    return policy_results.refuse_plan(run_id, recorded, _uploaded_policy_results(run_id, settings=resolved))
+    try:
+        body = _uploaded_policy_results(run_id, settings=resolved)
+    except (ClientError, BotoCoreError):
+        _log.warning(
+            "Refused a plan whose policy results could not be fetched.",
+            extra={"event": "runs.policy_results.unavailable", "run_id": run_id},
+            exc_info=True,
+        )
+        return policy_results.PolicyRefusal("PolicyCheckFailed", "the policy results could not be fetched")
+    return policy_results.refuse_plan(run_id, recorded, body)
 
 
 def store_confirm_task_token(
