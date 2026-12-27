@@ -46,6 +46,11 @@ module "artifacts" {
       noncurrent_version_expiration_days     = 1
       abort_incomplete_multipart_upload_days = 1
     }
+    expire-replaced-policy-bundles = {
+      prefix                                 = "policy-sets/"
+      noncurrent_version_expiration_days     = var.policy_bundle_noncurrent_retention_days
+      abort_incomplete_multipart_upload_days = 1
+    }
   }
 
   cors_rules = [

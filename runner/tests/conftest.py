@@ -181,6 +181,7 @@ ARTIFACT_OBJECTS: dict[str, tuple[str, str]] = {
     "workdir": ("/runs/workdir.tar.gz", "application/gzip"),
     "log": ("/runs/plan.log", "text/plain"),
     "outputs_json": ("/runs/outputs.json", "application/json"),
+    "policy_results": ("/runs/policy-results.json", "application/json"),
 }
 """The path and signed content type the fake API mints an upload for, per kind."""
 

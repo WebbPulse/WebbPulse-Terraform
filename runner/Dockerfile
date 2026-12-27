@@ -46,8 +46,8 @@ RUN set -eu; \
 RUN set -eu; \
     . /tmp/versions.env; \
     case "${TARGETARCH}" in \
-        arm64) TF_SHA="${TERRAFORM_SHA256_ARM64}"; TOFU_SHA="${TOFU_SHA256_ARM64}" ;; \
-        amd64) TF_SHA="${TERRAFORM_SHA256_AMD64}"; TOFU_SHA="${TOFU_SHA256_AMD64}" ;; \
+        arm64) TF_SHA="${TERRAFORM_SHA256_ARM64}"; TOFU_SHA="${TOFU_SHA256_ARM64}"; OPA_SHA="${OPA_SHA256_ARM64}" ;; \
+        amd64) TF_SHA="${TERRAFORM_SHA256_AMD64}"; TOFU_SHA="${TOFU_SHA256_AMD64}"; OPA_SHA="${OPA_SHA256_AMD64}" ;; \
         *) echo "TARGETARCH=${TARGETARCH} has no pinned checksum in versions.env." >&2; exit 1 ;; \
     esac; \
     mkdir -p /out/bin; \
@@ -60,10 +60,15 @@ RUN set -eu; \
     echo "${TOFU_SHA}  /tmp/tofu.zip" | sha256sum -c -; \
     unzip -q -o /tmp/tofu.zip -d /tmp/tofu; \
     install -m 0755 /tmp/tofu/tofu /out/bin/tofu; \
+    curl -fsSL -o /tmp/opa \
+        "https://github.com/open-policy-agent/opa/releases/download/v${OPA_VERSION}/opa_linux_${TARGETARCH}_static"; \
+    echo "${OPA_SHA}  /tmp/opa" | sha256sum -c -; \
+    install -m 0755 /tmp/opa /out/bin/opa; \
     chmod 0755 /out/bin/terraform; \
-    rm -rf /tmp/terraform.zip /tmp/tofu.zip /tmp/tofu; \
+    rm -rf /tmp/terraform.zip /tmp/tofu.zip /tmp/tofu /tmp/opa; \
     /out/bin/terraform version; \
-    /out/bin/tofu version
+    /out/bin/tofu version; \
+    /out/bin/opa version
 
 FROM ${PYTHON_IMAGE} AS builder
 
@@ -107,6 +112,7 @@ RUN set -eu; \
 
 COPY --from=engines /out/bin/terraform /usr/local/bin/terraform
 COPY --from=engines /out/bin/tofu /usr/local/bin/tofu
+COPY --from=engines /out/bin/opa /usr/local/bin/opa
 COPY --from=engines /out/keys/ /usr/local/share/webbpulse-runner/keys/
 COPY --from=builder /opt/venv /opt/venv
 COPY app/ /srv/runner/app/
@@ -127,6 +133,7 @@ ENV VIRTUAL_ENV=/opt/venv \
 RUN set -eu; \
     terraform version; \
     tofu version; \
+    opa version; \
     git --version; \
     gpgv --version | head -n 1; \
     test -s /usr/local/share/webbpulse-runner/keys/terraform.gpg; \

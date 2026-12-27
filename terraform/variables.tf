@@ -125,6 +125,17 @@ variable "runner_task_memory" {
   default     = "8192"
 }
 
+variable "policy_bundle_noncurrent_retention_days" {
+  description = "Days a deleted or overwritten policy bundle version is kept in the artifacts bucket. Runs read the version an upload settled on, so a bundle overwritten through its upload URL stops being evaluable after this long and its set fails closed until a new version is uploaded"
+  type        = number
+  default     = 30
+
+  validation {
+    condition     = var.policy_bundle_noncurrent_retention_days >= 1 && floor(var.policy_bundle_noncurrent_retention_days) == var.policy_bundle_noncurrent_retention_days
+    error_message = "policy_bundle_noncurrent_retention_days must be a whole number of at least 1."
+  }
+}
+
 variable "provider_mirror_retention_days" {
   description = "Days before a provider package or pinned engine release in the runner's provider mirror expires; the next run that installs it keeps it again"
   type        = number

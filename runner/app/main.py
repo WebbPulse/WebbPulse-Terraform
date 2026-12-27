@@ -28,6 +28,7 @@ from app import (
     identity,
     install,
     isolation,
+    policies,
     provider_mirror,
     provider_release,
     workspace,
@@ -516,6 +517,43 @@ def _upload_workdir(api: RunnerApi, sink: CloudWatchLogSink, archive: Path) -> N
         sink.write(f"working directory not uploaded, the apply will read the configuration: {error}")
 
 
+def _check_policies(  # noqa: PLR0917, PLR0913
+    api: RunnerApi,
+    sink: CloudWatchLogSink,
+    interrupt: engine.Interrupt,
+    bundle: Bundle,
+    prepared: list[policies.PreparedPolicySet],
+    plan_json: str,
+    directory: Path,
+    user: isolation.EngineUser | None,
+) -> None:
+    """Judge the plan against the attached policy sets, doing nothing when there are none.
+
+    The results are uploaded before the outcome is acted on. An upload the control
+    plane refuses is reported rather than fatal, since the log carries the same results
+    and the outcome does not depend on it. A failed soft-mandatory policy stops the run
+    too, since nothing can record an override yet.
+
+    Raises:
+        PhaseFailureError: A mandatory policy did not pass.
+    """
+    if not prepared:
+        return
+    report = policies.evaluate(prepared, plan_json, bundle, directory, interrupt=interrupt, user=user, scrub=sink.scrub)
+    for line in policies.describe(report):
+        sink.write(line)
+    try:
+        api.upload_text("policy_results", report.model_dump_json())
+    except ApiError as error:
+        sink.write(f"policy results not uploaded: {error}")
+    if report.outcome == "hard_failed":
+        msg = "PolicyCheckFailed"
+        raise PhaseFailureError(msg, policies.blocking_summary(report))
+    if report.outcome == "soft_failed":
+        msg = "PolicyOverrideRequired"
+        raise PhaseFailureError(msg, policies.blocking_summary(report))
+
+
 def _run_engine(  # noqa: PLR0917, PLR0913
     env: RunnerEnv,
     clients: Clients,
@@ -554,7 +592,7 @@ def _run_engine(  # noqa: PLR0917, PLR0913
 
     try:
         exit_code, changes, has_changes = _run_subcommands(
-            env, api, sink, bundle, runner, directory, engine_directory, user, init_environment, after_init
+            env, api, sink, interrupt, bundle, runner, directory, engine_directory, user, init_environment, after_init
         )
     except PhaseFailureError as failure:
         if failure.error not in ENGINE_FAILURES:
@@ -587,6 +625,7 @@ def _run_subcommands(  # noqa: PLR0917, PLR0913
     env: RunnerEnv,
     api: RunnerApi,
     sink: CloudWatchLogSink,
+    interrupt: engine.Interrupt,
     bundle: Bundle,
     runner: engine.EngineRunner,
     directory: Path,
@@ -601,7 +640,8 @@ def _run_subcommands(  # noqa: PLR0917, PLR0913
         The exit code, the change counts and whether the plan has changes.
 
     Raises:
-        PhaseFailureError: A subcommand failed or an artifact could not be moved.
+        PhaseFailureError: A subcommand failed, an artifact could not be moved or a
+            mandatory policy did not pass.
     """
     plan_path = engine_directory / engine.PLAN_FILE
     artifacts = directory / "artifacts"
@@ -612,6 +652,9 @@ def _run_subcommands(  # noqa: PLR0917, PLR0913
     has_changes = False
 
     if env.phase == "plan":
+        policy_directory = directory / "policies"
+        policy_directory.mkdir(mode=0o755, exist_ok=True)
+        prepared = policies.prepare(bundle.policy_sets, policy_directory, api, sink.write)
         exit_code, changes, has_changes, plan_json = _run_plan(
             runner,
             sealed_plan,
@@ -629,6 +672,7 @@ def _run_subcommands(  # noqa: PLR0917, PLR0913
         except ApiError as error:
             msg = "ArtifactUploadFailed"
             raise PhaseFailureError(msg, str(error)) from error
+        _check_policies(api, sink, interrupt, bundle, prepared, plan_json, policy_directory, user)
         if has_changes and not bundle.plan_only:
             _upload_workdir(api, sink, _pack_workdir(directory, engine_directory, artifacts))
     else:

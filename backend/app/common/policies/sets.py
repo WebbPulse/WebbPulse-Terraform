@@ -14,24 +14,29 @@ fetch the bundle from. A set with no usable source is still returned with `sourc
 
 S3 tells the plane nothing when a presigned PUT lands, so a `pending` version is
 settled whenever something reads it: the version read, and the resolver for the
-set's newest version.
+set's newest version. Settling records the S3 version it saw, and that version is the
+only one ever evaluated: the upload URL outlives the settling and signs no version, so
+a later PUT to the same key must change nothing.
 """
 
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from contextlib import suppress
+from http import HTTPStatus
 from typing import Final, Literal, TypedDict, cast
 
 from boto3.dynamodb.conditions import Attr, Key
+from botocore.exceptions import ClientError
 from webbpulse.dynamodb import ConditionFailed, now_iso
 from webbpulse.pagination import iter_all
 
 from app.common.composition.settings import Settings, get_settings
 from app.common.db import repositories
 from app.common.db.tables import POLICY_SETS_BY_VERSION_INDEX
+from app.common.policies.paths import is_safe_policies_path, is_safe_repository
 from app.common.workspaces.projects import project_of
-from app.common.workspaces.reads import config_object_size, s3_client
+from app.common.workspaces.reads import s3_client
 
 POLICY_SET_ID_PREFIX: Final = "polset-"
 POLICY_SET_VERSION_ID_PREFIX: Final = "polsetver-"
@@ -131,12 +136,26 @@ class UploadSource(TypedDict):
         policy_set_version_id: The ready version the bundle belongs to.
         bucket: The artifacts bucket.
         key: The bundle's object key.
+        object_version_id: The S3 version the upload settled on, the only one to read.
     """
 
     type: Literal["upload"]
     policy_set_version_id: str
     bucket: str
     key: str
+    object_version_id: str
+
+
+class LandedBundle(TypedDict):
+    """An uploaded bundle as the bucket holds it.
+
+    Attributes:
+        object_version_id: The S3 version id of the object the HEAD saw.
+        size_bytes: Its size.
+    """
+
+    object_version_id: str
+    size_bytes: int
 
 
 class VcsSource(TypedDict):
@@ -310,8 +329,29 @@ def find_version_row(policy_set_version_id: str, *, settings: Settings | None = 
     return page.items[0]
 
 
-def _mark_ready(item: Mapping[str, object], *, settings: Settings) -> dict[str, object]:
-    """Move a pending version to `ready` and make it its set's current version if it is the newest ready."""
+def _landed_bundle(key: str, *, settings: Settings) -> LandedBundle | None:
+    """The bundle at `key` with its S3 version, or None while it is absent or carries no version.
+
+    An object without a version id cannot be pinned, so it is treated as not landed
+    rather than read by key. Any error other than an absent object propagates, since a
+    denied HEAD is a broken deployment.
+    """
+    try:
+        head = s3_client(settings).head_object(Bucket=settings.ARTIFACTS_BUCKET, Key=key)
+    except ClientError as error:
+        status = int(error.response.get("ResponseMetadata", {}).get("HTTPStatusCode", 0))
+        code = error.response.get("Error", {}).get("Code")
+        if status == HTTPStatus.NOT_FOUND or code in {"404", "NoSuchKey", "NotFound"}:
+            return None
+        raise
+    object_version_id = head.get("VersionId", "")
+    if object_version_id in {"", "null"}:
+        return None
+    return {"object_version_id": object_version_id, "size_bytes": head["ContentLength"]}
+
+
+def _mark_ready(item: Mapping[str, object], bundle: LandedBundle, *, settings: Settings) -> dict[str, object]:
+    """Move a pending version to `ready`, pinned to `bundle`, and make it current if it is the newest ready."""
     policy_set_id = str(item["pk"])
     version_id = str(item["policy_set_version_id"])
     now = now_iso()
@@ -319,9 +359,17 @@ def _mark_ready(item: Mapping[str, object], *, settings: Settings) -> dict[str, 
     try:
         repository.update(
             version_key(policy_set_id, version_id),
-            update_expression="SET #status = :ready, ready_at = :now, updated_at = :now",
+            update_expression=(
+                "SET #status = :ready, ready_at = :now, updated_at = :now, "
+                "object_version_id = :object_version_id, size_bytes = :size_bytes"
+            ),
             expression_names={"#status": "status"},
-            expression_values={":ready": "ready", ":now": now},
+            expression_values={
+                ":ready": "ready",
+                ":now": now,
+                ":object_version_id": bundle["object_version_id"],
+                ":size_bytes": bundle["size_bytes"],
+            },
             condition=Attr("status").eq("pending"),
         )
     except ConditionFailed:
@@ -335,7 +383,7 @@ def _mark_ready(item: Mapping[str, object], *, settings: Settings) -> dict[str, 
             condition=Attr("pk").exists()
             & (Attr("current_version_id").not_exists() | Attr("current_version_id").lt(version_id)),
         )
-    return dict(item) | {"status": "ready", "ready_at": now, "updated_at": now}
+    return dict(item) | {"status": "ready", "ready_at": now, "updated_at": now, **bundle}
 
 
 def _mark_errored(item: Mapping[str, object], message: str, *, settings: Settings) -> dict[str, object]:
@@ -361,21 +409,22 @@ def _mark_errored(item: Mapping[str, object], message: str, *, settings: Setting
 def settle_version(item: Mapping[str, object], *, settings: Settings | None = None) -> dict[str, object]:
     """A version row with its status brought up to date with the bucket.
 
-    A `pending` row whose object has landed turns `ready`, or `errored` when the
-    object is over `POLICY_BUNDLE_MAX_BYTES`. Anything else is returned untouched,
-    so the HEAD is spent only on rows that could still change.
+    A `pending` row whose object has landed turns `ready`, pinned to the S3 version the
+    HEAD saw, or `errored` when the object is over `POLICY_BUNDLE_MAX_BYTES`. Anything
+    else is returned untouched, so the HEAD is spent only on rows that could still
+    change and a PUT after `ready` never moves the pin.
     """
     if str(item.get("status", "")) != "pending":
         return dict(item)
     resolved = settings or get_settings()
     key = str(item.get("key", "") or "")
-    size = config_object_size(key, settings=resolved) if key else None
-    if size is None:
+    bundle = _landed_bundle(key, settings=resolved) if key else None
+    if bundle is None:
         return dict(item)
     ceiling = int(str(item.get("max_bytes", POLICY_BUNDLE_MAX_BYTES)))
-    if size > ceiling:
+    if bundle["size_bytes"] > ceiling:
         return _mark_errored(item, POLICY_BUNDLE_TOO_LARGE, settings=resolved)
-    return _mark_ready(item, settings=resolved)
+    return _mark_ready(item, bundle, settings=resolved)
 
 
 def _newest_ready_version(row: Mapping[str, object], *, settings: Settings) -> dict[str, object] | None:
@@ -398,24 +447,35 @@ def _newest_ready_version(row: Mapping[str, object], *, settings: Settings) -> d
 
 
 def _source(row: Mapping[str, object], *, settings: Settings) -> PolicySource | None:
-    """Where the runner fetches a set's policies from, or `None` when nothing is usable yet."""
+    """Where the runner fetches a set's policies from, or `None` when nothing is usable.
+
+    A stored path or repository that could climb out of its directory, and a version
+    settled before S3 versions were recorded, are both unusable.
+    """
+    policies_path = str(row.get("policies_path", "") or "")
+    if not is_safe_policies_path(policies_path):
+        return None
     repo = stored_vcs_repo(row.get("vcs_repo"))
     if repo is not None:
+        if not is_safe_repository(repo["identifier"]):
+            return None
         return {
             "type": "vcs",
             "identifier": repo["identifier"],
             "branch": repo["branch"],
-            "policies_path": str(row.get("policies_path", "") or ""),
+            "policies_path": policies_path,
             "ingress_submodules": repo["ingress_submodules"],
         }
     version = _newest_ready_version(row, settings=settings)
-    if version is None:
+    object_version_id = str(version.get("object_version_id", "") or "") if version is not None else ""
+    if version is None or not object_version_id:
         return None
     return {
         "type": "upload",
         "policy_set_version_id": str(version["policy_set_version_id"]),
         "bucket": settings.ARTIFACTS_BUCKET,
         "key": str(version["key"]),
+        "object_version_id": object_version_id,
     }
 
 

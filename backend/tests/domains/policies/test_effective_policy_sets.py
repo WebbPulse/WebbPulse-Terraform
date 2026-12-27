@@ -12,10 +12,11 @@ import json
 from typing import Any
 
 import boto3
+import pytest
 
 from app.common.core.auth import ADMIN, ALL_SCOPES
 from app.common.db import repositories
-from app.common.policies.sets import bundle_key, effective_policy_sets, resolve_enforcement
+from app.common.policies.sets import bundle_key, effective_policy_sets, resolve_enforcement, set_key, version_key
 from tests.conftest import ARTIFACTS_BUCKET, REGION
 
 API = "/api/v2"
@@ -66,6 +67,12 @@ def _upload(client, policy_set_id: str) -> str:
     )
     assert client.get(f"{API}/policy-set-versions/{version_id}").json()["data"]["attributes"]["status"] == "ready"
     return version_id
+
+
+def _object_versions(key: str) -> list[str]:
+    """Every S3 version id at `key`, newest first."""
+    listed = boto3.client("s3", region_name=REGION).list_object_versions(Bucket=ARTIFACTS_BUCKET, Prefix=key)
+    return [version.get("VersionId", "") for version in listed.get("Versions", [])]
 
 
 def test_nothing_attached_resolves_to_nothing(auth_client, workspace):
@@ -168,7 +175,40 @@ def test_an_uploaded_bundle_is_the_source_by_s3_reference(auth_client, workspace
         "policy_set_version_id": version_id,
         "bucket": ARTIFACTS_BUCKET,
         "key": bundle_key(policy_set_id, version_id),
+        "object_version_id": _object_versions(bundle_key(policy_set_id, version_id))[0],
     }
+
+
+def test_a_version_settled_without_an_s3_version_has_no_source(auth_client, workspace):
+    """A bundle that was never pinned could be anything by now, so it is not evaluated."""
+    workspace_id = workspace["workspace_id"]
+    policy_set_id = _set(auth_client, "unpinned")
+    _attach(auth_client, policy_set_id, "workspaces", workspace_id)
+    version_id = _upload(auth_client, policy_set_id)
+    repositories.policy_sets().update_attributes(
+        version_key(policy_set_id, version_id), set_values={"object_version_id": ""}
+    )
+    (entry,) = effective_policy_sets(_workspace_row(workspace_id))
+    assert entry["source"] is None
+
+
+@pytest.mark.parametrize(
+    "stored",
+    [
+        {"policies_path": "../secrets"},
+        {"policies_path": "/etc"},
+        {"vcs_repo": {"identifier": "WebbPulse/..", "branch": "", "ingress_submodules": False}},
+    ],
+)
+def test_a_stored_value_that_climbs_out_has_no_source(auth_client, workspace, stored):
+    """A row written before the API refused traversal is still never fetched."""
+    workspace_id = workspace["workspace_id"]
+    policy_set_id = _set(auth_client, "climber")
+    _attach(auth_client, policy_set_id, "workspaces", workspace_id)
+    _upload(auth_client, policy_set_id)
+    repositories.policy_sets().update_attributes(set_key(policy_set_id), set_values=stored)
+    (entry,) = effective_policy_sets(_workspace_row(workspace_id))
+    assert entry["source"] is None
 
 
 def test_a_vcs_set_is_sourced_from_its_repository(auth_client, workspace):

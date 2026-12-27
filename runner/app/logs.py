@@ -136,6 +136,10 @@ class CloudWatchLogSink:
         with self._lock:
             return "\n".join(self._lines) + ("\n" if self._lines else "")
 
+    def scrub(self, text: str) -> str:
+        """`text` with every known sensitive value masked, for what leaves the runner another way."""
+        return self._redactor.scrub(text)
+
     def _ensure_stream(self) -> None:
         if self._stream_ready:
             return
