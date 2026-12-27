@@ -7,7 +7,7 @@ resource "aws_cloudwatch_event_rule" "vcs_reconcile" {
   count = local.lambda_api_consumers_enabled ? 1 : 0
 
   name                = "${local.prefix}-${local.vcs_reconcile_alias}"
-  description         = "Invokes the worker's ${local.vcs_reconcile_alias} alias to report VCS runs whose terminal status never reached GitHub"
+  description         = "Invokes the worker's ${local.vcs_reconcile_alias} alias to start runs stuck pending and report VCS runs whose terminal status never reached GitHub"
   schedule_expression = local.vcs_reconcile_schedule
 
   tags = local.common_tags
