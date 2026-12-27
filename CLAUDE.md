@@ -241,17 +241,17 @@ flag or event subscriptions; those are set on the App settings page.
 
 ## Pipeline deviations
 
-Deploys are path scoped: `backend/` rebuilds only affected domains (CI shards
-the same way), `runner/` rebuilds the arm64 runner image. The production apply
+Deploys are path scoped: `backend/` rebuilds the `-api` and `-worker` zip (CI
+shards tests by domain), `runner/` rebuilds the arm64 runner image. The production apply
 is confirmed with `wp-tf confirm`. The prod plane manages the staging plane
 through its `WebbPulse-Terraform-staging` workspace; staging never manages
 itself.
 
-A fresh environment takes two applies: Lambda resolves an image tag at
-`CreateFunction`, so the first apply uses `bootstrap_image_tag = ""` (no domain
-functions), the backend pushes `sha-<sha>`, and the second apply sets
-`bootstrap_image_tag` on the plane workspace. After that the deploy workflow
-updates functions by digest. Sequence in `terraform/README.md`.
+A fresh environment takes two applies: the first leaves `lambda_api_enabled`
+false (no functions), the backend deploy's zip job seeds the bootstrap object,
+and the second turns on `lambda_api_enabled`, `lambda_api_consumers_enabled`
+and `lambda_api_routes_enabled`. After that the zip job owns the code.
+Sequence in `terraform/README.md`.
 
 ## End-to-end
 

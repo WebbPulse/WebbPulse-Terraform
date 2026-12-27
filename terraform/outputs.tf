@@ -53,11 +53,6 @@ output "github_actions_ci_role_arn" {
   value       = module.github_actions_ci_role.role_arn
 }
 
-output "domain_lambda_function_names" {
-  description = "Lambda function name keyed by domain, used to build the function-image map for UpdateFunctionCode"
-  value       = { for name, fn in module.lambda_domain : name => fn.function_name }
-}
-
 output "dynamodb_table_names" {
   description = "DynamoDB table names keyed by the contract's logical name"
   value       = module.dynamodb.table_names
@@ -105,7 +100,7 @@ output "runner_task_role_arns" {
 
 output "ecr_repository_urls" {
   description = "ECR repository URL per image, for the deploy workflows"
-  value       = module.registry.repository_urls
+  value       = module.runner_repository.repository_urls
 }
 
 output "app_secret_arn" {

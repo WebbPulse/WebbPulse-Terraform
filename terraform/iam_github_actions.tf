@@ -26,11 +26,6 @@ locals {
 
   shared_base_image_repository_arn = "arn:aws:ecr:${var.aws_region}:${local.artifacts_account_id}:repository/webbpulse/python-lambda-base"
 
-  lambda_domain_function_arns = [
-    for name in sort(keys(local.lambda_domains_declared)) :
-    "arn:aws:lambda:${var.aws_region}:${data.aws_caller_identity.current.account_id}:function:${local.prefix}-${name}"
-  ]
-
   lambda_api_function_arns = [
     for name in ["api", "worker"] :
     "arn:aws:lambda:${var.aws_region}:${data.aws_caller_identity.current.account_id}:function:${local.prefix}-${name}"
@@ -171,12 +166,8 @@ module "github_actions_role" {
 
   subjects = ["${local.github_subject_prefix}:environment:${var.environment}"]
 
-  lambda_image_deploy = {
-    function_arns = local.lambda_domain_function_arns
-  }
-
   ecr_push = {
-    repository_arns      = module.registry.repository_arns_list
+    repository_arns      = module.runner_repository.repository_arns_list
     pull_repository_arns = [local.shared_base_image_repository_arn]
   }
 
