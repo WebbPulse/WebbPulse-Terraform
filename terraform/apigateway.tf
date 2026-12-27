@@ -111,6 +111,10 @@ locals {
     "GET /api/v1/github/installations/{installation_id}/repositories" = { integration = "api" }
   }
 
+  policies_routes = {
+    "GET /api/v1/workspaces/{workspace_id}/policy-sets" = { integration = "api" }
+  }
+
   registry_routes = {
     "GET /v1/modules/{namespace}/{name}/{provider}/versions"                        = { integration = "api", authorization_type = "NONE" }
     "GET /v1/modules/{namespace}/{name}/{provider}/{version}/download"              = { integration = "api", authorization_type = "NONE" }
@@ -174,6 +178,20 @@ locals {
     "GET /api/v2/organizations/{organization}/capacity"   = { integration = "api", authorization_type = "NONE" }
   }
 
+  tfe_policy_routes = {
+    "GET /api/v2/organizations/{organization}/policy-sets"                = { integration = "api", authorization_type = "NONE" }
+    "POST /api/v2/organizations/{organization}/policy-sets"               = { integration = "api", authorization_type = "NONE" }
+    "GET /api/v2/policy-sets/{policy_set_id}"                             = { integration = "api", authorization_type = "NONE" }
+    "PATCH /api/v2/policy-sets/{policy_set_id}"                           = { integration = "api", authorization_type = "NONE" }
+    "DELETE /api/v2/policy-sets/{policy_set_id}"                          = { integration = "api", authorization_type = "NONE" }
+    "POST /api/v2/policy-sets/{policy_set_id}/relationships/workspaces"   = { integration = "api", authorization_type = "NONE" }
+    "DELETE /api/v2/policy-sets/{policy_set_id}/relationships/workspaces" = { integration = "api", authorization_type = "NONE" }
+    "POST /api/v2/policy-sets/{policy_set_id}/relationships/projects"     = { integration = "api", authorization_type = "NONE" }
+    "DELETE /api/v2/policy-sets/{policy_set_id}/relationships/projects"   = { integration = "api", authorization_type = "NONE" }
+    "POST /api/v2/policy-sets/{policy_set_id}/versions"                   = { integration = "api", authorization_type = "NONE" }
+    "GET /api/v2/policy-set-versions/{policy_set_version_id}"             = { integration = "api", authorization_type = "NONE" }
+  }
+
   product_routes = merge(
     { for key, route in local.workspaces_routes : key => merge(route, { require_identity_jwt = true }) },
     {
@@ -184,6 +202,7 @@ locals {
       for key, route in local.github_routes :
       key => try(route.authorization_type, null) == "NONE" ? route : merge(route, { require_identity_jwt = true })
     },
+    { for key, route in local.policies_routes : key => merge(route, { require_identity_jwt = true }) },
     {
       for key, route in local.registry_routes :
       key => try(route.authorization_type, null) == "NONE" ? route : merge(route, { require_identity_jwt = true })
@@ -191,6 +210,7 @@ locals {
     local.terraform_login_routes,
     local.tfe_routes,
     local.tfe_runs_routes,
+    local.tfe_policy_routes,
   )
 
   auth_anonymous_routes = {

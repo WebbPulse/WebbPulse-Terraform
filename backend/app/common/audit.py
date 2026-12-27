@@ -57,6 +57,7 @@ WORKSPACE: Final = "workspace"
 API_KEY: Final = "api_key"
 DEVICE_GRANT: Final = "device_grant"
 GITHUB_APP: Final = "github_app"
+POLICY_SET: Final = "policy_set"
 
 WORKSPACE_CREATED: Final = "workspace.created"
 WORKSPACE_UPDATED: Final = "workspace.updated"
@@ -79,12 +80,23 @@ GITHUB_APP_CREATED: Final = "github.app_created"
 GITHUB_WEBHOOK_SYNCED: Final = "github.webhook_synced"
 GITHUB_INSTALLATION_RECORDED: Final = "github.installation_recorded"
 GITHUB_INSTALLATION_REMOVED: Final = "github.installation_removed"
+POLICY_SET_CREATED: Final = "policy_set.created"
+POLICY_SET_UPDATED: Final = "policy_set.updated"
+POLICY_SET_DELETED: Final = "policy_set.deleted"
+POLICY_SET_VERSION_CREATED: Final = "policy_set.version_created"
+POLICY_SET_ATTACHED: Final = "policy_set.attached"
+POLICY_SET_DETACHED: Final = "policy_set.detached"
 
 AUTO_APPLY_FIELDS: Final = frozenset({"auto_apply"})
 PLAN_ACCESS_FIELDS: Final = frozenset({"plan_role_arn", "plan_assume_role_arns", "plan_secret_arns"})
 REMOTE_STATE_FIELDS: Final = frozenset({"global_remote_state", "remote_state_consumer_ids"})
 RUN_API_SCOPES_FIELDS: Final = frozenset({"run_api_token_scopes"})
 RUN_API_GRANT_AUTHORITY_FIELDS: Final = frozenset({"authorized_as", "run_id", "source_workspace_id"})
+
+POLICY_SET_FIELDS: Final = frozenset(
+    {"name", "description", "global", "kind", "overridable", "policies", "policies_path", "vcs_repo"}
+)
+POLICY_ATTACHMENT_FIELDS: Final = frozenset({"scope", "ids"})
 
 SETTINGS_ACTIONS: Final[tuple[tuple[str, frozenset[str]], ...]] = (
     (AUTO_APPLY_CHANGED, AUTO_APPLY_FIELDS),
@@ -145,6 +157,12 @@ CATALOGUE: Final = AuditCatalogue(
         GITHUB_WEBHOOK_SYNCED: AuditAction("GitHub App webhook synced", frozenset()),
         GITHUB_INSTALLATION_RECORDED: AuditAction("GitHub App installation recorded", frozenset({"installation_id"})),
         GITHUB_INSTALLATION_REMOVED: AuditAction("GitHub App installation removed", frozenset({"installation_id"})),
+        POLICY_SET_CREATED: AuditAction("Policy set created", POLICY_SET_FIELDS),
+        POLICY_SET_UPDATED: AuditAction("Policy set updated", POLICY_SET_FIELDS),
+        POLICY_SET_DELETED: AuditAction("Policy set deleted", frozenset()),
+        POLICY_SET_VERSION_CREATED: AuditAction("Policy set version created", frozenset({"policy_set_version_id"})),
+        POLICY_SET_ATTACHED: AuditAction("Policy set attached", POLICY_ATTACHMENT_FIELDS),
+        POLICY_SET_DETACHED: AuditAction("Policy set detached", POLICY_ATTACHMENT_FIELDS),
     }
 )
 """Every action the plane records, its label, and the payload fields each may carry."""
@@ -194,6 +212,11 @@ def actor_from(request: Request | None, claims: Mapping[str, Any] | None) -> Aud
         source = "api"
     ip = client_ip(request) if request is not None else ""
     return AuditActor(id=subject, kind=kind, source=source, ip=ip, amr=_amr(current))
+
+
+def policy_set_target(policy_set_id: str, name: str = "") -> AuditTarget:
+    """The audit target naming one policy set."""
+    return AuditTarget(type=POLICY_SET, id=policy_set_id, label=name)
 
 
 def workspace_target(workspace_id: str, name: str = "") -> AuditTarget:

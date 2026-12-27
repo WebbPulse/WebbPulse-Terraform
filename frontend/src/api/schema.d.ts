@@ -1692,6 +1692,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/workspaces/{workspace_id}/policy-sets": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Effective Policy Sets
+         * @description The policy sets a run on this workspace evaluates, through the organization, its project or itself.
+         */
+        get: operations["list_effective_policy_sets_api_v1_workspaces__workspace_id__policy_sets_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/workspaces/{workspace_id}/run-role/check": {
         parameters: {
             query?: never;
@@ -2115,6 +2135,8 @@ export interface components {
             /** Workdir Get Url */
             workdir_get_url?: string | null;
         };
+        /** @enum {string} */
+        AttachmentScope: "organization" | "project" | "workspace";
         /**
          * AuditEvent
          * @description One recorded change: who made it, when, to what, and what moved.
@@ -2394,6 +2416,53 @@ export interface components {
             /** Sha */
             sha: string;
         };
+        /**
+         * EffectivePolicy
+         * @description One policy as a run on the workspace evaluates it.
+         */
+        EffectivePolicy: {
+            enforcement_level: components["schemas"]["EnforcementLevel"];
+            /** Name */
+            name: string;
+            /** Query */
+            query: string;
+        };
+        /**
+         * EffectivePolicySetList
+         * @description Every set a run on the workspace is checked against, ordered by name.
+         */
+        EffectivePolicySetList: {
+            /** Items */
+            items: components["schemas"]["EffectivePolicySetView"][];
+        };
+        /**
+         * EffectivePolicySetView
+         * @description One set reaching the workspace, and the scopes it reaches it through.
+         */
+        EffectivePolicySetView: {
+            /** Attached Via */
+            attached_via: components["schemas"]["AttachmentScope"][];
+            /** Kind */
+            kind: string;
+            /** Name */
+            name: string;
+            /** Overridable */
+            overridable: boolean;
+            /** Policies */
+            policies: components["schemas"]["EffectivePolicy"][];
+            /** Policies Path */
+            policies_path: string;
+            /** Policy Set Id */
+            policy_set_id: string;
+            /** Policy Set Version Id */
+            policy_set_version_id: string | null;
+            /** Policy Tool Version */
+            policy_tool_version: string;
+            /** Source */
+            source: ("upload" | "vcs") | null;
+        };
+        /** @enum {string} */
+        EnforcementLevel: "advisory" | "soft-mandatory" | "hard-mandatory";
         /**
          * ErrorResponse
          * @description The `"detailed"` error envelope every handler renders, and what OpenAPI advertises.
@@ -8044,6 +8113,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["WorkspaceOutputs"];
+                };
+            };
+            /** @description Request validation failed. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    list_effective_policy_sets_api_v1_workspaces__workspace_id__policy_sets_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspace_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EffectivePolicySetList"];
                 };
             };
             /** @description Request validation failed. */

@@ -355,6 +355,14 @@
         "title": "Artifacts",
         "type": "object"
       },
+      "AttachmentScope": {
+        "enum": [
+          "organization",
+          "project",
+          "workspace"
+        ],
+        "type": "string"
+      },
       "AuditEvent": {
         "description": "One recorded change: who made it, when, to what, and what moved.",
         "properties": {
@@ -1046,6 +1054,137 @@
         ],
         "title": "ConfigVersionVcs",
         "type": "object"
+      },
+      "EffectivePolicy": {
+        "description": "One policy as a run on the workspace evaluates it.",
+        "properties": {
+          "enforcement_level": {
+            "$ref": "#/components/schemas/EnforcementLevel"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "query": {
+            "title": "Query",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "query",
+          "enforcement_level"
+        ],
+        "title": "EffectivePolicy",
+        "type": "object"
+      },
+      "EffectivePolicySetList": {
+        "description": "Every set a run on the workspace is checked against, ordered by name.",
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/EffectivePolicySetView"
+            },
+            "title": "Items",
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "EffectivePolicySetList",
+        "type": "object"
+      },
+      "EffectivePolicySetView": {
+        "description": "One set reaching the workspace, and the scopes it reaches it through.",
+        "properties": {
+          "attached_via": {
+            "items": {
+              "$ref": "#/components/schemas/AttachmentScope"
+            },
+            "title": "Attached Via",
+            "type": "array"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "overridable": {
+            "title": "Overridable",
+            "type": "boolean"
+          },
+          "policies": {
+            "items": {
+              "$ref": "#/components/schemas/EffectivePolicy"
+            },
+            "title": "Policies",
+            "type": "array"
+          },
+          "policies_path": {
+            "title": "Policies Path",
+            "type": "string"
+          },
+          "policy_set_id": {
+            "title": "Policy Set Id",
+            "type": "string"
+          },
+          "policy_set_version_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Policy Set Version Id"
+          },
+          "policy_tool_version": {
+            "title": "Policy Tool Version",
+            "type": "string"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "enum": [
+                  "upload",
+                  "vcs"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source"
+          }
+        },
+        "required": [
+          "policy_set_id",
+          "name",
+          "kind",
+          "overridable",
+          "attached_via",
+          "policies",
+          "policies_path",
+          "policy_tool_version",
+          "source",
+          "policy_set_version_id"
+        ],
+        "title": "EffectivePolicySetView",
+        "type": "object"
+      },
+      "EnforcementLevel": {
+        "enum": [
+          "advisory",
+          "soft-mandatory",
+          "hard-mandatory"
+        ],
+        "type": "string"
       },
       "ErrorResponse": {
         "description": "The `\"detailed\"` error envelope every handler renders, and what OpenAPI advertises.\n\n`details` is present only on a 422, where it holds one entry per offending field.",
@@ -11615,6 +11754,57 @@
         "summary": "Read Workspace Outputs",
         "tags": [
           "workspaces"
+        ]
+      }
+    },
+    "/api/v1/workspaces/{workspace_id}/policy-sets": {
+      "get": {
+        "description": "The policy sets a run on this workspace evaluates, through the organization, its project or itself.",
+        "operationId": "list_effective_policy_sets_api_v1_workspaces__workspace_id__policy_sets_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "maxLength": 64,
+              "minLength": 4,
+              "pattern": "^ws-[0-9A-HJKMNP-TV-Z]{26}$",
+              "title": "Workspace Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EffectivePolicySetList"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed."
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "List Effective Policy Sets",
+        "tags": [
+          "policies"
         ]
       }
     },

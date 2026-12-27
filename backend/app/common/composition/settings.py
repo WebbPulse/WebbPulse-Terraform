@@ -49,6 +49,7 @@ STACK_TABLE_FIELDS = {
     "NOTIFICATION_CONFIGURATIONS_TABLE": tables.NOTIFICATION_CONFIGURATIONS,
     "PROJECTS_TABLE": tables.PROJECTS,
     "AUDIT_TABLE": tables.AUDIT,
+    "POLICY_SETS_TABLE": tables.POLICY_SETS,
 }
 """Each table setting and the logical name the stack prefixes to name that table."""
 
@@ -98,6 +99,9 @@ class Settings(BaseServiceSettings):
 
     AUDIT_TABLE: str = ""
     """The durable audit trail of workspace, token, variable, state and run decisions."""
+
+    POLICY_SETS_TABLE: str = ""
+    """The OPA policy sets, their uploaded versions and their name claims."""
 
     REGISTRY_INGEST_QUEUE_URL: str = ""
     """The queue the webhook route sends each semantic version tag push to, for the

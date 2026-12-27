@@ -38,6 +38,8 @@ PLACEHOLDERS = {
     "version": "1.0.0",
     "os": "linux",
     "arch": "amd64",
+    "policy_set_id": f"polset-{ULID}",
+    "policy_set_version_id": f"polsetver-{ULID}",
 }
 
 REFUSED = 401
@@ -100,6 +102,17 @@ ANONYMOUS_ANSWER: dict[str, int] = {
     "GET /api/v2/applies/{apply_id}/logs/{token}": 404,
     "GET /api/v2/organizations/{organization}/runs/queue": REFUSED,
     "GET /api/v2/organizations/{organization}/capacity": REFUSED,
+    "GET /api/v2/organizations/{organization}/policy-sets": REFUSED,
+    "POST /api/v2/organizations/{organization}/policy-sets": REFUSED,
+    "GET /api/v2/policy-sets/{policy_set_id}": REFUSED,
+    "PATCH /api/v2/policy-sets/{policy_set_id}": REFUSED,
+    "DELETE /api/v2/policy-sets/{policy_set_id}": REFUSED,
+    "POST /api/v2/policy-sets/{policy_set_id}/relationships/workspaces": REFUSED,
+    "DELETE /api/v2/policy-sets/{policy_set_id}/relationships/workspaces": REFUSED,
+    "POST /api/v2/policy-sets/{policy_set_id}/relationships/projects": REFUSED,
+    "DELETE /api/v2/policy-sets/{policy_set_id}/relationships/projects": REFUSED,
+    "POST /api/v2/policy-sets/{policy_set_id}/versions": REFUSED,
+    "GET /api/v2/policy-set-versions/{policy_set_version_id}": REFUSED,
 }
 
 ROUTE_KEY = re.compile(r'"((?:GET|POST|PUT|PATCH|DELETE) /[^"]*)"\s*=\s*\{([^{}]*)\}')
