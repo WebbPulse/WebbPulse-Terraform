@@ -7,6 +7,7 @@ oidc_issuer_enabled = true
 
 lambda_api_enabled           = true
 lambda_api_consumers_enabled = true
+lambda_api_routes_enabled    = true
 
 external_run_role_arns = [
   "arn:aws:iam::488386929690:role/WebbPulse-Platform-Terraform",
