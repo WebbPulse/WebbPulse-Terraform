@@ -83,7 +83,7 @@ def _base_url(request: Request) -> str:
 
 
 def _log_url(request: Request, kind: str, phase_identifier: str) -> str:
-    """A signed log URL for one plan or apply, readable without a bearer for a whole phase."""
+    """A signed log URL for one plan or apply, readable without a bearer until shortly after its phase ends."""
     try:
         token = tfe_runs.log_token(phase_identifier, get_settings())
     except variable_cipher.MasterKeyUnavailableError as error:
@@ -441,12 +441,14 @@ def read_apply(
 
 
 def _log(phase_identifier: str, token: str, phase: Phase, offset: int, limit: int) -> Response:
-    """One window of a phase's log, for a path token signed for that phase."""
+    """One window of a phase's log, for a path token signed for that phase and still in its window."""
     settings = get_settings()
+    msg = "log"
     if not tfe_runs.verify_log_token(phase_identifier, token, settings):
-        msg = "log"
         raise not_found(msg)
     run = _run_or_404(tfe_runs.run_id_of(phase_identifier))
+    if not tfe_runs.log_token_in_window(token, run, phase, settings):
+        raise not_found(msg)
     body = tfe_runs.log_window(run, phase, offset, limit, settings)
     return Response(content=body, media_type="text/plain", headers={"Cache-Control": "no-store"})
 
