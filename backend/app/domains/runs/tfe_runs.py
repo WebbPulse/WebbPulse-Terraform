@@ -26,6 +26,7 @@ from botocore.exceptions import ClientError
 from app.common.core import variable_cipher
 from app.common.core.auth import RUNS_APPLY, RUNS_WRITE
 from app.common.tfe.jsonapi import linkage, resource, timestamp
+from app.common.workspaces import reads as workspace_reads
 
 from . import service
 
@@ -72,6 +73,36 @@ RunOperation = Literal["plan_and_apply", "plan_only", "save_plan", "refresh_only
 
 CANCELABLE: Final = frozenset({"pending", "planning", "planned", "applying"})
 """Statuses HCP offers a cancel in; a plan awaiting a decision is discarded instead."""
+
+
+def default_config_version_id(workspace_id: str) -> str | None:
+    """The configuration version a run that names none uses: the workspace's latest that may apply.
+
+    `service.apply_refusal` decides which may, so a speculative version, a pull
+    request's, another branch's or repository's, and an upload to a workspace bound to a
+    repository are all passed over. The empty starter Quick setup writes to verify a role
+    is passed over too, since applying it would destroy whatever the state holds.
+
+    Args:
+        workspace_id: The workspace the run is for.
+
+    Returns:
+        The configuration version's id, or `None` when the workspace has none to use.
+
+    Raises:
+        WorkspaceNotFoundError: No workspace with this id.
+    """
+    workspace = workspace_reads.get_workspace(workspace_id)
+
+    def usable(config_version: Mapping[str, Any]) -> bool:
+        """Whether an apply-capable run may use this version and somebody wrote it."""
+        return (
+            config_version.get("source") != workspace_reads.CONFIG_SOURCE_AWS_CONNECT
+            and service.apply_refusal(config_version, workspace) is None
+        )
+
+    latest = workspace_reads.latest_config_version(workspace_id, accepts=usable)
+    return None if latest is None else str(latest["config_version_id"])
 
 
 def plan_id(run_id: str) -> str:

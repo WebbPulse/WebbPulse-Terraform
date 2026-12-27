@@ -32,15 +32,12 @@ from urllib.parse import urlsplit
 
 import boto3
 import httpx
-from boto3.dynamodb.conditions import Key
 from webbpulse.audit import AuditActor
 from webbpulse.dynamodb import ConditionFailed, new_ulid, now_iso
-from webbpulse.pagination import iter_all
 
 from app.common import audit, provenance
 from app.common.composition.settings import Settings, get_settings
 from app.common.db import repositories
-from app.common.db.tables import CONFIG_VERSIONS_BY_WORKSPACE_INDEX
 from app.common.workspaces import aws_connect
 from app.common.workspaces import reads as workspace_reads
 from app.domains.runs import service
@@ -158,18 +155,8 @@ def _failed_id(request: Mapping[str, Any]) -> str:
 
 def _latest_uploaded_config(workspace_id: str, *, settings: Settings) -> str | None:
     """The newest config version whose tarball is in the bucket, or `None`."""
-    for item in iter_all(
-        repositories.config_versions(settings).query_pages(
-            Key("workspace_id").eq(workspace_id),
-            index_name=CONFIG_VERSIONS_BY_WORKSPACE_INDEX,
-            ascending=False,
-        ),
-        reason="lookup-without-index",
-    ):
-        reconciled = workspace_reads.reconcile_config_version(item, settings=settings)
-        if str(reconciled.get("status", "")) == "uploaded":
-            return str(reconciled["config_version_id"])
-    return None
+    latest = workspace_reads.latest_config_version(workspace_id, settings=settings)
+    return None if latest is None else str(latest["config_version_id"])
 
 
 def _starter_tarball(working_directory: str) -> bytes:
@@ -205,7 +192,7 @@ def _starter_config(workspace: Mapping[str, Any], request_id: str, *, settings: 
                 "key": key,
                 "status": "uploaded",
                 "size_bytes": len(body),
-                "source": SOURCE,
+                "source": workspace_reads.CONFIG_SOURCE_AWS_CONNECT,
                 provenance.PROVENANCE_FIELD: dict(provenance.system(AUDIT_ACTOR.id, "aws_connect", request_id)),
                 "created_at": now_iso(),
             }
