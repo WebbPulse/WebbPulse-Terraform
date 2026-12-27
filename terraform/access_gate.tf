@@ -11,6 +11,8 @@ module "access_gate" {
 
   mfa_configuration = "ON"
 
+  origin_verify_version = var.environment == "production" ? 1 : 2
+
   allowed_emails = local.access_gate_users
 
   http_api_id       = module.api.api_id
