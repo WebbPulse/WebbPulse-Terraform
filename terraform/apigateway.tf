@@ -50,6 +50,14 @@ locals {
       "POST /api/v1/workspaces/{workspace_id}/notification-configurations/{notification_id}/actions/verify" = { integration = "workspaces" }
     },
     {
+      "GET /api/v1/workspaces/{workspace_id}/run-triggers"  = { integration = "workspaces" }
+      "POST /api/v1/workspaces/{workspace_id}/run-triggers" = { integration = "workspaces" }
+    },
+    {
+      for method in ["GET", "PATCH", "DELETE"] :
+      "${method} /api/v1/workspaces/{workspace_id}/run-triggers/{trigger_id}" => { integration = "workspaces" }
+    },
+    {
       "GET /api/v1/projects"  = { integration = "workspaces" }
       "POST /api/v1/projects" = { integration = "workspaces" }
     },
