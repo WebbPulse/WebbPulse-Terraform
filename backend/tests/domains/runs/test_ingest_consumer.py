@@ -868,6 +868,7 @@ def test_a_webhook_config_version_names_its_delivery(settings, bind):
         "token_id": "delivery-1",
         "surface": "system",
     }
+    assert run["created_by"] == row["created_by"]
 
 
 @pytest.mark.usefixtures("state_machine")

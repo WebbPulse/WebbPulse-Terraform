@@ -1132,8 +1132,8 @@ export interface paths {
          *     that is speculative or came from a pull request or an untracked branch, is a 422
          *     carrying `CONFIG_VERSION_PLAN_ONLY`.
          *
-         *     The actor is taken from the verified claims here, because this request is the
-         *     only moment the triggering principal is known.
+         *     The actor and the credential's id are taken from the verified request here,
+         *     because this request is the only moment the triggering principal is known.
          */
         post: operations["create_run_api_v1_runs_post"];
         delete?: never;
@@ -1225,7 +1225,7 @@ export interface paths {
         put?: never;
         /**
          * Cancel Run
-         * @description Cancel a run, stopping its execution if one is running.
+         * @description Cancel a run, stopping its execution if one is running, and record who cancelled it.
          */
         post: operations["cancel_run_api_v1_runs__run_id__cancel_post"];
         delete?: never;

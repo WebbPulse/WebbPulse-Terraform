@@ -11,8 +11,9 @@ confirmation and the EventBridge rule's input transformer stamps on a task stop.
 unknown or missing kind raises, so an unrecognised message parks on its queue's dead
 letter queue rather than being silently acknowledged. A record from the runs table's
 stream has no body at all, and goes by its `eventSource` to the reports consumer, the
-endings consumer and then the notifications consumer, which never raises, so an endings
-retry is the only thing that can repeat a notification.
+endings consumer and then the notifications and transitions consumers, which never
+raise, so an endings retry is the only thing that can repeat a notification. The
+transitions consumer's event ids are derived, so that retry records no audit event twice.
 A CloudFormation custom resource request arrives raw from the AWS connect topic,
 with no `kind` either, and goes to the connect consumer by its shape.
 
@@ -45,6 +46,7 @@ from . import (
     reports,
     run_triggers,
     task_failures,
+    transitions,
     webhooks,
 )
 
@@ -108,7 +110,7 @@ HANDLERS: dict[str, Handler] = {
 def route_record(record: Mapping[str, Any], *, settings: Settings | None = None) -> None:
     """Hand one record to the consumer its `kind` names.
 
-    A stream record goes to reports, endings, notifications and run triggers, and a
+    A stream record goes to reports, endings, notifications, transitions and run triggers, and a
     CloudFormation request to the connect consumer.
 
     Raises:
@@ -119,6 +121,7 @@ def route_record(record: Mapping[str, Any], *, settings: Settings | None = None)
         reports.handle_record(record, settings=settings)
         endings.handle_record(record, settings=settings)
         notifications.handle_record(record, settings=settings)
+        transitions.handle_record(record, settings=settings)
         run_triggers.handle_record(record, settings=settings)
         return
     if aws_connect.is_connect_request(record):

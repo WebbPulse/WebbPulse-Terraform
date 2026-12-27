@@ -17,7 +17,7 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Body, Depends, HTTPException, Path, Query, Request, status
 from webbpulse.identity.claims import AuthorizerClaims
 
-from app.common import audit
+from app.common import audit, provenance
 from app.common.core.auth import (
     RUNS_APPLY,
     RUNS_READ,
@@ -119,6 +119,7 @@ WORKSPACE_BUSY_CODE = "WORKSPACE_BUSY"
     dependencies=[Depends(scopes(RUNS_WRITE))],
 )
 def create_run(
+    request: Request,
     payload: RunCreate,
     current: Annotated[AuthorizerClaims, Depends(claims)],
 ) -> dict[str, Any]:
@@ -139,11 +140,15 @@ def create_run(
     that is speculative or came from a pull request or an untracked branch, is a 422
     carrying `CONFIG_VERSION_PLAN_ONLY`.
 
-    The actor is taken from the verified claims here, because this request is the
-    only moment the triggering principal is known.
+    The actor and the credential's id are taken from the verified request here,
+    because this request is the only moment the triggering principal is known.
     """
     try:
-        created = service.create_run(payload.model_dump(), actor=actor_from_claims(current))
+        created = service.create_run(
+            payload.model_dump(),
+            actor=actor_from_claims(current),
+            created_by=provenance.from_request(request, current),
+        )
     except workspace_reads.WorkspaceNotFoundError as error:
         msg = "No such workspace."
         raise _not_found(msg) from error
@@ -261,7 +266,12 @@ def confirm_run(
     """
     comment = payload.comment if payload is not None else ""
     try:
-        confirmed = service.confirm_run(run_id, actor=actor_from_claims(current), comment=comment)
+        confirmed = service.confirm_run(
+            run_id,
+            actor=actor_from_claims(current),
+            comment=comment,
+            moved_by=provenance.from_request(request, current),
+        )
     except service.RunNotFoundError as error:
         msg = "No such run."
         raise _not_found(msg) from error
@@ -286,10 +296,17 @@ def confirm_run(
     response_model=Run,
     dependencies=[Depends(scopes(RUNS_WRITE))],
 )
-def cancel_run(run_id: str = RunId) -> dict[str, Any]:
-    """Cancel a run, stopping its execution if one is running."""
+def cancel_run(
+    request: Request,
+    *,
+    run_id: str = RunId,
+    current: Annotated[AuthorizerClaims, Depends(claims)],
+) -> dict[str, Any]:
+    """Cancel a run, stopping its execution if one is running, and record who cancelled it."""
     try:
-        return service.render_run(service.cancel_run(run_id))
+        return service.render_run(
+            service.cancel_run(run_id, moved_by=provenance.from_request(request, current)),
+        )
     except service.RunNotFoundError as error:
         msg = "No such run."
         raise _not_found(msg) from error
@@ -316,7 +333,12 @@ def discard_run(
     """
     comment = payload.comment if payload is not None else ""
     try:
-        discarded = service.discard_run(run_id, actor=actor_from_claims(current), comment=comment)
+        discarded = service.discard_run(
+            run_id,
+            actor=actor_from_claims(current),
+            comment=comment,
+            moved_by=provenance.from_request(request, current),
+        )
     except service.RunNotFoundError as error:
         msg = "No such run."
         raise _not_found(msg) from error
