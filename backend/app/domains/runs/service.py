@@ -1980,7 +1980,7 @@ def record_phase_result(
         )
 
     if phase == "apply":
-        return finish_run(run_id, "applied", apply_changes=changes, settings=resolved)
+        return _finish_apply(run, changes, settings=resolved)
 
     counted = any(int(changes.get(field, 0)) for field in ("add", "change", "destroy"))
     has_changes = bool(result.get("has_changes")) or counted
@@ -1993,7 +1993,12 @@ def record_phase_result(
             settings=resolved,
         )
 
-    changes_update: dict[str, Any] = {"status": "awaiting_confirmation", "changes": changes, "has_changes": True}
+    changes_update: dict[str, Any] = {
+        "status": "awaiting_confirmation",
+        "changes": changes,
+        "has_changes": True,
+        "plan_sha256": result.get("plan_sha256"),
+    }
     saved = bool(run.get("save_plan", False))
     if saved:
         try:
@@ -2012,6 +2017,45 @@ def record_phase_result(
     if saved:
         _promote_queue(str(run["workspace_id"]), settings=resolved)
     return parked
+
+
+def _finish_apply(run: Mapping[str, Any], applied: dict[str, int], *, settings: Settings) -> dict[str, Any]:
+    """Apply the run, recording whether the apply's counts match the plan it confirmed.
+
+    The engine can apply the exact saved plan and still do less than it counted: a
+    value the plan left unknown, such as one from a data source read during apply, may
+    resolve to what the resource already holds, and the engine then skips that update
+    without a log line. Any difference is recorded as `apply_matches_plan: False` and
+    logged as a warning, so it is seen rather than found by hand.
+
+    Args:
+        run: The run as read before the apply was recorded.
+        applied: The add, change and destroy counts the apply reported.
+        settings: The resolved settings.
+
+    Returns:
+        The run as it stands once applied.
+    """
+    fields = ("add", "change", "destroy")
+    planned = run.get("changes") or {}
+    matches = all(int(planned.get(field, 0)) == int(applied.get(field, 0)) for field in fields)
+    if not matches:
+        _log.warning(
+            "An apply's counts differ from the plan it confirmed.",
+            extra={
+                "event": "runs.apply.diverged",
+                "run_id": str(run["run_id"]),
+                "planned": {field: int(planned.get(field, 0)) for field in fields},
+                "applied": {field: int(applied.get(field, 0)) for field in fields},
+            },
+        )
+    return finish_run(
+        str(run["run_id"]),
+        "applied",
+        apply_changes=applied,
+        extra={"apply_matches_plan": matches},
+        settings=settings,
+    )
 
 
 def store_confirm_task_token(
@@ -2853,7 +2897,7 @@ def run_bundle(run_id: str, *, settings: Settings | None = None) -> dict[str, An
         "hcl_variables": variables["hcl"],
         "environment_variables": variables["env"],
         "sensitive_variables": resolved_variables.sensitive,
-        "artifacts": _artifacts(run_id, phase, settings=resolved),
+        "artifacts": _artifacts(run, phase, settings=resolved),
         "registry": registry_credentials.issue(run, settings=resolved),
         "api": api_credentials.issue(run, workspace, settings=resolved),
         "workload_identity": identity,
@@ -2861,8 +2905,8 @@ def run_bundle(run_id: str, *, settings: Settings | None = None) -> dict[str, An
     }
 
 
-def _artifacts(run_id: str, phase: Phase, *, settings: Settings) -> dict[str, str | None]:
-    """Presigned URLs the runner reads from, for one run.
+def _artifacts(run: Mapping[str, Any], phase: Phase, *, settings: Settings) -> dict[str, str | None]:
+    """Presigned URLs the runner reads from, for one run, and the digest its plan must match.
 
     Only the read direction is minted with the bundle. An upload's URL signs the
     exact `Content-Length` the client will send, and that is unknown until the
@@ -2872,7 +2916,12 @@ def _artifacts(run_id: str, phase: Phase, *, settings: Settings) -> dict[str, st
     saved plan where the plan left installed modules and generated files, as HCP
     Terraform does. A plan from a runner that predates the archive left none, and
     that apply reads the configuration as before.
+
+    An apply also gets `plan_sha256`, the digest its plan phase reported for the plan
+    file it uploaded. The runner refuses a download that hashes to anything else, and
+    refuses to apply at all when the run holds no digest.
     """
+    run_id = str(run["run_id"])
 
     def url(key: str) -> str:
         return presigned_get(
@@ -2886,6 +2935,7 @@ def _artifacts(run_id: str, phase: Phase, *, settings: Settings) -> dict[str, st
     workdir = workdir_key(run_id)
     return {
         "plan_get_url": url(plan_key(run_id)),
+        "plan_sha256": (str(run.get("plan_sha256") or "") or None) if phase == "apply" else None,
         "workdir_get_url": url(workdir) if phase == "apply" and _artifact_exists(workdir, settings) else None,
     }
 
@@ -2923,15 +2973,17 @@ def artifact_upload(
         RunNotFoundError: No such run.
         ArtifactTooLargeError: `size_bytes` is above the artifact's ceiling.
         ValueError: `artifact` is not a kind this run uploads, including
-            `outputs_json` outside the apply phase and `workdir` outside the plan.
+            `outputs_json` outside the apply phase, and `plan`, `plan_json` and
+            `workdir` outside the plan, so nothing can replace a saved plan once
+            it is awaiting its apply.
     """
     resolved = settings or get_settings()
     run = get_run(run_id, settings=resolved)
     phase = _phase_for_status(str(run.get("status", "")))
 
-    if artifact == "plan":
+    if artifact == "plan" and phase == "plan":
         key, content_type, ceiling = plan_key(run_id), PLAN_CONTENT_TYPE, MAX_PLAN_BYTES
-    elif artifact == "plan_json":
+    elif artifact == "plan_json" and phase == "plan":
         key, content_type, ceiling = plan_json_key(run_id), PLAN_JSON_CONTENT_TYPE, MAX_PLAN_BYTES
     elif artifact == "log":
         key, content_type, ceiling = log_key(run_id, phase), LOG_CONTENT_TYPE, MAX_LOG_BYTES

@@ -409,6 +409,10 @@ def runner_client(app, created_run):
         yield test_client
 
 
+PLANNED_SHA256 = "a" * 64
+"""The digest `planned_with_changes` reports for the plan file its plan phase uploaded."""
+
+
 @pytest.fixture
 def planned_with_changes(created_run):
     """A run whose plan found changes, before its task token has arrived.
@@ -424,6 +428,7 @@ def planned_with_changes(created_run):
             "phase": "plan",
             "exit_code": 0,
             "changes": {"add": 2, "change": 1, "destroy": 0},
+            "plan_sha256": PLANNED_SHA256,
             "error": "",
         },
     )

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from typing import TYPE_CHECKING, Any
 
@@ -13,6 +14,7 @@ from app.main import Clients, run
 from app.models import Bundle, RunnerEnvError
 from tests.conftest import (
     API_BASE_URL,
+    FAKE_PLAN_SHA256,
     LOG_GROUP,
     PLAN_JSON_NO_CHANGES,
     PROVIDER_SECRET_ACCESS_KEY,
@@ -84,6 +86,7 @@ def test_plan_with_changes_reports_counts(
     assert "/runs/plan.json" in recorder.uploads
     assert "/runs/plan.log" in recorder.uploads
     assert json.loads(recorder.uploads["/runs/plan.json"])["format_version"] == "1.2"
+    assert result["plan_sha256"] == hashlib.sha256(recorder.uploads["/runs/plan.tfplan"]).hexdigest()
 
 
 @pytest.mark.usefixtures("aws")
@@ -507,7 +510,8 @@ def test_a_destroy_apply_applies_the_saved_plan(
 
     assert run(make_env("apply"), make_clients(transport), tmp_path) == 0
 
-    assert plan_arguments(f"{RUN_ID}/apply") == ["apply arguments -input=false -lock-timeout=120s plan.tfplan"]
+    [arguments] = plan_arguments(f"{RUN_ID}/apply")
+    assert arguments == f"apply arguments -input=false -lock-timeout=120s {tmp_path / 'artifacts' / 'plan.tfplan'}"
 
 
 @pytest.mark.usefixtures("aws")
@@ -525,6 +529,65 @@ def test_apply_without_a_plan_url_fails(
 
     assert run(make_env("apply"), clients, tmp_path) == 1
     assert recorder.failure_names() == ["PlanUnavailable"]
+
+
+@pytest.mark.usefixtures("aws")
+def test_apply_applies_the_saved_plan_it_verified(
+    run_role_arn: str,
+    config_tarball: bytes,
+    fake_engine: Callable[..., Path],
+    tmp_path: Path,
+) -> None:
+    """The apply logs the digest it checked and hands the engine that very file, never planning again."""
+    fake_engine()
+    recorder = ApiRecorder()
+    bundle = bundle_payload(run_role_arn, plan_get_url="https://artifacts.example.invalid/runs/plan.tfplan?sig=5")
+
+    assert run(make_env("apply"), make_clients(make_transport(bundle, config_tarball, recorder)), tmp_path) == 0
+
+    messages = log_stream_messages(f"{RUN_ID}/apply")
+    assert any(f"applying the saved plan {FAKE_PLAN_SHA256}" in message for message in messages)
+    assert not any(message.startswith("plan arguments") for message in messages)
+    assert "plan_sha256" not in recorder.phase_results[0]
+
+
+@pytest.mark.usefixtures("aws")
+def test_apply_refuses_a_plan_that_changed_since_its_plan_phase(
+    run_role_arn: str,
+    config_tarball: bytes,
+    fake_engine: Callable[..., Path],
+    tmp_path: Path,
+) -> None:
+    """A downloaded plan whose bytes do not hash to the run's digest fails before the engine applies anything."""
+    fake_engine()
+    recorder = ApiRecorder()
+    bundle = bundle_payload(run_role_arn, plan_get_url="https://artifacts.example.invalid/runs/plan.tfplan?sig=5")
+    transport = make_transport(bundle, config_tarball, recorder, plan_bytes=b"another-plan")
+
+    assert run(make_env("apply"), make_clients(transport), tmp_path) == 1
+
+    assert recorder.failure_names() == ["PlanChanged"]
+    assert plan_arguments(f"{RUN_ID}/apply") == []
+
+
+@pytest.mark.usefixtures("aws")
+def test_apply_refuses_a_run_with_no_plan_digest(
+    run_role_arn: str,
+    config_tarball: bytes,
+    fake_engine: Callable[..., Path],
+    tmp_path: Path,
+) -> None:
+    """A bundle carrying no digest of the saved plan cannot prove it, so the apply refuses to run."""
+    fake_engine()
+    recorder = ApiRecorder()
+    bundle = bundle_payload(
+        run_role_arn, plan_get_url="https://artifacts.example.invalid/runs/plan.tfplan?sig=5", plan_sha256=None
+    )
+
+    assert run(make_env("apply"), make_clients(make_transport(bundle, config_tarball, recorder)), tmp_path) == 1
+
+    assert recorder.failure_names() == ["PlanUnverified"]
+    assert plan_arguments(f"{RUN_ID}/apply") == []
 
 
 @pytest.mark.usefixtures("aws")

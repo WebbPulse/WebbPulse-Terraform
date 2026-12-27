@@ -304,6 +304,9 @@ class Artifacts(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     plan_get_url: str | None = None
+    plan_sha256: str | None = None
+    """The SHA-256 of the plan file its plan phase sealed, in an apply phase bundle. The
+    apply refuses a downloaded plan that does not hash to it, and refuses to run without it."""
     workdir_get_url: str | None = None
     """The planned working directory, in an apply phase bundle whose plan archived one."""
 
@@ -503,6 +506,10 @@ class PhaseResult(BaseModel):
     exit_code: int
     changes: Changes = Field(default_factory=Changes)
     has_changes: bool = False
+    plan_sha256: str | None = None
+    """The SHA-256 of the sealed plan file a plan phase uploaded, which the control plane
+    binds to the run so the apply can prove it applies that exact file. `None` from an
+    apply and from a failed phase, and then left out of the payload."""
     error: str | None = None
     """The failure text, `None` when the phase succeeded. The API treats an
     absent and an empty error the same, so `None` is dropped rather than sent."""

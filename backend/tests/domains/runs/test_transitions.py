@@ -221,6 +221,39 @@ def test_an_apply_keeps_the_plan_counts_and_records_its_own(auth_client, awaitin
     assert body["apply_changes"] == {"add": 1, "change": 0, "destroy": 0}
 
 
+def test_a_plan_with_changes_keeps_the_digest_of_its_plan_file(created_run):
+    """The digest the plan phase reports is bound to the run, for its apply to check."""
+    digest = "b" * 64
+    runs_service.record_phase_result(created_run["run_id"], {**PLAN_WITH_CHANGES, "plan_sha256": digest})
+    assert stored_run(created_run["run_id"])["plan_sha256"] == digest
+
+
+def test_an_apply_matching_its_plan_says_so(auth_client, awaiting_confirmation):
+    """An apply that did what the plan said is recorded as matching it."""
+    run_id = awaiting_confirmation["run_id"]
+    auth_client.post(f"{BASE}/{run_id}/confirm")
+    runs_service.record_phase_result(
+        run_id,
+        {"phase": "apply", "exit_code": 0, "changes": {"add": 2, "change": 1, "destroy": 0}, "error": ""},
+    )
+    assert auth_client.get(f"{BASE}/{run_id}").json()["apply_matches_plan"] is True
+
+
+def test_an_apply_that_diverges_from_its_plan_is_flagged(auth_client, awaiting_confirmation, caplog):
+    """An apply that changed fewer resources than planned is flagged on the run and logged."""
+    run_id = awaiting_confirmation["run_id"]
+    auth_client.post(f"{BASE}/{run_id}/confirm")
+    with caplog.at_level("WARNING"):
+        runs_service.record_phase_result(
+            run_id,
+            {"phase": "apply", "exit_code": 0, "changes": {"add": 2, "change": 0, "destroy": 0}, "error": ""},
+        )
+    body = auth_client.get(f"{BASE}/{run_id}").json()
+    assert body["status"] == "applied"
+    assert body["apply_matches_plan"] is False
+    assert any(getattr(record, "event", "") == "runs.apply.diverged" for record in caplog.records)
+
+
 def test_a_failed_apply_keeps_the_plan_counts(auth_client, awaiting_confirmation):
     """An apply failure reports empty counts, which must not erase what the plan found."""
     run_id = awaiting_confirmation["run_id"]

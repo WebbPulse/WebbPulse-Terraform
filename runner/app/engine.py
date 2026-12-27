@@ -388,9 +388,16 @@ class EngineRunner:
         """Render a plan file as JSON, the working directory's own unless `plan` names another."""
         return self.run(["show", "-json", str(plan) if plan else PLAN_FILE], capture=True)
 
-    def apply(self) -> int:
-        """Apply a saved plan file."""
-        exit_code, _ = self.run(["apply", "-input=false", "-lock-timeout=120s", PLAN_FILE])
+    def apply(self, plan: Path | None = None) -> int:
+        """Apply a saved plan file, the working directory's own unless `plan` names another.
+
+        Args:
+            plan: The saved plan file to apply, `PLAN_FILE` in the working directory when `None`.
+
+        Returns:
+            The engine's exit code.
+        """
+        exit_code, _ = self.run(["apply", "-input=false", "-lock-timeout=120s", str(plan) if plan else PLAN_FILE])
         return exit_code
 
     def output_json(self) -> tuple[int, str]:

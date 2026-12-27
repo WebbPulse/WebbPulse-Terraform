@@ -337,6 +337,17 @@
             "title": "Plan Get Url",
             "type": "string"
           },
+          "plan_sha256": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Plan Sha256"
+          },
           "workdir_get_url": {
             "anyOf": [
               {
@@ -2836,6 +2847,18 @@
             ],
             "title": "Phase",
             "type": "string"
+          },
+          "plan_sha256": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Plan Sha256"
           }
         },
         "required": [
@@ -3530,6 +3553,17 @@
               }
             ]
           },
+          "apply_matches_plan": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Apply Matches Plan"
+          },
           "auto_apply": {
             "default": false,
             "title": "Auto Apply",
@@ -3627,6 +3661,17 @@
               }
             ],
             "title": "Plan Role Arn"
+          },
+          "plan_sha256": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Plan Sha256"
           },
           "queued_behind": {
             "anyOf": [
@@ -4065,6 +4110,17 @@
               }
             ]
           },
+          "apply_matches_plan": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Apply Matches Plan"
+          },
           "auto_apply": {
             "default": false,
             "title": "Auto Apply",
@@ -4162,6 +4218,17 @@
               }
             ],
             "title": "Plan Role Arn"
+          },
+          "plan_sha256": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Plan Sha256"
           },
           "queued_behind": {
             "anyOf": [

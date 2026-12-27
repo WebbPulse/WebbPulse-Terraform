@@ -2115,6 +2115,8 @@ export interface components {
         Artifacts: {
             /** Plan Get Url */
             plan_get_url: string;
+            /** Plan Sha256 */
+            plan_sha256?: string | null;
             /** Workdir Get Url */
             workdir_get_url?: string | null;
         };
@@ -3082,6 +3084,8 @@ export interface components {
              * @enum {string}
              */
             phase: "plan" | "apply";
+            /** Plan Sha256 */
+            plan_sha256?: string | null;
         };
         /**
          * PhaseResultAccepted
@@ -3404,6 +3408,8 @@ export interface components {
         Run: {
             actor?: components["schemas"]["RunActor"] | null;
             apply_changes?: components["schemas"]["RunChanges"] | null;
+            /** Apply Matches Plan */
+            apply_matches_plan?: boolean | null;
             /**
              * Auto Apply
              * @default false
@@ -3437,6 +3443,8 @@ export interface components {
             plan_only: boolean;
             /** Plan Role Arn */
             plan_role_arn?: string | null;
+            /** Plan Sha256 */
+            plan_sha256?: string | null;
             /** Queued Behind */
             queued_behind?: string | null;
             /** Run Id */
@@ -3643,6 +3651,8 @@ export interface components {
         RunCreated: {
             actor?: components["schemas"]["RunActor"] | null;
             apply_changes?: components["schemas"]["RunChanges"] | null;
+            /** Apply Matches Plan */
+            apply_matches_plan?: boolean | null;
             /**
              * Auto Apply
              * @default false
@@ -3676,6 +3686,8 @@ export interface components {
             plan_only: boolean;
             /** Plan Role Arn */
             plan_role_arn?: string | null;
+            /** Plan Sha256 */
+            plan_sha256?: string | null;
             /** Queued Behind */
             queued_behind?: string | null;
             /** Run Id */

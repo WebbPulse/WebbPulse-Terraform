@@ -62,6 +62,11 @@ PLAN_JSON_WITH_CHANGES = {
     ],
 }
 
+FAKE_PLAN = b"fake-plan"
+"""The plan file the fake engine writes and the fake artifacts bucket serves."""
+FAKE_PLAN_SHA256 = hashlib.sha256(FAKE_PLAN).hexdigest()
+"""The digest the control plane binds to a run whose plan is `FAKE_PLAN`."""
+
 PLAN_JSON_NO_CHANGES: dict[str, Any] = {"format_version": "1.2", "resource_changes": []}
 
 PLAN_JSON_OUTPUTS_ONLY: dict[str, Any] = {
@@ -135,13 +140,14 @@ BAKED_VERSION = "1.16.4"
 SECRET_OUTPUT = "sensitive-output-value-uvwxyz0123"  # noqa: S105
 
 
-def bundle_payload(
+def bundle_payload(  # noqa: PLR0913
     run_role_arn: str,
     *,
     engine: str = "terraform",
     plan_get_url: str | None = None,
     workdir_get_url: str | None = None,
     engine_version: str = BAKED_VERSION,
+    plan_sha256: str | None = FAKE_PLAN_SHA256,
 ) -> dict[str, Any]:
     """A bundle the runs domain would serve, carrying sensitive variable values."""
     return {
@@ -171,7 +177,7 @@ def bundle_payload(
         },
         "environment_variables": {"PROVIDER_TOKEN": SECRET_ENVVAR},
         "terraform_variables": {"db_password": SECRET_TFVAR, "instance_count": 2},
-        "artifacts": {"plan_get_url": plan_get_url, "workdir_get_url": workdir_get_url},
+        "artifacts": {"plan_get_url": plan_get_url, "plan_sha256": plan_sha256, "workdir_get_url": workdir_get_url},
     }
 
 
@@ -259,7 +265,7 @@ def make_transport(  # noqa: C901, PLR0913
     *,
     bundle_status: int = 200,
     bundle_body: dict[str, Any] | None = None,
-    plan_bytes: bytes = b"fake-plan",
+    plan_bytes: bytes = FAKE_PLAN,
     upload_request_status: int = 200,
     upload_status: int = 200,
     releases: dict[str, bytes] | None = None,
@@ -463,6 +469,10 @@ if SUBCOMMAND == "show":
     sys.exit(0)
 if SUBCOMMAND == "apply":
     print("apply arguments " + " ".join(sys.argv[2:]))
+    applied_plan = sys.argv[-1]
+    if not os.path.isfile(applied_plan) or open(applied_plan).read() != "fake-plan":
+        print("apply was not given the saved plan", file=sys.stderr)
+        sys.exit(1)
     for read in APPLY_READS:
         if not os.path.isfile(read) or open(read).read() != "generated " + read:
             print("apply is missing " + read, file=sys.stderr)
