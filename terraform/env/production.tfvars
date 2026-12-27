@@ -63,4 +63,5 @@ external_run_role_arns = [
   "arn:aws:iam::147741822161:role/Standupless-Stripe-Terraform",
   "arn:aws:iam::212598081999:role/Standupless-Stripe-staging-Terraform",
   "arn:aws:iam::870550636948:role/WebbPulse-Terraform-Stripe-staging-Terraform",
+  "arn:aws:iam::748861776298:role/CarModPicker-Stripe-staging-Terraform",
 ]
