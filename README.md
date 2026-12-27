@@ -280,6 +280,12 @@ person. Changing the setting takes `admin`, turning it on also the step-up, and 
 logged as `workspaces.workspace.auto_apply`. A held auto-apply run reports its
 GitHub check `in_progress` rather than `action_required`.
 
+`auto_apply_hold_destroys` (`auto-apply-hold-destroys` on `/api/v2`, not an HCP
+attribute) is an opt-in guard on top, off by default. With it on, a destroy run, or a
+plan that destroys any resource, waits for a person. A replacement counts as a destroy.
+A run that asked for auto-apply itself, as `terraform apply -auto-approve` does, still
+applies. Changing it takes `admin`, and turning it off also the step-up.
+
 ## Runner
 
 A linux/arm64 image on Fargate, one task per phase, launched into the public

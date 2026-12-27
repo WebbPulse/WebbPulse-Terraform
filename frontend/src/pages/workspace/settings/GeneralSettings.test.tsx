@@ -24,6 +24,7 @@ const { workspaceRoutes } = await import('../../workspaceRoutes');
 
 const WORKSPACE_ID = 'ws-01J000000000000000000000';
 const TOGGLE = 'Auto-apply API, CLI and VCS runs';
+const HOLD_TOGGLE = 'Hold plans that destroy resources';
 
 /** An auth client whose user is an admin. */
 function adminClient(): AuthClient<unknown> {
@@ -72,6 +73,21 @@ describe('GeneralSettings auto-apply', () => {
     );
   });
 
+  it('lets an admin hold plans that destroy resources', async () => {
+    renderPage();
+
+    const toggle = await screen.findByRole('checkbox', { name: HOLD_TOGGLE });
+    expect(toggle).not.toBeChecked();
+    await userEvent.click(toggle);
+    await userEvent.click(
+      screen.getByRole('button', { name: 'Save settings' })
+    );
+
+    const changes = apiMock.updateWorkspace.mock.calls[0]?.[1];
+    expect(changes).toHaveProperty('auto_apply_hold_destroys', true);
+    expect(changes).not.toHaveProperty('auto_apply');
+  });
+
   it('leaves it out of a save that did not change it', async () => {
     renderPage();
 
@@ -83,6 +99,9 @@ describe('GeneralSettings auto-apply', () => {
     expect(apiMock.updateWorkspace).toHaveBeenCalledTimes(1);
     expect(apiMock.updateWorkspace.mock.calls[0]?.[1]).not.toHaveProperty(
       'auto_apply'
+    );
+    expect(apiMock.updateWorkspace.mock.calls[0]?.[1]).not.toHaveProperty(
+      'auto_apply_hold_destroys'
     );
   });
 
