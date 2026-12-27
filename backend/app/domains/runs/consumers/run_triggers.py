@@ -31,6 +31,7 @@ from boto3.dynamodb.conditions import Attr
 from webbpulse.dynamodb import ConditionFailed, now_iso
 from webbpulse.events import deserialize_image
 
+from app.common import provenance
 from app.common.composition.settings import Settings, get_settings
 from app.common.db import repositories
 from app.common.db.tables import RUNS_COLLECTION
@@ -279,7 +280,7 @@ def fire(
     if waiting is not None:
         return waiting
     config_version_id = ingest.deterministic_id("cv-", millis, f"cv:{seed}")
-    vcs = _ensure_config_version(downstream, config_version_id, settings=settings)
+    vcs = _ensure_config_version(downstream, config_version_id, upstream_run_id, settings=settings)
     if vcs is None:
         return None
     name = str(upstream.get("name") or upstream["workspace_id"])
@@ -372,11 +373,12 @@ def _resume(run_id: str, *, settings: Settings) -> None:
 
 
 def _ensure_config_version(
-    downstream: Mapping[str, Any], config_version_id: str, *, settings: Settings
+    downstream: Mapping[str, Any], config_version_id: str, upstream_run_id: str, *, settings: Settings
 ) -> dict[str, Any] | None:
     """Make the config version a triggered run plans: the newest commit of the downstream's tracked branch.
 
     An existing row means an earlier delivery already uploaded it, and its commit is reused.
+    A new row's `created_by` names the upstream run whose outputs triggered it.
 
     Returns:
         The run's `vcs` block, or `None` when there is no GitHub App to fetch through.
@@ -426,6 +428,7 @@ def _ensure_config_version(
         "size_bytes": size,
         "source": ingest.SOURCE_PUSH,
         "speculative": False,
+        provenance.PROVENANCE_FIELD: dict(provenance.system(str(ACTOR["id"]), "run_trigger", upstream_run_id)),
         "created_at": now_iso(),
         "vcs": {"repo": repo, "repository_id": repository_id, "sha": tip.sha, "branch": branch, "pr_number": None},
     }

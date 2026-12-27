@@ -38,6 +38,7 @@ from boto3.dynamodb.conditions import Attr, Key
 from webbpulse.dynamodb import ConditionFailed
 from webbpulse.pagination import iter_all
 
+from app.common import provenance
 from app.common.composition.settings import Settings, get_settings
 from app.common.db import repositories
 from app.common.db.tables import RUNS_BY_WORKSPACE_INDEX
@@ -314,6 +315,18 @@ def _readme(upload: Mapping[str, Any], working_directory: str, *, settings: Sett
     return workspace_readme.readme_fields(found)
 
 
+def _upload_provenance(upload: Mapping[str, Any]) -> provenance.Provenance:
+    """Who pushed or opened the pull request an upload came from, and what brought it.
+
+    A webhook's upload is named by its GitHub delivery id; one the upload workflow
+    wrote has no delivery and is named by its upload id.
+    """
+    actor = str(upload.get("actor") or "")
+    if upload.get("delivery"):
+        return provenance.system(actor, "github_webhook", str(upload["delivery"]))
+    return provenance.system(actor, "github_workflow", str(upload["upload_id"]))
+
+
 def _ensure_config_version(
     workspace: Mapping[str, Any],
     config_version_id: str,
@@ -326,7 +339,8 @@ def _ensure_config_version(
     The row is written after the copy, so an `uploaded` row always has its object,
     and an existing row means both are already done. The row also carries the
     commit it came from and the README for the workspace's working directory, so
-    the overview shows it without reopening the tarball or calling GitHub. A pull
+    the overview shows it without reopening the tarball or calling GitHub, and
+    `created_by` names the GitHub user and delivery behind it. A pull
     request's version is `vcs_pr` and speculative, a push's `vcs_push`, so no run can
     later apply a pull request's code through the API.
     """
@@ -352,6 +366,7 @@ def _ensure_config_version(
         "source": SOURCE_PR if is_pr else SOURCE_PUSH,
         "speculative": is_pr,
         "upload_id": str(upload["upload_id"]),
+        provenance.PROVENANCE_FIELD: dict(_upload_provenance(upload)),
         "created_at": str(upload["created_at"]),
         "vcs": {
             "repo": str(upload["repo"]),

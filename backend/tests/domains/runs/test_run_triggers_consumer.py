@@ -191,6 +191,12 @@ def test_a_changed_watched_output_queues_a_run_on_the_tracked_branch_head(auth_c
     assert version["vcs"]["sha"] == HEAD_SHA
     assert version["vcs"]["sha"] != BASE_SHA
     assert version["speculative"] is False
+    assert version["created_by"] == {
+        "principal": "run-trigger",
+        "token_type": "run_trigger",
+        "token_id": UPSTREAM_RUN,
+        "surface": "system",
+    }
     key = config_key(downstream["workspace_id"], run["config_version_id"])
     assert boto3.client("s3", region_name=REGION).head_object(Bucket=ARTIFACTS_BUCKET, Key=key)["ContentLength"] > 0
 

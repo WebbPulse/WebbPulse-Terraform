@@ -37,7 +37,7 @@ from webbpulse.audit import AuditActor
 from webbpulse.dynamodb import ConditionFailed, new_ulid, now_iso
 from webbpulse.pagination import iter_all
 
-from app.common import audit
+from app.common import audit, provenance
 from app.common.composition.settings import Settings, get_settings
 from app.common.db import repositories
 from app.common.db.tables import CONFIG_VERSIONS_BY_WORKSPACE_INDEX
@@ -185,8 +185,11 @@ def _starter_tarball(working_directory: str) -> bytes:
     return buffer.getvalue()
 
 
-def _starter_config(workspace: Mapping[str, Any], *, settings: Settings) -> str:
-    """Write a starter config version for a workspace with none, and return its id."""
+def _starter_config(workspace: Mapping[str, Any], request_id: str, *, settings: Settings) -> str:
+    """Write a starter config version for a workspace with none, and return its id.
+
+    Its `created_by` names this consumer and the CloudFormation request that connected the account.
+    """
     workspace_id = str(workspace["workspace_id"])
     config_version_id = f"{workspace_reads.CONFIG_VERSION_ID_PREFIX}{new_ulid()}"
     key = workspace_reads.config_key(workspace_id, config_version_id)
@@ -203,6 +206,7 @@ def _starter_config(workspace: Mapping[str, Any], *, settings: Settings) -> str:
                 "status": "uploaded",
                 "size_bytes": len(body),
                 "source": SOURCE,
+                provenance.PROVENANCE_FIELD: dict(provenance.system(AUDIT_ACTOR.id, "aws_connect", request_id)),
                 "created_at": now_iso(),
             }
         )
@@ -224,7 +228,7 @@ def _verify(workspace_id: str, account_id: str, request_id: str, *, pending: boo
     try:
         workspace = workspace_reads.get_workspace(workspace_id, settings=settings)
         config_version_id = _latest_uploaded_config(workspace_id, settings=settings) or _starter_config(
-            workspace, settings=settings
+            workspace, request_id, settings=settings
         )
         run = service.create_run(
             {

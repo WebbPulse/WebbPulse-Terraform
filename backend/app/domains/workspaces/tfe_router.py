@@ -21,6 +21,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from webbpulse.identity.claims import AuthorizerClaims
 from webbpulse.identity.scopes import claims_scopes
 
+from app.common import provenance
 from app.common.core.auth import (
     CONFIGS_READ,
     CONFIGS_WRITE,
@@ -333,7 +334,7 @@ async def create_configuration_version(
     request: Request,
     *,
     workspace_id: str = WorkspaceId,
-    _: Annotated[AuthorizerClaims, Depends(scopes(CONFIGS_WRITE))],
+    current: Annotated[AuthorizerClaims, Depends(scopes(CONFIGS_WRITE))],
 ) -> Response:
     """Store a pending config version and answer its `upload-url`, as `terraform plan` asks.
 
@@ -349,6 +350,7 @@ async def create_configuration_version(
             speculative=bool(attributes.get("speculative", False)),
             auto_queue_runs=bool(attributes.get("auto-queue-runs", True)),
             provisional=attributes.get("provisional") is True,
+            created_by=provenance.from_request(request, current),
         )
     except WorkspaceNotFoundError as error:
         msg = "workspace"

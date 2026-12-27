@@ -37,6 +37,7 @@ CONFIG_VERSION_ID_PREFIX: Final = "cv-"
 UPLOAD_TOO_LARGE: Final = "too_large"
 """The `upload_error` of a config version whose object exceeded its `max_bytes`."""
 
+CONFIG_SOURCE_API: Final = "api"
 CONFIG_SOURCE_VCS_PUSH: Final = "vcs_push"
 CONFIG_SOURCE_VCS_PR: Final = "vcs_pr"
 VCS_CONFIG_SOURCES: Final = frozenset({"vcs", CONFIG_SOURCE_VCS_PUSH, CONFIG_SOURCE_VCS_PR})

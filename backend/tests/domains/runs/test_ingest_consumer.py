@@ -137,6 +137,12 @@ def test_the_config_version_is_copied_and_uploaded(settings, bind):
     row = repositories.config_versions(settings).get({"config_version_id": run["config_version_id"]}) or {}
     assert row["workspace_id"] == workspace["workspace_id"]
     assert row["status"] == "uploaded"
+    assert row["created_by"] == {
+        "principal": "octocat",
+        "token_type": "github_workflow",
+        "token_id": row["upload_id"],
+        "surface": "system",
+    }
     copied = boto3.client("s3", region_name="us-west-2").get_object(Bucket=settings.ARTIFACTS_BUCKET, Key=row["key"])
     assert copied["Body"].read() == data
 
@@ -837,6 +843,31 @@ def test_a_pull_request_config_version_records_its_number(settings, bind):
     assert row["speculative"] is True
     assert row["readme_scanned"] is True
     assert "readme" not in row
+
+
+@pytest.mark.usefixtures("state_machine")
+def test_a_webhook_config_version_names_its_delivery(settings, bind):
+    """An upload a webhook wrote names the GitHub user and the delivery that brought it."""
+    bind()
+    values = claims()
+    data = tarball()
+    item = record_for(values, data, head_sha=HEAD_SHA, base_sha=None)
+    item["source"] = "webhook"
+    item["delivery"] = "delivery-1"
+    repositories.vcs_uploads(settings).put(item)
+    boto3.client("s3", region_name="us-west-2").put_object(Bucket=settings.ARTIFACTS_BUCKET, Key=item["key"], Body=data)
+    event = {"kind": ingest.INGEST_KIND, "bucket": settings.ARTIFACTS_BUCKET, "key": item["key"], "size": len(data)}
+
+    [run_id] = deliver(event, settings)
+
+    run = runs_service.get_run(run_id, settings=settings)
+    row = repositories.config_versions(settings).get({"config_version_id": run["config_version_id"]}) or {}
+    assert row["created_by"] == {
+        "principal": "octocat",
+        "token_type": "github_webhook",
+        "token_id": "delivery-1",
+        "surface": "system",
+    }
 
 
 @pytest.mark.usefixtures("state_machine")
