@@ -41,7 +41,7 @@ from typing import TYPE_CHECKING, Any, Final
 
 import boto3
 from boto3.dynamodb.conditions import Attr, Key
-from botocore.exceptions import ClientError
+from botocore.exceptions import BotoCoreError, ClientError
 from webbpulse.dynamodb import ConditionFailed, Repository, new_ulid, now_iso
 from webbpulse.pagination import iter_all
 from webbpulse.storage import presigned_get, presigned_put
@@ -1412,6 +1412,20 @@ def confirm_run(
     return updated
 
 
+def _destroys_resources(run: Mapping[str, Any]) -> bool:
+    """Whether applying the run would destroy anything.
+
+    Args:
+        run: The stored run, with the counts its plan reported.
+
+    Returns:
+        True for a destroy run, and for any run whose plan counted a destroy, which a
+        replacement does.
+    """
+    changes = run.get("changes") or {}
+    return bool(run.get("is_destroy", False)) or int(changes.get("destroy", 0) or 0) > 0
+
+
 def auto_apply_eligible(run: Mapping[str, Any], *, settings: Settings | None = None) -> bool:  # noqa: PLR0911
     """Whether the control plane may confirm this run itself.
 
@@ -1420,9 +1434,10 @@ def auto_apply_eligible(run: Mapping[str, Any], *, settings: Settings | None = N
     plan only, and must be waiting on a confirmation, which an errored plan never
     reaches. The workspace must still have auto-apply on, so turning it off stops a
     run that is planning now from applying, unless the run's creator chose
-    auto-apply itself, as `terraform apply -auto-approve` does. The run's creator must
-    have held the power to apply, so no later change to the run or its workspace turns
-    `runs:write` into an apply.
+    auto-apply itself, as `terraform apply -auto-approve` does. A workspace with
+    `auto_apply_hold_destroys` on leaves a run that destroys anything for a person, with
+    the same exception. The run's creator must have held the power to apply, so no later
+    change to the run or its workspace turns `runs:write` into an apply.
     """
     if not bool(run.get("auto_apply", False)) or not _creator_could_apply(run):
         return False
@@ -1437,6 +1452,8 @@ def auto_apply_eligible(run: Mapping[str, Any], *, settings: Settings | None = N
     try:
         workspace = workspace_reads.get_workspace(str(run["workspace_id"]), settings=settings or get_settings())
     except workspace_reads.WorkspaceNotFoundError:
+        return False
+    if bool(workspace.get("auto_apply_hold_destroys", False)) and _destroys_resources(run):
         return False
     return bool(workspace.get("auto_apply", False))
 
@@ -2086,6 +2103,17 @@ def _uploaded_policy_results(run_id: str, *, settings: Settings) -> bytes | None
 
     One byte past the ceiling is read, so an oversized object arrives cut short and
     fails to parse.
+
+    Args:
+        run_id: The run whose results to read.
+        settings: The deployment settings.
+
+    Returns:
+        The object's bytes, or None when there is no object.
+
+    Raises:
+        ClientError: S3 refused the read for any reason but a missing object.
+        BotoCoreError: S3 could not be reached, or the body broke off.
     """
     try:
         response = _s3(settings).get_object(Bucket=settings.ARTIFACTS_BUCKET, Key=policy_results_key(run_id))
@@ -2103,7 +2131,8 @@ def plan_policy_refusal(
 
     The plan is held to the sets its bundle carried. A run that never asked for its
     bundle recorded none, so it is held to the sets reaching its workspace now: a report
-    cannot avoid the policies by skipping the bundle.
+    cannot avoid the policies by skipping the bundle. Results storage will not hand over
+    are refused like missing ones, since nothing shows the policies passed.
 
     Args:
         run: The stored run row.
@@ -2123,7 +2152,16 @@ def plan_policy_refusal(
     if not recorded:
         return None
     run_id = str(run["run_id"])
-    return policy_results.refuse_plan(run_id, recorded, _uploaded_policy_results(run_id, settings=resolved))
+    try:
+        body = _uploaded_policy_results(run_id, settings=resolved)
+    except (ClientError, BotoCoreError):
+        _log.warning(
+            "Refused a plan whose policy results could not be fetched.",
+            extra={"event": "runs.policy_results.unavailable", "run_id": run_id},
+            exc_info=True,
+        )
+        return policy_results.PolicyRefusal("PolicyCheckFailed", "the policy results could not be fetched")
+    return policy_results.refuse_plan(run_id, recorded, body)
 
 
 def store_confirm_task_token(

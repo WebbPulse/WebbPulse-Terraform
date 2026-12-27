@@ -12,7 +12,7 @@ from urllib.parse import parse_qs, urlparse
 
 import boto3
 import pytest
-from botocore.exceptions import ClientError
+from botocore.exceptions import ClientError, EndpointConnectionError, ReadTimeoutError
 from fastapi.testclient import TestClient
 
 from app.common.composition import settings as settings_module
@@ -1048,6 +1048,51 @@ def test_oversized_policy_results_are_refused(  # noqa: PLR0913, PLR0917
     monkeypatch.setattr(runs_service, "MAX_POLICY_RESULTS_BYTES", 32)
     response = runner_client.post(f"{BASE}/{run_id}/phase-result", json=PASSED_PLAN)
     _assert_refused(response, stepfunctions, run_id, "PolicyCheckFailed", "the policy results could not be read")
+
+
+class FailingBody:
+    """An object body whose stream breaks off."""
+
+    def read(self, _amount: int | None = None) -> bytes:
+        """Fail the way a stalled S3 connection does."""
+        raise ReadTimeoutError(endpoint_url="https://s3.example.test")
+
+
+class FailingS3:
+    """An S3 client whose reads fail, on the request or, with no error given, part way through the body."""
+
+    def __init__(self, error: Exception | None) -> None:
+        self.error = error
+
+    def get_object(self, **_kwargs: Any) -> dict[str, FailingBody]:
+        """Raise the configured error, or hand back a body that cannot be read."""
+        if self.error is not None:
+            raise self.error
+        return {"Body": FailingBody()}
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        ClientError({"Error": {"Code": "AccessDenied", "Message": "secret detail"}}, "GetObject"),
+        ClientError({"Error": {"Code": "InternalError", "Message": "secret detail"}}, "GetObject"),
+        ClientError({"Error": {"Code": "SlowDown", "Message": "secret detail"}}, "GetObject"),
+        EndpointConnectionError(endpoint_url="https://s3.example.test"),
+        None,
+    ],
+    ids=["access-denied", "internal-error", "slow-down", "unreachable", "broken-body"],
+)
+def test_policy_results_storage_will_not_hand_over_are_refused(  # noqa: PLR0913, PLR0917
+    auth_client, runner_client, created_run, workspace, stepfunctions, monkeypatch, error
+):
+    """A failed read refuses the plan, even though the stored results would have cleared it."""
+    policy_set_id = _guard(auth_client, workspace, "mandatory")
+    run_id = created_run["run_id"]
+    runner_client.get(f"{BASE}/{run_id}/bundle")
+    _put_results(run_id, json.dumps(_results(run_id, policy_set_id, "passed")).encode())
+    monkeypatch.setattr(runs_service, "_s3", lambda _settings: FailingS3(error))
+    response = runner_client.post(f"{BASE}/{run_id}/phase-result", json=PASSED_PLAN)
+    _assert_refused(response, stepfunctions, run_id, "PolicyCheckFailed", "the policy results could not be fetched")
 
 
 @pytest.mark.parametrize(
