@@ -102,6 +102,7 @@ jobs:
               "aws-connect",
               "run-notifications",
               "vcs-run-reports",
+              "vcs-run-reconcile",
               "registry-ingest"
             ]
           }')
