@@ -19,6 +19,7 @@ from webbpulse.pagination import iter_all
 
 from app.common.composition.settings import Settings, get_settings
 from app.common.db import repositories
+from app.common.policies.paths import is_safe_policies_path, is_safe_repository
 from app.common.policies.sets import (
     DECLARED_ENFORCEMENT_LEVELS,
     OPA_KIND,
@@ -51,7 +52,6 @@ NAME_PATTERN: Final = re.compile(r"^[A-Za-z0-9_-]{1,90}$")
 WORKSPACE_ID_PATTERN: Final = re.compile(r"^ws-[0-9A-HJKMNP-TV-Z]{26}$")
 PROJECT_ID_RE: Final = re.compile(PROJECT_ID_PATTERN)
 TOOL_VERSION_PATTERN: Final = re.compile(r"^(latest|\d+\.\d+\.\d+)?$")
-REPOSITORY_PATTERN: Final = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 
 DESCRIPTION_MAX_LENGTH: Final = 1000
 POLICIES_PATH_MAX_LENGTH: Final = 512
@@ -229,7 +229,7 @@ def parse_vcs_repo(value: object) -> VcsRepo:
     identifier = fields.get("identifier")
     branch = fields.get("branch") or ""
     submodules = fields.get("ingress-submodules", False)
-    if not isinstance(identifier, str) or not REPOSITORY_PATTERN.match(identifier):
+    if not isinstance(identifier, str) or not is_safe_repository(identifier):
         msg = "`vcs-repo.identifier` must name a repository as `owner/name`."
         raise PolicySetInvalidError(msg)
     if not isinstance(branch, str) or len(branch) > POLICIES_PATH_MAX_LENGTH:
@@ -266,6 +266,10 @@ def parse_fields(attributes: Mapping[str, object]) -> PolicySetFields:
     if tool_version is not None and not TOOL_VERSION_PATTERN.match(tool_version):
         msg = "`policy-tool-version` must be `latest` or a version such as `0.61.0`."
         raise PolicySetInvalidError(msg)
+    policies_path = _string(attributes, "policies-path", max_length=POLICIES_PATH_MAX_LENGTH)
+    if policies_path is not None and not is_safe_policies_path(policies_path):
+        msg = "`policies-path` must be a relative path with no `..` segment."
+        raise PolicySetInvalidError(msg)
     raw_policies = attributes.get("policies")
     has_vcs = "vcs-repo" in attributes
     raw_vcs = attributes.get("vcs-repo")
@@ -276,7 +280,7 @@ def parse_fields(attributes: Mapping[str, object]) -> PolicySetFields:
         overridable=_bool(attributes, "overridable"),
         agent_enabled=_bool(attributes, "agent-enabled"),
         policy_tool_version=tool_version,
-        policies_path=_string(attributes, "policies-path", max_length=POLICIES_PATH_MAX_LENGTH),
+        policies_path=policies_path,
         policies=parse_policies(raw_policies) if raw_policies is not None else None,
         vcs_repo=parse_vcs_repo(raw_vcs) if raw_vcs is not None else None,
         clear_vcs_repo=has_vcs and raw_vcs is None,

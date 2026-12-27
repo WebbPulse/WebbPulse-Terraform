@@ -119,13 +119,14 @@ def create_all_tables() -> None:
 
 
 def create_buckets() -> None:
-    """Create the state and artifacts buckets."""
+    """Create the state and artifacts buckets, the artifacts one versioned as it is deployed."""
     client = boto3.client("s3", region_name=REGION)
     for bucket in (STATE_BUCKET, ARTIFACTS_BUCKET):
         client.create_bucket(
             Bucket=bucket,
             CreateBucketConfiguration={"LocationConstraint": REGION},
         )
+    client.put_bucket_versioning(Bucket=ARTIFACTS_BUCKET, VersioningConfiguration={"Status": "Enabled"})
 
 
 @pytest.fixture(autouse=True)
