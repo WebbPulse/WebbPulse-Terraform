@@ -14,7 +14,7 @@ and revoke them on teardown, whatever the outcome. The protocol routes are expos
 the staging gate with no gateway authorizer, so they are called with plain `httpx` and
 no gate header, exactly as `terraform init` calls them. Skipped outside staging, since
 only staging carries the fixture, and on the read-only production smoke because a key
-is minted. No key, token or presigned URL is ever printed.
+is minted. No key, token or download URL is ever printed.
 """
 
 from __future__ import annotations
@@ -26,6 +26,7 @@ import os
 import subprocess
 import tarfile
 from typing import TYPE_CHECKING, Any
+from urllib.parse import urljoin
 
 import httpx
 import pytest
@@ -102,12 +103,17 @@ def _get(url: str, key: str | None = None) -> httpx.Response:
 
 
 def _download_url(key: str) -> str:
-    """The `X-Terraform-Get` location the download route answers for the fixture."""
-    response = _get(f"{MODULES_URL}/{VERSION}/download", key)
+    """The `X-Terraform-Get` location the download route answers for the fixture, resolved as Terraform does.
+
+    Terraform prints this location when a fetch fails, so it must hold no AWS signature.
+    """
+    route = f"{MODULES_URL}/{VERSION}/download"
+    response = _get(route, key)
     assert response.status_code == 204, f"download answered {response.status_code}: {response.text[:400]}"
     location = response.headers.get("X-Terraform-Get", "")
-    assert location.startswith("https://"), "download carried no X-Terraform-Get URL"
-    return location
+    assert location.startswith("./download?"), "download carried no location relative to its own route"
+    assert "x-amz-" not in location.lower(), "download carried an AWS signature"
+    return urljoin(route, location)
 
 
 def _matches_fixture(content: bytes) -> bool:
@@ -158,8 +164,9 @@ def test_versions_lists_the_fixture(registry_keys: dict[str, dict[str, Any]]) ->
 def test_download_serves_the_published_bytes(api: Any, registry_keys: dict[str, dict[str, Any]]) -> None:
     """The tarball behind `X-Terraform-Get` is the one the fixture tag published.
 
-    Its length is the size the ingest recorded, the listing attributes it to the tag's
-    commit in the fixture repository, and its only Terraform file is that commit's.
+    The location works once, so a copy of it in a log is worthless. The tarball's length
+    is the size the ingest recorded, the listing attributes it to the tag's commit in the
+    fixture repository, and its only Terraform file is that commit's.
     """
     listing = api.get("/api/v1/registry/modules")
     assert listing.status_code == 200, f"the module listing answered {listing.status_code}: {listing.text[:400]}"
@@ -173,8 +180,11 @@ def test_download_serves_the_published_bytes(api: Any, registry_keys: dict[str, 
     assert row["repository"].lower() == FIXTURE_REPOSITORY.lower()
     assert row["sha"] == FIXTURE_SHA
 
-    tarball = httpx.get(_download_url(registry_keys["read"]["key"]), timeout=TIMEOUT_SECONDS)
+    url = _download_url(registry_keys["read"]["key"])
+    tarball = _get(url)
     assert tarball.status_code == 200, f"fetching the tarball answered {tarball.status_code}"
+    replayed = _get(url)
+    assert replayed.status_code == 401, f"replaying the location answered {replayed.status_code}"
     assert len(tarball.content) == row["size_bytes"], (
         f"the tarball is {len(tarball.content)} bytes, the ingest recorded {row['size_bytes']}"
     )

@@ -50,7 +50,11 @@ _log = logging.getLogger(__name__)
 PROVIDERS_PREFIX: Final = "registry/providers/"
 PROVIDER_PK_PREFIX: Final = "PROVIDER#"
 PROVIDER_SK: Final = "PROVIDER"
-DOWNLOAD_URL_TTL: Final = 900
+DOWNLOAD_URL_TTL: Final = 60
+"""Seconds to start each of the three fetches Terraform makes straight after the answer.
+
+A started transfer outlives the expiry, so this bounds only how long a logged URL works.
+"""
 DEFAULT_PROTOCOLS: Final = ("5.0",)
 """What Terraform assumes of a release with no manifest."""
 
