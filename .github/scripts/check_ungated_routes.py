@@ -82,6 +82,7 @@ ALLOWED: dict[str, str] = {
     "GET /api/auth/oauth/providers": "public provider names (webbpulse.identity)",
     "GET /.well-known/openid-configuration": "public run OIDC discovery (oidc_issuer/handler.py)",
     "GET /.well-known/jwks.json": "public run OIDC signing keys (oidc_issuer/handler.py)",
+    "aws_lambda_function_url.registry_downloads": "single-use ticket for one object (registry_downloads/handler.py)",
     "aws_lambda_function_url.e2e_notification_receiver": "staging only, stateless signature echo (e2e_notification_receiver)",
     "module.oidc_api": "the run OIDC issuer, public by design for cloud workload identity federation",
 }

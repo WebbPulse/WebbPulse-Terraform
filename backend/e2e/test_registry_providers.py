@@ -11,7 +11,7 @@ The protocol routes are exposed past the staging gate with no gateway authorizer
 are called with plain `httpx` and no gate header, and `terraform init` runs with an empty
 CLI config and only `TF_TOKEN_<SPA host>`, so the install proves discovery, the key and
 the signature check together. Skipped outside staging and on the read-only production
-smoke, since a key is minted. No key, token or presigned URL is ever printed.
+smoke, since a key is minted. No key, token or download location is ever printed.
 """
 
 from __future__ import annotations
@@ -145,12 +145,15 @@ def test_the_protocol_serves_versions_and_a_signed_download(published: dict[str,
     assert body["shasums_url"]
     assert body["shasums_signature_url"]
     assert body["download_url"]
+    assert "x-amz-" not in download.text.lower(), "download carried an AWS signature"
     keys = body["signing_keys"]["gpg_public_keys"]
     assert [key["key_id"] for key in keys] == [published["key_id"]]
     assert keys[0]["ascii_armor"].startswith("-----BEGIN PGP PUBLIC KEY BLOCK-----")
     sums = httpx.get(body["shasums_url"], timeout=TIMEOUT_SECONDS)
     assert sums.status_code == 200
     assert f"{body['shasum']}  {body['filename']}" in sums.text
+    replayed = httpx.get(body["shasums_url"], timeout=TIMEOUT_SECONDS)
+    assert replayed.status_code == 401, f"replaying a location answered {replayed.status_code}"
 
 
 def test_terraform_init_installs_the_signed_provider(

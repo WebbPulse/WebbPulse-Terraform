@@ -349,7 +349,7 @@ def published_versions(namespace: str, name: str, provider: str, *, settings: Se
     return sorted(versions, key=version_order, reverse=True)
 
 
-def _published_key(namespace: str, name: str, provider: str, version: str, *, settings: Settings) -> str:
+def published_key(namespace: str, name: str, provider: str, version: str, *, settings: Settings) -> str:
     """The object key of one published version's tarball.
 
     Raises:
@@ -369,7 +369,7 @@ def archive_size(namespace: str, name: str, provider: str, version: str, *, sett
         RegistryModuleNotFoundError: The version does not exist or is not published.
     """
     resolved = settings or get_settings()
-    key = _published_key(namespace, name, provider, version, settings=resolved)
+    key = published_key(namespace, name, provider, version, settings=resolved)
     return _s3(resolved).head_object(Bucket=resolved.ARTIFACTS_BUCKET, Key=key)["ContentLength"]
 
 
@@ -380,7 +380,7 @@ def archive(namespace: str, name: str, provider: str, version: str, *, settings:
         RegistryModuleNotFoundError: The version does not exist or is not published.
     """
     resolved = settings or get_settings()
-    key = _published_key(namespace, name, provider, version, settings=resolved)
+    key = published_key(namespace, name, provider, version, settings=resolved)
     return _s3(resolved).get_object(Bucket=resolved.ARTIFACTS_BUCKET, Key=key)["Body"].read()
 
 
@@ -395,7 +395,7 @@ def download_url(namespace: str, name: str, provider: str, version: str, *, sett
     resolved = settings or get_settings()
     return presigned_get(
         resolved.ARTIFACTS_BUCKET,
-        _published_key(namespace, name, provider, version, settings=resolved),
+        published_key(namespace, name, provider, version, settings=resolved),
         DOWNLOAD_URL_TTL,
         region_name=resolved.AWS_REGION_NAME or None,
         endpoint_url=resolved.s3_endpoint_url,
@@ -619,6 +619,7 @@ __all__ = [
     "module_prefix",
     "module_row_key",
     "module_view",
+    "published_key",
     "published_versions",
     "request_sync",
     "resync_module",
