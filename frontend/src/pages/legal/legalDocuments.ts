@@ -18,7 +18,7 @@ export const LEGAL_VERSIONS = {
 } as const satisfies Record<LegalDocument, string>;
 
 /** The address for legal, privacy and account questions. */
-export const LEGAL_CONTACT_EMAIL = 'support@webbpulse.com';
+export const LEGAL_CONTACT_EMAIL = 'support@terraform.webbpulse.com';
 
 /** The day the current wording took effect, as a page shows it. */
 export const LEGAL_EFFECTIVE_DATE = 'December 28, 2026';
