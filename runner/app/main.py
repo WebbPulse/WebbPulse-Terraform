@@ -73,6 +73,12 @@ WORKLOAD_IDENTITY_MISCONFIGURED_CODE = "WORKLOAD_IDENTITY_MISCONFIGURED"
 ENGINE_FAILURES = frozenset({"InitFailed", "PlanFailed", "ApplyFailed"})
 """The failures an engine subcommand exited with, whose transcript holds its error diagnostics."""
 
+BUNDLE_FETCH_SUMMARY = "The control plane did not serve this phase's bundle"
+"""The diagnostic summary of a failed bundle fetch, whose detail is the API's answer."""
+
+PHASE_RESULT_SUMMARY = "The control plane did not accept this phase's result"
+"""The diagnostic summary of a refused phase result, whose detail is the API's answer."""
+
 
 class PhaseFailureError(RuntimeError):
     """A phase could not be completed; carries the short error name the API fails the task with."""
@@ -421,7 +427,8 @@ def _finish(api: RunnerApi, sink: CloudWatchLogSink, result: PhaseResult) -> Non
         api.post_phase_result(result)
     except ApiError as error:
         msg = "PhaseResultPostFailed"
-        raise PhaseFailureError(msg, str(error)) from error
+        found = diagnostics.control_plane_diagnostic(PHASE_RESULT_SUMMARY, sink.scrub(str(error)), sink.lines)
+        raise PhaseFailureError(msg, str(error), [found]) from error
 
 
 def _refusal_handler(interrupt: engine.Interrupt) -> Callable[[str], None]:
@@ -460,7 +467,8 @@ def _run_phase(  # noqa: PLR0917, PLR0913
             msg = "WorkloadIdentityMisconfigured"
             raise PhaseFailureError(msg, str(error)) from error
         msg = "BundleFetchFailed"
-        raise PhaseFailureError(msg, str(error)) from error
+        found = diagnostics.control_plane_diagnostic(BUNDLE_FETCH_SUMMARY, sink.scrub(str(error)), sink.lines)
+        raise PhaseFailureError(msg, str(error), [found]) from error
     redactor.extend(bundle.sensitive_values())
 
     sink.write(f"run {bundle.run_id} workspace {bundle.workspace_id} phase {env.phase} engine {bundle.engine}")

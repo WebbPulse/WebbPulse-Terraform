@@ -99,9 +99,20 @@ jobs:
       lockfile: backend/uv.lock
       aws-region: us-west-2
 
+  plane-apply:
+    needs: zip-gate
+    if: needs.zip-gate.outputs.enabled == 'true' && github.event_name == 'push'
+    permissions:
+      contents: read
+      checks: read
+    uses: WebbPulse/.github/.github/workflows/plane-apply-wait.yml@v3
+    with:
+      plane-check-name: webbpulse-terraform
+      workspace: ${{ github.ref_name == 'main' && 'WebbPulse-Terraform' || 'WebbPulse-Terraform-staging' }}
+
   zip-deploy:
-    needs: [zip-gate, zip]
-    if: needs.zip.outputs.skipped != 'true'
+    needs: [zip-gate, zip, plane-apply]
+    if: ${{ !cancelled() && needs.zip.result == 'success' && needs.zip.outputs.skipped != 'true' }}
     permissions:
       contents: read
       id-token: write
@@ -114,3 +125,6 @@ jobs:
       source-code-hash: ${{ needs.zip.outputs.source-code-hash }}
       deploy-targets: ${{ needs.zip-gate.outputs.deploy-targets }}
       aws-region: us-west-2
+      smoke-invoke-path: /health/permissions
+      smoke-attempts: 60
+      timeout-minutes: 30

@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Final
 
 from webbpulse.composition import Domain, check_secrets, domain_entrypoint
 
+from .permissions import permissions_router
 from .settings import Settings, get_settings
 from .wiring import DOMAINS, SERVICE_NAME_TEMPLATE, build_domain_app
 
@@ -38,15 +39,17 @@ def build_app(settings: Settings | None = None) -> FastAPI:
         settings: The settings to build against; the process settings when omitted.
 
     Returns:
-        The whole surface, in `wiring.DOMAINS` order.
+        The whole surface, in `wiring.DOMAINS` order, and the deploy's permission probe.
     """
-    return build_domain_app(
+    app = build_domain_app(
         list(DOMAINS.values()),
         settings=settings,
         title=API.app_title,
         service_name=API.service_name,
         description="Workspaces, variables, config versions and runs.",
     )
+    app.include_router(permissions_router(settings or get_settings()))
+    return app
 
 
 def _build(domain: Domain) -> FastAPI:  # noqa: ARG001

@@ -269,6 +269,7 @@ def make_transport(  # noqa: C901, PLR0913
     heartbeat_status: int = 204,
     credentials_status: int = 200,
     workdir_tarball: bytes | None = None,
+    phase_result_refusal: tuple[int, dict[str, Any]] | None = None,
 ) -> httpx.MockTransport:
     """An httpx transport serving the bundle, the config tarball and the artifact uploads.
 
@@ -279,7 +280,8 @@ def make_transport(  # noqa: C901, PLR0913
     request is refused, `bundle_body` is a refused bundle's error body and
     `heartbeat_status` is what every heartbeat is answered with and
     `credentials_status` what every credential refresh is. `workdir_tarball` is
-    the planned working directory an apply restores.
+    the planned working directory an apply restores. `phase_result_refusal` is the
+    status and body the first phase result is answered with; later ones are accepted.
     """
 
     def handler(request: httpx.Request) -> httpx.Response:  # noqa: PLR0911, PLR0912, C901
@@ -328,6 +330,9 @@ def make_transport(  # noqa: C901, PLR0913
             return httpx.Response(200, json=refreshed_payload())
         if path.endswith("/phase-result"):
             recorder.phase_results.append(json.loads(request.content))
+            if phase_result_refusal is not None and len(recorder.phase_results) == 1:
+                status, body = phase_result_refusal
+                return httpx.Response(status, json=body)
             return httpx.Response(204)
         if "config.tar.gz" in path:
             return httpx.Response(200, content=config_tarball)

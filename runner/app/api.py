@@ -148,8 +148,9 @@ class RunnerApi:
             msg = f"phase result post failed: {type(error).__name__}"
             raise ApiError(msg) from error
         if response.status_code >= HTTPStatus.BAD_REQUEST:
-            msg = f"phase result post returned {response.status_code}"
-            raise ApiError(msg)
+            message = _error_message(response)
+            msg = f"phase result post returned {response.status_code}" + (f": {message}" if message else "")
+            raise ApiError(msg, _error_code(response))
 
     def heartbeat(self) -> None:
         """Tell the control plane this phase is still running.

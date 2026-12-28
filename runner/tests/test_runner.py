@@ -9,7 +9,7 @@ import boto3
 import pytest
 
 from app import workspace
-from app.main import Clients, run
+from app.main import BUNDLE_FETCH_SUMMARY, PHASE_RESULT_SUMMARY, Clients, run
 from app.models import Bundle, RunnerEnvError
 from tests.conftest import (
     API_BASE_URL,
@@ -582,6 +582,51 @@ def test_bundle_fetch_failure_fails_the_task(
     assert recorder.bundle_requests == 1
     assert recorder.failure_names() == ["BundleFetchFailed"]
     assert log_stream_messages(f"{RUN_ID}/plan") == []
+
+
+@pytest.mark.usefixtures("aws")
+def test_bundle_fetch_failure_reports_the_api_error_as_a_diagnostic(
+    config_tarball: bytes,
+    fake_engine: Callable[..., Path],
+    tmp_path: Path,
+) -> None:
+    """The API's answer to a failed bundle fetch reaches the run's diagnostics, before any log line."""
+    fake_engine()
+    recorder = ApiRecorder()
+    body = {"message": "the bundle could not be built", "error_code": "INTERNAL_ERROR"}
+    transport = make_transport(None, config_tarball, recorder, bundle_status=500, bundle_body=body)
+
+    assert run(make_env("plan"), make_clients(transport), tmp_path) == 1
+    assert recorder.failure_names() == ["BundleFetchFailed"]
+    [diagnostic] = recorder.phase_results[-1]["diagnostics"]
+    assert diagnostic["summary"] == BUNDLE_FETCH_SUMMARY
+    assert "500" in diagnostic["detail"]
+    assert "the bundle could not be built" in diagnostic["detail"]
+    assert diagnostic["log_line"] == 1
+
+
+@pytest.mark.usefixtures("aws")
+def test_a_refused_phase_result_reports_the_api_error_as_a_diagnostic(
+    run_role_arn: str,
+    config_tarball: bytes,
+    fake_engine: Callable[..., Path],
+    tmp_path: Path,
+) -> None:
+    """The API's answer to a refused result reaches the run's diagnostics, redacted."""
+    fake_engine()
+    recorder = ApiRecorder()
+    body = {"message": f"table read denied {RUN_TOKEN}", "error_code": "INTERNAL_ERROR"}
+    transport = make_transport(bundle_payload(run_role_arn), config_tarball, recorder, phase_result_refusal=(500, body))
+
+    assert run(make_env("plan"), make_clients(transport), tmp_path) == 1
+    refused, reported = recorder.phase_results
+    assert not refused.get("diagnostics")
+    assert reported["error_name"] == "PhaseResultPostFailed"
+    [diagnostic] = reported["diagnostics"]
+    assert diagnostic["summary"] == PHASE_RESULT_SUMMARY
+    assert "500: table read denied" in diagnostic["detail"]
+    assert RUN_TOKEN not in json.dumps(reported)
+    assert diagnostic["log_line"] >= 1
 
 
 @pytest.mark.usefixtures("aws")
