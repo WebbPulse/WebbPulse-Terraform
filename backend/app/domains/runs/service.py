@@ -37,7 +37,7 @@ import logging
 import re
 from collections.abc import Iterator, Mapping
 from datetime import timedelta
-from typing import TYPE_CHECKING, Any, Final
+from typing import TYPE_CHECKING, Any, ClassVar, Final
 
 import boto3
 from boto3.dynamodb.conditions import Attr, Key
@@ -160,6 +160,9 @@ verification are plan only by nature and never apply."""
 VCS_CONFIG_SOURCES: Final = workspace_reads.VCS_CONFIG_SOURCES
 """The config version sources ingest writes from a signed GitHub delivery."""
 
+DESTROY_PLAN_NOT_ALLOWED_CODE: Final = "DESTROY_PLAN_NOT_ALLOWED"
+"""The code a destroy run carries when its workspace has `allow_destroy_plan` off."""
+
 CONFIG_VERSION_PLAN_ONLY_CODE: Final = "CONFIG_VERSION_PLAN_ONLY"
 """The code a run that could apply carries when its config version may only be planned."""
 
@@ -234,6 +237,21 @@ class ConfigVersionPlanOnlyError(Exception):
     The message says why, in words a person can act on.
     """
 
+    code: ClassVar[str] = CONFIG_VERSION_PLAN_ONLY_CODE
+
+
+class DestroyPlanNotAllowedError(Exception):
+    """A destroy run was asked for on a workspace with `allow_destroy_plan` off."""
+
+    code: ClassVar[str] = DESTROY_PLAN_NOT_ALLOWED_CODE
+
+    def __init__(self) -> None:
+        """Carry the message both APIs show the caller."""
+        super().__init__(
+            "This workspace does not allow destroy plans. An admin has to turn on "
+            "allow_destroy_plan before a destroy run can be created."
+        )
+
 
 class AutoApplyNotPermittedError(Exception):
     """The caller asked for a run that applies on its own without holding the power to apply."""
@@ -296,6 +314,11 @@ def policy_results_key(run_id: str) -> str:
 def log_key(run_id: str, phase: Phase) -> str:
     """The uploaded transcript key for one phase of one run."""
     return f"runs/{run_id}/{phase}.log"
+
+
+def live_log_key(run_id: str, phase: Phase) -> str:
+    """The key of the growing copy of one phase's log, which the runner replaces while the phase runs."""
+    return f"runs/{run_id}/{phase}.live.log"
 
 
 def log_stream_name(run_id: str, phase: Phase) -> str:
@@ -587,6 +610,27 @@ def _queued_runs(workspace_id: str, *, settings: Settings) -> list[dict[str, Any
     ]
 
 
+def _workspace_for_run(workspace_id: str, *, is_destroy: bool, settings: Settings) -> dict[str, Any]:
+    """The workspace a new run is created on, refusing a destroy run it does not allow.
+
+    Args:
+        workspace_id: The workspace the run names.
+        is_destroy: Whether the run destroys the whole workspace. The read is then consistent.
+        settings: The resolved deployment settings.
+
+    Returns:
+        The stored workspace row.
+
+    Raises:
+        WorkspaceNotFoundError: No such workspace.
+        DestroyPlanNotAllowedError: A destroy run on a workspace that does not allow them.
+    """
+    workspace = workspace_reads.get_workspace(workspace_id, settings=settings, consistent=is_destroy)
+    if is_destroy and not workspace_reads.allows_destroy_plan(workspace):
+        raise DestroyPlanNotAllowedError
+    return workspace
+
+
 def create_run(  # noqa: PLR0913, C901
     payload: dict[str, Any],
     *,
@@ -617,6 +661,10 @@ def create_run(  # noqa: PLR0913, C901
     the workspace's staged `pending_run_role_arn` instead, is always plan only, and
     is the one run that assumes that role before the workspace switches to it.
 
+    A destroy run, plan only or not, is refused while the workspace has
+    `allow_destroy_plan` off. That workspace read is consistent, so a guard turned on a
+    moment ago already holds.
+
     Returns the stored run.
 
     Args:
@@ -639,6 +687,7 @@ def create_run(  # noqa: PLR0913, C901
 
     Raises:
         WorkspaceNotFoundError: No such workspace.
+        DestroyPlanNotAllowedError: A destroy run on a workspace that does not allow them.
         AutoApplyNotPermittedError: The payload asks to auto-apply and `may_apply` is false.
         RunRoleMissingError: The workspace has no run role, so nothing could be assumed.
         PendingRunRoleMissingError: A run role check on a workspace with no staged role.
@@ -654,7 +703,8 @@ def create_run(  # noqa: PLR0913, C901
 
     role_check = bool(payload.get("run_role_check", False))
     options = {} if role_check else run_options.parse(payload)
-    workspace = workspace_reads.get_workspace(workspace_id, settings=resolved)
+    is_destroy = not role_check and bool(payload.get("is_destroy", False))
+    workspace = _workspace_for_run(workspace_id, is_destroy=is_destroy, settings=resolved)
     auto_apply = _authorized_auto_apply(payload, workspace, may_apply=may_apply)
     role_arn = str(workspace.get("pending_run_role_arn" if role_check else "run_role_arn", "") or "")
     if not role_arn and role_check:
@@ -690,7 +740,7 @@ def create_run(  # noqa: PLR0913, C901
         and not role_check
         and source in AUTO_APPLY_SOURCES,
         AUTO_APPLY_AUTHORIZED_ATTRIBUTE: may_apply,
-        "is_destroy": not role_check and bool(payload.get("is_destroy", False)),
+        "is_destroy": is_destroy,
         "message": str(payload.get("message", "")),
         "run_role_arn": role_arn,
         "source": source,
@@ -871,16 +921,17 @@ def _other_repository(vcs: Mapping[str, Any], workspace: Mapping[str, Any]) -> s
     The GitHub repository id decides when both the version and the workspace record
     one, so a renamed repository still matches and a new one taking over the old
     name does not. Otherwise the names are compared, ignoring case. A version that
-    records no repository at all is not refused here: rows ingested before ingest
-    wrote one would otherwise all stop applying.
+    records no repository name to compare counts as another repository's, since
+    nothing shows it came from the workspace's.
 
     Args:
         vcs: The config version's commit block.
         workspace: The workspace the run is for.
 
     Returns:
-        The version's repository name, or its id when it records no name, when it
-        differs from the workspace's binding; `None` when it matches or records none.
+        The version's repository name, its id when it records no name, or `(unknown)`
+        when it records neither, unless it matches the workspace's binding; `None`
+        when it matches.
     """
     repository_id = str(vcs.get("repository_id") or "")
     repository = str(vcs.get("repo") or "")
@@ -888,7 +939,7 @@ def _other_repository(vcs: Mapping[str, Any], workspace: Mapping[str, Any]) -> s
     if repository_id and bound_id:
         return None if repository_id == bound_id else repository or repository_id
     if not repository:
-        return None
+        return repository_id or "(unknown)"
     if workspace_vcs.repo_key(repository) == workspace_vcs.repo_key(str(workspace.get("vcs_repo") or "")):
         return None
     return repository
@@ -899,8 +950,8 @@ def apply_refusal(config_version: Mapping[str, Any], workspace: Mapping[str, Any
 
     Only code that reached the workspace's tracked branch of the workspace's own
     repository may apply. A speculative config version, one ingested from a pull
-    request, one ingested from another repository or from a push to any other
-    branch, and one uploaded through the API to a workspace bound to a repository
+    request, one ingested from another repository, one that records no repository, one
+    ingested from a push to any other branch, and one uploaded through the API to a workspace bound to a repository
     can only be planned, whatever the caller asks for and through whichever API it
     asks.
 
@@ -3079,7 +3130,7 @@ def artifact_upload(
     verbatim. Signing a fixed ceiling instead would reject every real upload,
     since the runner's `Content-Length` is the artifact's own length.
 
-    The log key is per phase, and the phase is derived from the run's status the
+    The log keys are per phase, and the phase is derived from the run's status the
     way the bundle derives it, so a plan-phase runner cannot overwrite an apply's
     transcript by asking for it.
 
@@ -3100,6 +3151,8 @@ def artifact_upload(
         key, content_type, ceiling = plan_json_key(run_id), PLAN_JSON_CONTENT_TYPE, MAX_PLAN_BYTES
     elif artifact == "log":
         key, content_type, ceiling = log_key(run_id, phase), LOG_CONTENT_TYPE, MAX_LOG_BYTES
+    elif artifact == "live_log":
+        key, content_type, ceiling = live_log_key(run_id, phase), LOG_CONTENT_TYPE, MAX_LOG_BYTES
     elif artifact == "outputs_json" and phase == "apply":
         key, content_type, ceiling = outputs_key(run_id), PLAN_JSON_CONTENT_TYPE, MAX_OUTPUTS_BYTES
     elif artifact == "workdir" and phase == "plan":
@@ -3354,6 +3407,7 @@ __all__ = [
     "CONFIRMABLE_STATUSES",
     "CONSUMED_TOKEN_ERRORS",
     "DEFAULT_RUN_PAGE_SIZE",
+    "DESTROY_PLAN_NOT_ALLOWED_CODE",
     "DIAGNOSTICS_STORED_MAX_CHARACTERS",
     "DISCARDABLE_STATUSES",
     "DISPATCH_ATTEMPTS_ATTRIBUTE",
@@ -3379,6 +3433,7 @@ __all__ = [
     "AutoApplyNotPermittedError",
     "ConfigVersionNotReadyError",
     "ConfigVersionPlanOnlyError",
+    "DestroyPlanNotAllowedError",
     "PendingRunRoleMissingError",
     "PhaseMismatchError",
     "PlanNotFoundError",
@@ -3411,6 +3466,7 @@ __all__ = [
     "is_plan_only",
     "list_all_runs",
     "list_runs",
+    "live_log_key",
     "log_key",
     "log_stream_name",
     "mark_base_retired",

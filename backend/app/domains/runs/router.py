@@ -144,6 +144,9 @@ def create_run(
     that is speculative or came from a pull request or an untracked branch, is a 422
     carrying `CONFIG_VERSION_PLAN_ONLY`.
 
+    A destroy run on a workspace with `allow_destroy_plan` off is a 422 carrying
+    `DESTROY_PLAN_NOT_ALLOWED`, plan only or not.
+
     `auto_apply` overrides the workspace's setting for this run. True needs `runs:apply`,
     since it is a confirmation made up front, and is otherwise a 403 carrying
     `AUTO_APPLY_NOT_PERMITTED`. A caller without that scope who leaves it out on a workspace
@@ -162,6 +165,11 @@ def create_run(
     except workspace_reads.WorkspaceNotFoundError as error:
         msg = "No such workspace."
         raise _not_found(msg) from error
+    except service.DestroyPlanNotAllowedError as error:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail={"message": str(error), "error_code": service.DESTROY_PLAN_NOT_ALLOWED_CODE},
+        ) from error
     except service.AutoApplyNotPermittedError as error:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,

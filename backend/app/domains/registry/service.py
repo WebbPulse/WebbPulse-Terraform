@@ -56,7 +56,7 @@ _log = logging.getLogger(__name__)
 
 MODULES_PREFIX: Final = "registry/modules/"
 MODULE_CONTENT_TYPE: Final = "application/gzip"
-DOWNLOAD_URL_TTL: Final = 300
+DOWNLOAD_URL_TTL: Final = 60
 
 MODULE_PK_PREFIX: Final = "MODULE#"
 MODULE_SK: Final = "MODULE"
@@ -118,7 +118,7 @@ def module_prefix(namespace: str, name: str, provider: str) -> str:
 def module_key(namespace: str, name: str, provider: str, version: str) -> str:
     """Where a published version's tarball lives. Never expired by the bucket.
 
-    It ends in `.tar.gz` so Terraform's getter reads the presigned URL as an archive.
+    It ends in `.tar.gz` so Terraform's getter reads a presigned URL as an archive.
     """
     return module_prefix(namespace, name, provider) + f"{version}.tar.gz"
 
@@ -349,20 +349,53 @@ def published_versions(namespace: str, name: str, provider: str, *, settings: Se
     return sorted(versions, key=version_order, reverse=True)
 
 
-def download_url(namespace: str, name: str, provider: str, version: str, *, settings: Settings | None = None) -> str:
-    """A short lived presigned GET for one published version's tarball.
+def _published_key(namespace: str, name: str, provider: str, version: str, *, settings: Settings) -> str:
+    """The object key of one published version's tarball.
+
+    Raises:
+        RegistryModuleNotFoundError: The version does not exist or is not published.
+    """
+    row = repositories.registry(settings).get({"pk": module_pk(namespace, name, provider), "sk": version_sk(version)})
+    if not row or row.get("status") != PUBLISHED or not row.get("key"):
+        msg = f"{namespace}/{name}/{provider} {version}"
+        raise RegistryModuleNotFoundError(msg)
+    return str(row["key"])
+
+
+def archive_size(namespace: str, name: str, provider: str, version: str, *, settings: Settings | None = None) -> int:
+    """The stored size in bytes of one published version's tarball.
 
     Raises:
         RegistryModuleNotFoundError: The version does not exist or is not published.
     """
     resolved = settings or get_settings()
-    row = repositories.registry(resolved).get({"pk": module_pk(namespace, name, provider), "sk": version_sk(version)})
-    if not row or row.get("status") != PUBLISHED or not row.get("key"):
-        msg = f"{namespace}/{name}/{provider} {version}"
-        raise RegistryModuleNotFoundError(msg)
+    key = _published_key(namespace, name, provider, version, settings=resolved)
+    return _s3(resolved).head_object(Bucket=resolved.ARTIFACTS_BUCKET, Key=key)["ContentLength"]
+
+
+def archive(namespace: str, name: str, provider: str, version: str, *, settings: Settings | None = None) -> bytes:
+    """The bytes of one published version's tarball.
+
+    Raises:
+        RegistryModuleNotFoundError: The version does not exist or is not published.
+    """
+    resolved = settings or get_settings()
+    key = _published_key(namespace, name, provider, version, settings=resolved)
+    return _s3(resolved).get_object(Bucket=resolved.ARTIFACTS_BUCKET, Key=key)["Body"].read()
+
+
+def download_url(namespace: str, name: str, provider: str, version: str, *, settings: Settings | None = None) -> str:
+    """A short lived presigned GET for one published version's tarball.
+
+    Only for an archive the function cannot answer with itself; see `downloads`.
+
+    Raises:
+        RegistryModuleNotFoundError: The version does not exist or is not published.
+    """
+    resolved = settings or get_settings()
     return presigned_get(
         resolved.ARTIFACTS_BUCKET,
-        str(row["key"]),
+        _published_key(namespace, name, provider, version, settings=resolved),
         DOWNLOAD_URL_TTL,
         region_name=resolved.AWS_REGION_NAME or None,
         endpoint_url=resolved.s3_endpoint_url,
@@ -568,6 +601,8 @@ __all__ = [
     "RegistryModuleNotFoundError",
     "RegistryUnavailableError",
     "SyncUnavailableError",
+    "archive",
+    "archive_size",
     "connected_module",
     "connected_modules",
     "create_module",

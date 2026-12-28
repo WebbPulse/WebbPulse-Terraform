@@ -286,6 +286,12 @@ plan that destroys any resource, waits for a person. A replacement counts as a d
 A run that asked for auto-apply itself, as `terraform apply -auto-approve` does, still
 applies. Changing it takes `admin`, and turning it off also the step-up.
 
+`allow_destroy_plan` (HCP's `allow-destroy-plan`, on by default) decides whether a
+destroy run may be created. Off, `POST /runs` on both APIs refuses one, plan only
+included, with a 422 `DESTROY_PLAN_NOT_ALLOWED`. It does not stop a normal plan that
+destroys resources, nor a destroy run created before it was turned off. Changing it
+takes `admin`, and turning it on also the step-up.
+
 ## Runner
 
 A linux/arm64 image on Fargate, one task per phase, launched into the public

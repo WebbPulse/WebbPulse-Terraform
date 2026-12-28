@@ -519,10 +519,11 @@ def test_an_artifact_upload_is_signed_for_the_declared_size(runner_client, creat
         ("plan", "plan.tfplan", "application/octet-stream"),
         ("plan_json", "plan.json", "application/json"),
         ("log", "plan.log", "text/plain"),
+        ("live_log", "plan.live.log", "text/plain"),
     ],
 )
 def test_each_artifact_kind_has_its_own_key_and_type(runner_client, created_run, artifact, key, content_type):
-    """The three kinds sign three different keys and three different content types."""
+    """Each kind signs its own key and its content type."""
     body = runner_client.post(
         f"{BASE}/{created_run['run_id']}/artifact-uploads",
         json={"artifact": artifact, "size_bytes": 128},
@@ -531,7 +532,15 @@ def test_each_artifact_kind_has_its_own_key_and_type(runner_client, created_run,
     assert body["headers"]["Content-Type"] == content_type
 
 
-def test_the_log_upload_key_is_per_phase(auth_client, runner_client, created_run, awaiting_confirmation):
+@pytest.mark.parametrize(("artifact", "suffix"), [("log", "log"), ("live_log", "live.log")])
+def test_the_log_upload_key_is_per_phase(  # noqa: PLR0913, PLR0917
+    auth_client: TestClient,
+    runner_client: TestClient,
+    created_run: dict[str, Any],
+    awaiting_confirmation: dict[str, Any],
+    artifact: str,
+    suffix: str,
+) -> None:
     """A plan and an apply upload to different keys, so neither overwrites the other.
 
     Both transcripts have to survive, because the plan's output is the evidence
@@ -540,17 +549,17 @@ def test_the_log_upload_key_is_per_phase(auth_client, runner_client, created_run
     """
     plan = runner_client.post(
         f"{BASE}/{created_run['run_id']}/artifact-uploads",
-        json={"artifact": "log", "size_bytes": 64},
+        json={"artifact": artifact, "size_bytes": 64},
     ).json()
-    assert f"runs/{created_run['run_id']}/plan.log" in plan["url"]
+    assert f"runs/{created_run['run_id']}/plan.{suffix}" in plan["url"]
 
     run_id = awaiting_confirmation["run_id"]
     auth_client.post(f"{BASE}/{run_id}/confirm")
     apply = runner_client.post(
         f"{BASE}/{run_id}/artifact-uploads",
-        json={"artifact": "log", "size_bytes": 64},
+        json={"artifact": artifact, "size_bytes": 64},
     ).json()
-    assert f"runs/{run_id}/apply.log" in apply["url"]
+    assert f"runs/{run_id}/apply.{suffix}" in apply["url"]
 
 
 def test_the_outputs_upload_is_an_apply_artifact(auth_client, runner_client, created_run, awaiting_confirmation):

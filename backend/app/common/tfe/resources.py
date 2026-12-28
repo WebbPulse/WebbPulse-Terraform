@@ -21,7 +21,7 @@ from app.common.core.auth import (
     WORKSPACES_READ,
     WORKSPACES_WRITE,
 )
-from app.common.workspaces.reads import VCS_CONFIG_SOURCES
+from app.common.workspaces.reads import VCS_CONFIG_SOURCES, allows_destroy_plan
 
 from .jsonapi import linkage, not_found, resource, timestamp
 
@@ -139,8 +139,8 @@ def workspace_resource(  # noqa: PLR0913
 ) -> dict[str, Any]:
     """One stored workspace row as the HCP `workspaces` resource go-tfe decodes.
 
-    `allow-destroy-plan` is a constant go-tfe expects. The control plane neither stores
-    nor enforces it, so a destroy run is always accepted. `auto-apply-hold-destroys` is
+    `allow-destroy-plan` is on unless an edit turned it off, and off refuses every
+    destroy run at create. `auto-apply-hold-destroys` is
     this control plane's own attribute, not HCP's. It is off by default, and on it keeps
     auto-apply from confirming a plan that destroys anything.
     """
@@ -149,7 +149,7 @@ def workspace_resource(  # noqa: PLR0913
     created = timestamp(item.get("created_at"))
     attributes = {
         "actions": {"is-destroyable": True},
-        "allow-destroy-plan": True,
+        "allow-destroy-plan": allows_destroy_plan(item),
         "auto-apply": bool(item.get("auto_apply", False)),
         "auto-apply-hold-destroys": bool(item.get("auto_apply_hold_destroys", False)),
         "auto-apply-run-trigger": False,

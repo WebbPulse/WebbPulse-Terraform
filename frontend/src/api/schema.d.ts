@@ -1132,6 +1132,9 @@ export interface paths {
          *     that is speculative or came from a pull request or an untracked branch, is a 422
          *     carrying `CONFIG_VERSION_PLAN_ONLY`.
          *
+         *     A destroy run on a workspace with `allow_destroy_plan` off is a 422 carrying
+         *     `DESTROY_PLAN_NOT_ALLOWED`, plan only or not.
+         *
          *     `auto_apply` overrides the workspace's setting for this run. True needs `runs:apply`,
          *     since it is a confirmation made up front, and is otherwise a 403 carrying
          *     `AUTO_APPLY_NOT_PERMITTED`. A caller without that scope who leaves it out on a workspace
@@ -1542,6 +1545,11 @@ export interface paths {
          *     takes the step-up, since it hands every later run's confirmation to the system.
          *     Changing `auto_apply_hold_destroys` takes the same authority and is recorded under
          *     the same event. Turning it off takes the step-up, since that lets auto-apply destroy.
+         *
+         *     Changing `allow_destroy_plan` takes the same authority and is recorded as the
+         *     `workspace.destroy_plans_changed` audit event. Turning it on takes the step-up, since
+         *     that lets a run destroy the whole workspace. Turning it off refuses later destroy runs
+         *     and leaves the ones already created alone.
          *
          *     `global_remote_state` and `remote_state_consumer_ids` decide which other workspaces'
          *     runs may read this workspace's non-sensitive outputs. Every named consumer has to
@@ -2129,7 +2137,7 @@ export interface components {
              * Artifact
              * @enum {string}
              */
-            artifact: "plan" | "plan_json" | "log" | "outputs_json" | "workdir" | "policy_results";
+            artifact: "plan" | "plan_json" | "log" | "live_log" | "outputs_json" | "workdir" | "policy_results";
             /** Size Bytes */
             size_bytes: number;
         };
@@ -4493,6 +4501,11 @@ export interface components {
          */
         Workspace: {
             /**
+             * Allow Destroy Plan
+             * @default true
+             */
+            allow_destroy_plan?: boolean;
+            /**
              * Auto Apply
              * @default false
              */
@@ -4597,6 +4610,11 @@ export interface components {
          */
         WorkspaceCreate: {
             /**
+             * Allow Destroy Plan
+             * @default true
+             */
+            allow_destroy_plan?: boolean;
+            /**
              * Auto Apply
              * @default false
              */
@@ -4673,6 +4691,11 @@ export interface components {
          * @description A workspace as the list returns it, with its newest run.
          */
         WorkspaceListItem: {
+            /**
+             * Allow Destroy Plan
+             * @default true
+             */
+            allow_destroy_plan?: boolean;
             /**
              * Auto Apply
              * @default false
@@ -4824,6 +4847,8 @@ export interface components {
          *     store never reads back to the caller as a successful change.
          */
         WorkspaceUpdate: {
+            /** Allow Destroy Plan */
+            allow_destroy_plan?: boolean | null;
             /** Auto Apply */
             auto_apply?: boolean | null;
             /** Auto Apply Hold Destroys */

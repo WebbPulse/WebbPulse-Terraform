@@ -510,11 +510,110 @@ def test_discard_ends_the_run(auth_client, awaiting_confirmation):
     assert apply["attributes"]["status"] == "unreachable"
 
 
+def _store_live_log(run_id: str, text: str, phase: Phase = "plan") -> None:
+    """Replace the live copy of a phase's log, as the runner does while the phase runs."""
+    boto3.client("s3", region_name=REGION).put_object(
+        Bucket=ARTIFACTS_BUCKET, Key=runs_service.live_log_key(run_id, phase), Body=text.encode()
+    )
+
+
+def _poll(client: TestClient, path: str, received: bytes, limit: int = 65536) -> bytes:
+    """What the CLI holds after one more read at its own offset, as go-tfe's `LogReader` polls."""
+    response = client.get(path, params={"limit": limit, "offset": len(received)})
+    assert response.status_code == 200, response.text
+    return received + response.content
+
+
 @pytest.mark.usefixtures("runner_log_group")
+def test_a_log_batch_that_becomes_readable_late_does_not_corrupt_the_stream(
+    auth_client: TestClient, client: TestClient, created_run: dict[str, Any]
+) -> None:
+    """CloudWatch showing the second batch before the first never reaches the CLI."""
+    run_id = created_run["run_id"]
+    first = [f"  # aws_s3_bucket.first[{index}] will be destroyed" for index in range(5)]
+    second = [f"  # aws_s3_bucket.second[{index}] will be created, \u00e9" for index in range(5)]
+    transcript = "\n".join([*first, *second]) + "\n"
+    url = auth_client.get(f"{API}/plans/{tfe_runs.plan_id(run_id)}").json()["data"]["attributes"]["log-read-url"]
+    path = _log_path(url)
+
+    write_events(run_id, "plan", second)
+    received = _poll(client, path, b"")
+    _store_live_log(run_id, "\n".join(first) + "\n")
+    received = _poll(client, path, received)
+    _store_live_log(run_id, transcript)
+    received = _poll(client, path, received, limit=50)
+    assert (b"\x02" + transcript.encode()).startswith(received)
+
+    boto3.client("s3", region_name=REGION).put_object(
+        Bucket=ARTIFACTS_BUCKET, Key=runs_service.log_key(run_id, "plan"), Body=transcript.encode()
+    )
+    repositories.runs(get_settings()).update(
+        {"run_id": run_id},
+        update_expression="SET #status = :status",
+        expression_names={"#status": "status"},
+        expression_values={":status": "discarded"},
+    )
+    while not received.endswith(tfe_runs.ETX):
+        before = len(received)
+        received = _poll(client, path, received, limit=50)
+        assert len(received) > before
+    assert received == b"\x02" + transcript.encode() + b"\x03"
+
+
+@pytest.mark.usefixtures("runner_log_group")
+def test_a_plan_that_failed_without_a_transcript_keeps_its_live_log(
+    auth_client: TestClient, client: TestClient, created_run: dict[str, Any]
+) -> None:
+    """A failed plan uploads no transcript, so the stream ends from the live copy it began with."""
+    run_id = created_run["run_id"]
+    write_events(run_id, "plan", ["only a later batch"])
+    _store_live_log(run_id, "Initializing...\nError: bad\n")
+    url = auth_client.get(f"{API}/plans/{tfe_runs.plan_id(run_id)}").json()["data"]["attributes"]["log-read-url"]
+    received = _poll(client, _log_path(url), b"")
+    _errored(run_id, None)
+    assert _poll(client, _log_path(url), received) == b"\x02Initializing...\nError: bad\n\x03"
+
+
+@pytest.mark.usefixtures("runner_log_group")
+def test_a_cancelled_apply_ends_with_what_it_logged_after_its_live_log_stopped(
+    auth_client: TestClient, client: TestClient, awaiting_confirmation: dict[str, Any]
+) -> None:
+    """Cancelling revokes the runner's token, so the rest of the apply is only in CloudWatch."""
+    run_id = awaiting_confirmation["run_id"]
+    assert auth_client.post(f"{API}/runs/{run_id}/actions/apply", content=b"{}").status_code == 202
+    _store_live_log(run_id, "Creating...\n", "apply")
+    url = auth_client.get(f"{API}/applies/{tfe_runs.apply_id(run_id)}").json()["data"]["attributes"]["log-read-url"]
+    received = _poll(client, _log_path(url), b"")
+    preamble = b"\x02" + tfe_runs.APPLY_LOG_PREAMBLE.encode()
+    assert received == preamble + b"Creating...\n"
+
+    write_events(run_id, "apply", ["Creating...", "Interrupt received.", "Apply cancelled."])
+    repositories.runs(get_settings()).update(
+        {"run_id": run_id},
+        update_expression="SET #status = :status",
+        expression_names={"#status": "status"},
+        expression_values={":status": "cancelled"},
+    )
+    received = _poll(client, _log_path(url), received)
+    assert received == preamble + b"Creating...\nInterrupt received.\nApply cancelled.\n\x03"
+
+
+@pytest.mark.usefixtures("runner_log_group")
+def test_a_finished_log_with_nothing_stored_reads_from_cloudwatch(
+    auth_client: TestClient, client: TestClient, created_run: dict[str, Any]
+) -> None:
+    """A phase whose runner stored nothing still shows what it logged."""
+    run_id = created_run["run_id"]
+    write_events(run_id, "plan", ["Initializing...", " ", "stopped"])
+    _errored(run_id, None)
+    url = auth_client.get(f"{API}/plans/{tfe_runs.plan_id(run_id)}").json()["data"]["attributes"]["log-read-url"]
+    assert _poll(client, _log_path(url), b"") == b"\x02Initializing...\n\nstopped\n\x03"
+
+
 def test_a_running_plan_log_streams_without_its_end_marker(auth_client, client, created_run):
     """The log URL reads with no bearer, starts with STX, and holds back ETX while the plan runs."""
     run_id = created_run["run_id"]
-    write_events(run_id, "plan", ["Initializing...", " ", "Plan: 1 to add"])
+    _store_live_log(run_id, "Initializing...\n\nPlan: 1 to add\n")
     url = auth_client.get(f"{API}/plans/{tfe_runs.plan_id(run_id)}").json()["data"]["attributes"]["log-read-url"]
     response = client.get(_log_path(url), params={"limit": 65536, "offset": 0})
     assert response.status_code == 200, response.text

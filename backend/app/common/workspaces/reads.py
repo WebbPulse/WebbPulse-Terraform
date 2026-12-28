@@ -108,6 +108,18 @@ def get_workspace(workspace_id: str, *, settings: Settings | None = None, consis
     return item
 
 
+def allows_destroy_plan(workspace: Mapping[str, Any]) -> bool:
+    """Whether the workspace accepts destroy runs, HCP's `allow-destroy-plan`.
+
+    Args:
+        workspace: The stored workspace row.
+
+    Returns:
+        The stored setting, and True for a row written before the setting existed.
+    """
+    return bool(workspace.get("allow_destroy_plan", True))
+
+
 def get_variable(
     workspace_id: str,
     key: str,

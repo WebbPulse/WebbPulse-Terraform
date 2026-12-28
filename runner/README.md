@@ -18,6 +18,7 @@ domain, runs Terraform or OpenTofu, and reports back through the task token.
 | `app/policies.py` | fetching attached policy sets and evaluating the plan against them with OPA |
 | `app/install.py` | installing the workspace's pinned engine version when the image bakes another |
 | `app/logs.py` | redaction and the CloudWatch Logs sink |
+| `app/live_log.py` | the growing copy of the log the control plane streams to the CLI |
 | `app/callback.py` | `SendTaskSuccess` and `SendTaskFailure` |
 | `app/main.py` | the `python -m app.main` entrypoint |
 | `pyrightconfig.json` | pyright settings, strict mode |

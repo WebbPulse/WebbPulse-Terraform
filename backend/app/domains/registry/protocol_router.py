@@ -17,6 +17,10 @@ as `TF_TOKEN_<host>` during `terraform init`. It carries no user, so it is check
 here by scope and tenant rather than through the owner's live scopes, and it
 reaches no other route.
 
+The module download route has a second caller: Terraform fetching the archive from the
+location the first call answered with. It sends no bearer there, so a request carrying
+a `token` is admitted by that single use ticket alone; see `downloads`.
+
 Left out of the OpenAPI document, since the protocol is Terraform's contract
 rather than this API's.
 """
@@ -26,7 +30,7 @@ from __future__ import annotations
 import os
 from typing import TYPE_CHECKING, Annotated, Any, Final
 
-from fastapi import APIRouter, Depends, HTTPException, Path, Request, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, Response, status
 from fastapi.responses import JSONResponse
 from webbpulse.identity import cached_verifier
 from webbpulse.identity.api_keys import is_api_key, verify
@@ -47,7 +51,7 @@ from app.common.core.auth import (
     unauthenticated,
 )
 
-from . import providers, service
+from . import downloads, providers, service
 
 if TYPE_CHECKING:
     from webbpulse.identity.verifier import JwksVerifier
@@ -129,11 +133,16 @@ async def registry_reader(request: Request) -> None:
         )
 
 
-router = APIRouter(
-    prefix="/v1/modules",
-    include_in_schema=False,
-    dependencies=[Depends(registry_reader)],
-)
+Ticket = Annotated[str | None, Query()]
+
+
+async def registry_reader_or_ticket(request: Request, token: Ticket = None) -> None:
+    """Admit a registry reader, or leave a request carrying a ticket to `downloads.redeem`."""
+    if token is None:
+        await registry_reader(request)
+
+
+router = APIRouter(prefix="/v1/modules", include_in_schema=False)
 
 Segment = Annotated[str, Path(min_length=1, max_length=64, pattern=r"^[0-9A-Za-z_-]+$")]
 Version = Annotated[str, Path(min_length=5, max_length=128, pattern=r"^[0-9A-Za-z.+-]+$")]
@@ -147,7 +156,7 @@ def _not_found(error: Exception) -> HTTPException:
     )
 
 
-@router.get("/{namespace}/{name}/{provider}/versions")
+@router.get("/{namespace}/{name}/{provider}/versions", dependencies=[Depends(registry_reader)])
 def list_versions(namespace: Segment, name: Segment, provider: Segment) -> dict[str, Any]:
     """The module's published versions, in the protocol's response shape."""
     try:
@@ -157,22 +166,37 @@ def list_versions(namespace: Segment, name: Segment, provider: Segment) -> dict[
     return {"modules": [{"versions": [{"version": version} for version in versions]}]}
 
 
-@router.get("/{namespace}/{name}/{provider}/{version}/download", status_code=status.HTTP_204_NO_CONTENT)
+@router.get(
+    "/{namespace}/{name}/{provider}/{version}/download",
+    status_code=status.HTTP_204_NO_CONTENT,
+    dependencies=[Depends(registry_reader_or_ticket)],
+)
 def download(
     namespace: Segment,
     name: Segment,
     provider: Segment,
     version: Version,
+    token: Ticket = None,
 ) -> Response:
-    """A `204` whose `X-Terraform-Get` is a short lived presigned URL for the tarball."""
+    """A `204` whose `X-Terraform-Get` leads back here with a ticket, or the archive that ticket buys.
+
+    Every refused ticket gets the same 401, so nothing tells a spent one from a wrong one.
+    """
     try:
-        url = service.download_url(namespace, name, provider, version)
+        if token is None:
+            return Response(
+                status_code=status.HTTP_204_NO_CONTENT,
+                headers={
+                    "X-Terraform-Get": downloads.location(namespace, name, provider, version),
+                    "Cache-Control": "no-store",
+                },
+            )
+        content = downloads.redeem(token, namespace, name, provider, version)
     except service.RegistryModuleNotFoundError as error:
         raise _not_found(error) from error
-    return Response(
-        status_code=status.HTTP_204_NO_CONTENT,
-        headers={"X-Terraform-Get": url, "Cache-Control": "no-store"},
-    )
+    except downloads.InvalidTicketError as error:
+        raise unauthenticated() from error
+    return Response(content, media_type=service.MODULE_CONTENT_TYPE, headers={"Cache-Control": "no-store"})
 
 
 providers_router = APIRouter(

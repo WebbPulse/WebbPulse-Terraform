@@ -219,6 +219,8 @@ async def create_run(
     `terraform apply <planfile>` that confirms it, and never applies on its own.
     A run that is not plan only on a configuration version from a pull request or an
     untracked branch is a 422 with the code `CONFIG_VERSION_PLAN_ONLY`.
+    An `is-destroy` run, plan only or not, on a workspace with `allow-destroy-plan` off is
+    a 422 with the code `DESTROY_PLAN_NOT_ALLOWED`.
     """
     attributes, relationships = await request_attributes(request)
     held = claims_scopes(current)
@@ -257,8 +259,8 @@ async def create_run(
     except variable_cipher.MasterKeyUnavailableError as error:
         msg = "Run variables cannot be sealed in this environment."
         raise unprocessable(msg) from error
-    except service.ConfigVersionPlanOnlyError as error:
-        raise unprocessable(str(error), error_code=service.CONFIG_VERSION_PLAN_ONLY_CODE) from error
+    except (service.ConfigVersionPlanOnlyError, service.DestroyPlanNotAllowedError) as error:
+        raise unprocessable(str(error), error_code=error.code) from error
     return document(tfe_runs.run_resource(created, held), status_code=201)
 
 

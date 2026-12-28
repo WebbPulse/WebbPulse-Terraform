@@ -65,6 +65,7 @@ WORKSPACE_CREATED: Final = "workspace.created"
 WORKSPACE_UPDATED: Final = "workspace.updated"
 WORKSPACE_DELETED: Final = "workspace.deleted"
 AUTO_APPLY_CHANGED: Final = "workspace.auto_apply_changed"
+DESTROY_PLANS_CHANGED: Final = "workspace.destroy_plans_changed"
 PLAN_ACCESS_CHANGED: Final = "workspace.plan_access_changed"
 REMOTE_STATE_CHANGED: Final = "workspace.remote_state_changed"
 RUN_API_SCOPES_CHANGED: Final = "workspace.run_api_scopes_changed"
@@ -91,6 +92,7 @@ POLICY_SET_ATTACHED: Final = "policy_set.attached"
 POLICY_SET_DETACHED: Final = "policy_set.detached"
 
 AUTO_APPLY_FIELDS: Final = frozenset({"auto_apply", "auto_apply_hold_destroys"})
+DESTROY_PLANS_FIELDS: Final = frozenset({"allow_destroy_plan"})
 PLAN_ACCESS_FIELDS: Final = frozenset({"plan_role_arn", "plan_assume_role_arns", "plan_secret_arns"})
 REMOTE_STATE_FIELDS: Final = frozenset({"global_remote_state", "remote_state_consumer_ids"})
 RUN_API_SCOPES_FIELDS: Final = frozenset({"run_api_token_scopes"})
@@ -105,6 +107,7 @@ POLICY_ATTACHMENT_FIELDS: Final = frozenset({"scope", "ids"})
 
 SETTINGS_ACTIONS: Final[tuple[tuple[str, frozenset[str]], ...]] = (
     (AUTO_APPLY_CHANGED, AUTO_APPLY_FIELDS),
+    (DESTROY_PLANS_CHANGED, DESTROY_PLANS_FIELDS),
     (PLAN_ACCESS_CHANGED, PLAN_ACCESS_FIELDS),
     (REMOTE_STATE_CHANGED, REMOTE_STATE_FIELDS),
     (RUN_API_SCOPES_CHANGED, RUN_API_SCOPES_FIELDS),
@@ -136,11 +139,17 @@ CATALOGUE: Final = AuditCatalogue(
     {
         WORKSPACE_CREATED: AuditAction(
             "Workspace created",
-            WORKSPACE_FIELDS | AUTO_APPLY_FIELDS | PLAN_ACCESS_FIELDS | REMOTE_STATE_FIELDS | RUN_API_SCOPES_FIELDS,
+            WORKSPACE_FIELDS
+            | AUTO_APPLY_FIELDS
+            | DESTROY_PLANS_FIELDS
+            | PLAN_ACCESS_FIELDS
+            | REMOTE_STATE_FIELDS
+            | RUN_API_SCOPES_FIELDS,
         ),
         WORKSPACE_UPDATED: AuditAction("Workspace updated", WORKSPACE_FIELDS),
         WORKSPACE_DELETED: AuditAction("Workspace deleted", frozenset({"force"})),
         AUTO_APPLY_CHANGED: AuditAction("Auto-apply changed", AUTO_APPLY_FIELDS),
+        DESTROY_PLANS_CHANGED: AuditAction("Destroy plans setting changed", DESTROY_PLANS_FIELDS),
         PLAN_ACCESS_CHANGED: AuditAction("Plan access changed", PLAN_ACCESS_FIELDS),
         REMOTE_STATE_CHANGED: AuditAction("Remote state sharing changed", REMOTE_STATE_FIELDS),
         RUN_API_SCOPES_CHANGED: AuditAction(
@@ -326,6 +335,7 @@ __all__ = [
     "AUTO_APPLY_CHANGED",
     "AWS_CONNECTED",
     "CATALOGUE",
+    "DESTROY_PLANS_CHANGED",
     "DEVICE_GRANT",
     "DEVICE_GRANT_OPENED",
     "GITHUB_APP",
