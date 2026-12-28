@@ -921,16 +921,17 @@ def _other_repository(vcs: Mapping[str, Any], workspace: Mapping[str, Any]) -> s
     The GitHub repository id decides when both the version and the workspace record
     one, so a renamed repository still matches and a new one taking over the old
     name does not. Otherwise the names are compared, ignoring case. A version that
-    records no repository at all is not refused here: rows ingested before ingest
-    wrote one would otherwise all stop applying.
+    records no repository name to compare counts as another repository's, since
+    nothing shows it came from the workspace's.
 
     Args:
         vcs: The config version's commit block.
         workspace: The workspace the run is for.
 
     Returns:
-        The version's repository name, or its id when it records no name, when it
-        differs from the workspace's binding; `None` when it matches or records none.
+        The version's repository name, its id when it records no name, or `(unknown)`
+        when it records neither, unless it matches the workspace's binding; `None`
+        when it matches.
     """
     repository_id = str(vcs.get("repository_id") or "")
     repository = str(vcs.get("repo") or "")
@@ -938,7 +939,7 @@ def _other_repository(vcs: Mapping[str, Any], workspace: Mapping[str, Any]) -> s
     if repository_id and bound_id:
         return None if repository_id == bound_id else repository or repository_id
     if not repository:
-        return None
+        return repository_id or "(unknown)"
     if workspace_vcs.repo_key(repository) == workspace_vcs.repo_key(str(workspace.get("vcs_repo") or "")):
         return None
     return repository
@@ -949,8 +950,8 @@ def apply_refusal(config_version: Mapping[str, Any], workspace: Mapping[str, Any
 
     Only code that reached the workspace's tracked branch of the workspace's own
     repository may apply. A speculative config version, one ingested from a pull
-    request, one ingested from another repository or from a push to any other
-    branch, and one uploaded through the API to a workspace bound to a repository
+    request, one ingested from another repository, one that records no repository, one
+    ingested from a push to any other branch, and one uploaded through the API to a workspace bound to a repository
     can only be planned, whatever the caller asks for and through whichever API it
     asks.
 
