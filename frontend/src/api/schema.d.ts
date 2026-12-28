@@ -2129,7 +2129,7 @@ export interface components {
              * Artifact
              * @enum {string}
              */
-            artifact: "plan" | "plan_json" | "log" | "outputs_json" | "workdir" | "policy_results";
+            artifact: "plan" | "plan_json" | "log" | "live_log" | "outputs_json" | "workdir" | "policy_results";
             /** Size Bytes */
             size_bytes: number;
         };

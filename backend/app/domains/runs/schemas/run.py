@@ -502,9 +502,10 @@ class WorkloadIdentity(BaseModel):
     azure: AzureWorkloadIdentity | None = None
 
 
-ArtifactKind = Literal["plan", "plan_json", "log", "outputs_json", "workdir", "policy_results"]
+ArtifactKind = Literal["plan", "plan_json", "log", "live_log", "outputs_json", "workdir", "policy_results"]
 """The objects a phase uploads: the binary plan, its JSON rendering, the
-redacted transcript, what the attached policy sets made of the plan and, after
+redacted transcript, the growing copy of it a running phase is streamed from,
+what the attached policy sets made of the plan and, after
 an apply, the outputs with sensitive values dropped."""
 
 

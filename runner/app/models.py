@@ -289,7 +289,7 @@ class BackendConfig(BaseModel):
     credentials: VendedCredentials
 
 
-ArtifactKind = Literal["plan", "plan_json", "log", "outputs_json", "workdir", "policy_results"]
+ArtifactKind = Literal["plan", "plan_json", "log", "live_log", "outputs_json", "workdir", "policy_results"]
 """The objects a phase uploads, named as the artifact upload route names them."""
 
 
