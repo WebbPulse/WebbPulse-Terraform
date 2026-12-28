@@ -2,6 +2,7 @@ import { screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { Route, Routes } from 'react-router-dom';
+import type { AuthClient } from '@webbpulse/auth';
 
 import { Layout } from '../../../components/Layout';
 import {
@@ -10,8 +11,10 @@ import {
   aWorkspace,
 } from '../../../test-helpers/fixtures';
 import {
+  jsonResponse,
   renderWithAuth,
   signedInAuthClient,
+  stubAuthClient,
 } from '../../../test-helpers/renderWithAuth';
 import {
   apiClientModuleMock,
@@ -25,14 +28,27 @@ vi.mock('../../../api/client', () => apiClientModuleMock());
 const { workspaceRoutes } = await import('../../workspaceRoutes');
 
 /** Mounts the destruction and deletion settings page inside the shell. */
-function renderDeletion(): void {
+function renderDeletion(
+  client: AuthClient<unknown> = signedInAuthClient()
+): void {
   renderWithAuth(
     <Routes>
       <Route element={<Layout />}>{workspaceRoutes()}</Route>
     </Routes>,
-    signedInAuthClient(),
+    client,
     ['/workspaces/ws-01J000000000000000000000/settings/deletion']
   );
+}
+
+/** An auth client whose user is an admin. */
+function adminClient(): AuthClient<unknown> {
+  return stubAuthClient({
+    fetch: () =>
+      Promise.resolve(
+        jsonResponse({ access_token: 'test-token', expires_in: 3600 })
+      ),
+    user: { email: 'admin@webbpulse.com', is_admin: true },
+  });
 }
 
 /** Opens the destroy dialog from the settings page. */
@@ -159,6 +175,53 @@ describe('DestroyPlanSection', () => {
     ).toBeInTheDocument();
     expect(
       screen.getByRole('button', { name: 'Queue destroy plan' })
+    ).toBeDisabled();
+  });
+
+  it.each([
+    { stored: undefined, sent: false },
+    { stored: true, sent: false },
+    { stored: false, sent: true },
+  ])(
+    'lets an admin change a stored $stored to $sent',
+    async ({ stored, sent }) => {
+      apiMock.getWorkspace.mockResolvedValue(
+        aWorkspace(stored === undefined ? {} : { allow_destroy_plan: stored })
+      );
+      apiMock.updateWorkspace.mockResolvedValue(
+        aWorkspace({ allow_destroy_plan: sent })
+      );
+      renderDeletion(adminClient());
+
+      const toggle = await screen.findByRole('checkbox', {
+        name: 'Allow destroy plans',
+      });
+      expect(toggle).toHaveProperty('checked', !sent);
+      await userEvent.click(toggle);
+
+      expect(apiMock.updateWorkspace).toHaveBeenCalledWith(
+        'ws-01J000000000000000000000',
+        { allow_destroy_plan: sent }
+      );
+    }
+  );
+
+  it('cannot queue a destroy plan while they are turned off', async () => {
+    apiMock.getWorkspace.mockResolvedValue(
+      aWorkspace({ allow_destroy_plan: false })
+    );
+    renderDeletion();
+
+    expect(
+      await screen.findByText(
+        'Destroy plans are turned off for this workspace.'
+      )
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: 'Queue destroy plan' })
+    ).toBeDisabled();
+    expect(
+      screen.getByRole('checkbox', { name: 'Allow destroy plans' })
     ).toBeDisabled();
   });
 

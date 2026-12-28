@@ -39,6 +39,7 @@ from app.common.core.auth import claims as auth_claims
 from app.common.core.variable_cipher import MasterKeyUnavailableError
 from app.common.runs import session_policy
 from app.common.workspaces import hcl, run_role_check
+from app.common.workspaces import reads as workspace_reads
 from app.common.workspaces.projects import PROJECT_ID_PATTERN
 
 from . import quick_setup, service, state_versions
@@ -116,6 +117,9 @@ GrantAuthority = Literal["admin", "factory"]
 
 AUTO_APPLY_FIELD = "auto_apply"
 """The field that lets a plan apply without a confirmation, admin only."""
+
+ALLOW_DESTROY_PLAN_FIELD = "allow_destroy_plan"
+"""The field that lets destroy runs be created, on unless turned off, admin only."""
 
 AUTO_APPLY_HOLD_DESTROYS_FIELD = "auto_apply_hold_destroys"
 """The field that keeps auto-apply from confirming a plan that destroys anything, admin only."""
@@ -407,6 +411,11 @@ def update_workspace(
     Changing `auto_apply_hold_destroys` takes the same authority and is recorded under
     the same event. Turning it off takes the step-up, since that lets auto-apply destroy.
 
+    Changing `allow_destroy_plan` takes the same authority and is recorded as the
+    `workspace.destroy_plans_changed` audit event. Turning it on takes the step-up, since
+    that lets a run destroy the whole workspace. Turning it off refuses later destroy runs
+    and leaves the ones already created alone.
+
     `global_remote_state` and `remote_state_consumer_ids` decide which other workspaces'
     runs may read this workspace's non-sensitive outputs. Every named consumer has to
     exist, or the edit is a 422 `REMOTE_STATE_CONSUMER_NOT_FOUND`.
@@ -449,7 +458,7 @@ def update_workspace(
         claims=current,
         workspace_id=workspace_id,
         name=str(updated.get("name", "")),
-        before=existing,
+        before={ALLOW_DESTROY_PLAN_FIELD: True, **existing},
         after=updated,
         fields=changes,
         payloads=(
@@ -490,6 +499,12 @@ def _authorize_access_changes(current: AuthorizerClaims, changes: dict[str, Any]
     ):
         _require_admin_or_factory(current)
         if not changes[AUTO_APPLY_HOLD_DESTROYS_FIELD]:
+            ensure_recent_auth(current)
+    if ALLOW_DESTROY_PLAN_FIELD in changes and bool(
+        changes[ALLOW_DESTROY_PLAN_FIELD]
+    ) != workspace_reads.allows_destroy_plan(existing):
+        _require_admin_or_factory(current)
+        if changes[ALLOW_DESTROY_PLAN_FIELD]:
             ensure_recent_auth(current)
 
 

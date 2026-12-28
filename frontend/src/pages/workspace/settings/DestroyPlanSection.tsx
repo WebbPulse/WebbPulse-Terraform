@@ -3,10 +3,18 @@
 import { Button, Dialog, Field } from '@webbpulse/ui';
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { invalidateQueries } from '@webbpulse/api-client/react';
+import {
+  invalidateQueries,
+  useMutationWithRefetch,
+} from '@webbpulse/api-client/react';
 
 import { RUN_ROLE_MISSING_MESSAGE, api, isRunRoleMissing } from '../../../api';
-import { ErrorNotice, INPUT_CLASS, runPath } from '../../../components';
+import {
+  ErrorNotice,
+  INPUT_CLASS,
+  runPath,
+  useIsAdmin,
+} from '../../../components';
 import { useWorkspace } from '../../workspaceContext';
 import { latestUploaded } from './latestUploaded';
 
@@ -19,6 +27,7 @@ export function DestroyPlanSection(): React.ReactElement {
   const { workspace, versions } = useWorkspace();
   const [confirming, setConfirming] = useState(false);
   const latest = latestUploaded(versions);
+  const allowed = workspace.allow_destroy_plan ?? true;
   return (
     <section className="space-y-3 rounded-lg border border-danger-line bg-panel p-4">
       <h3 className="text-sm font-medium text-text-strong">
@@ -29,6 +38,12 @@ export function DestroyPlanSection(): React.ReactElement {
         manages. The plan waits for confirmation before anything is destroyed,
         like any other run.
       </p>
+      <AllowDestroyPlans allowed={allowed} />
+      {allowed ? null : (
+        <p className="text-xs text-text-faint">
+          Destroy plans are turned off for this workspace.
+        </p>
+      )}
       {latest === null ? (
         <p className="text-xs text-text-faint">
           Upload a configuration version before queueing a destroy plan.
@@ -36,7 +51,7 @@ export function DestroyPlanSection(): React.ReactElement {
       ) : null}
       <Button
         variant="destructive-outline"
-        disabled={latest === null}
+        disabled={latest === null || !allowed}
         onClick={() => {
           setConfirming(true);
         }}
@@ -66,6 +81,61 @@ export function DestroyPlanSection(): React.ReactElement {
         </Dialog>
       ) : null}
     </section>
+  );
+}
+
+/**
+ * The setting that lets destroy runs be created, saved as soon as it is changed.
+ *
+ * @returns The allow destroy plans checkbox, read only for anyone but an admin.
+ */
+function AllowDestroyPlans({
+  allowed,
+}: {
+  allowed: boolean;
+}): React.ReactElement {
+  const { workspace, keys } = useWorkspace();
+  const isAdmin = useIsAdmin();
+  const { mutate, isMutating, error } = useMutationWithRefetch(
+    () =>
+      api.updateWorkspace(workspace.workspace_id, {
+        allow_destroy_plan: !allowed,
+      }),
+    keys.workspace
+  );
+
+  const toggle = async (): Promise<void> => {
+    try {
+      await mutate();
+    } catch {
+      return;
+    }
+  };
+
+  return (
+    <>
+      <label className="flex items-start gap-2 text-sm">
+        <input
+          type="checkbox"
+          aria-label="Allow destroy plans"
+          checked={allowed}
+          disabled={!isAdmin || isMutating}
+          onChange={() => {
+            void toggle();
+          }}
+          className="mt-0.5 accent-accent"
+        />
+        <span>
+          <span className="text-text">Allow destroy plans</span>
+          <span className="block text-xs text-text-muted">
+            When off, every destroy run is refused, plan only included. A normal
+            plan can still destroy resources removed from the configuration.
+            {isAdmin ? '' : ' Only an admin can change this.'}
+          </span>
+        </span>
+      </label>
+      <ErrorNotice error={error} />
+    </>
   );
 }
 
