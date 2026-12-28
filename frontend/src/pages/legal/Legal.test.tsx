@@ -55,7 +55,7 @@ describe('legal pages', () => {
     [
       '/terms',
       'Who we are',
-      'Tyler Webb, an individual doing business as WebbPulse',
+      'operated by WebbPulse, in California',
     ],
     [
       '/terms',
@@ -65,7 +65,7 @@ describe('legal pages', () => {
     [
       '/privacy',
       'Who runs WebbPulse Terraform',
-      'Tyler Webb, an individual doing business as WebbPulse',
+      'operated by WebbPulse, in California',
     ],
     ['/privacy', 'Where it lives', 'AWS Price List API'],
   ])(
@@ -130,5 +130,28 @@ describe('LegalFooter', () => {
     expect(
       within(nav).getByRole('link', { name: 'Privacy Policy' })
     ).toHaveAttribute('href', '/privacy');
+  });
+});
+
+describe('operator naming', () => {
+  it.each(['/terms', '/privacy'])(
+    'names only WebbPulse on %s, never a person',
+    (path) => {
+      renderAt(path);
+
+      const text = document.body.textContent ?? '';
+      expect(text).not.toMatch(/tyler/i);
+      expect(document.body.innerHTML).not.toMatch(/tyler@/i);
+    }
+  );
+
+  it('names no person in the footer', () => {
+    render(
+      <MemoryRouter>
+        <LegalFooter />
+      </MemoryRouter>
+    );
+
+    expect(document.body.innerHTML).not.toMatch(/tyler/i);
   });
 });
