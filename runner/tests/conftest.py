@@ -180,6 +180,7 @@ ARTIFACT_OBJECTS: dict[str, tuple[str, str]] = {
     "plan_json": ("/runs/plan.json", "application/json"),
     "workdir": ("/runs/workdir.tar.gz", "application/gzip"),
     "log": ("/runs/plan.log", "text/plain"),
+    "live_log": ("/runs/plan.live.log", "text/plain"),
     "outputs_json": ("/runs/outputs.json", "application/json"),
     "policy_results": ("/runs/policy-results.json", "application/json"),
 }

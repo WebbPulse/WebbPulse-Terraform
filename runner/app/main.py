@@ -36,6 +36,7 @@ from app import (
 from app.api import ApiError, RunnerApi, build_client
 from app.credential_files import CredentialFiles
 from app.heartbeat import Heartbeat
+from app.live_log import LiveLog
 from app.logs import CloudWatchLogSink, Redactor
 from app.models import Bundle, Changes, Diagnostic, PhaseResult, RunnerEnv, RunnerEnvError
 from app.refresher import CredentialRefresher
@@ -370,7 +371,8 @@ def execute(  # noqa: PLR0917, PLR0913
     scrubbed of the run token this phase obtained and posted with that token.
     Once the token is held the phase beats its heartbeat, and a refused beat or
     `interrupt` stops the engine, failing the phase as `PhaseInterrupted`. Once the
-    bundle is read the vended AWS sessions are refreshed before they expire.
+    bundle is read the vended AWS sessions are refreshed before they expire. The log is
+    stored as it grows, for the CLI to stream, until just before the result is posted.
     """
     redactor = redactor or Redactor(_initial_secrets(env))
     api = api or RunnerApi(env, clients.http)
@@ -382,12 +384,44 @@ def execute(  # noqa: PLR0917, PLR0913
         refused = _refusal_handler(interrupt)
         with Heartbeat(api.heartbeat, env.heartbeat_interval_seconds, refused):
             try:
-                return _run_phase(env, clients, directory, redactor, api, sink, interrupt)
+                with LiveLog(sink.text, lambda text: api.upload_text("live_log", text)):
+                    result = _run_phase(env, clients, directory, redactor, api, sink, interrupt)
+                _finish(api, sink, result)
             except PhaseFailureError as failure:
                 if interrupt.requested:
                     msg = "PhaseInterrupted"
                     raise PhaseFailureError(msg, interrupt.reason) from failure
                 raise
+    return result
+
+
+def _finish(api: RunnerApi, sink: CloudWatchLogSink, result: PhaseResult) -> None:
+    """Upload a completed phase's transcript, then post its result.
+
+    It runs once nothing else writes to the log, so the transcript holds every line
+    a live copy did. The result moves the run on, so it follows every upload.
+
+    Args:
+        api: The client holding the run token.
+        sink: The log the phase wrote.
+        result: What the phase did.
+
+    Raises:
+        PhaseFailureError: The transcript could not be uploaded, or the API did not
+            accept the result.
+    """
+    sink.flush()
+    try:
+        api.upload_text("log", sink.text())
+    except ApiError as error:
+        msg = "ArtifactUploadFailed"
+        raise PhaseFailureError(msg, str(error)) from error
+
+    try:
+        api.post_phase_result(result)
+    except ApiError as error:
+        msg = "PhaseResultPostFailed"
+        raise PhaseFailureError(msg, str(error)) from error
 
 
 def _refusal_handler(interrupt: engine.Interrupt) -> Callable[[str], None]:
@@ -408,7 +442,7 @@ def _run_phase(  # noqa: PLR0917, PLR0913
     sink: CloudWatchLogSink,
     interrupt: engine.Interrupt,
 ) -> PhaseResult:
-    """The phase itself, from the bundle fetch to the posted result."""
+    """The phase itself, from the bundle fetch to the uploaded artifacts."""
     try:
         user = isolation.engine_user()
     except isolation.IsolationError as error:
@@ -572,7 +606,7 @@ def _run_engine(  # noqa: PLR0917, PLR0913
     user: isolation.EngineUser | None = None,
     init_environment: dict[str, str] | None = None,
 ) -> PhaseResult:
-    """Install the engine, run the phase's subcommands, upload the artifacts and post the result.
+    """Install the engine, run the phase's subcommands and upload the artifacts.
 
     It runs while the credential refresher keeps the engine's AWS sessions fresh.
     Every subcommand runs as `user` when there is one. The plan artifacts are kept
@@ -604,26 +638,13 @@ def _run_engine(  # noqa: PLR0917, PLR0913
             raise
         raise PhaseFailureError(failure.error, failure.cause, diagnostics.parse_diagnostics(sink.lines)) from failure
 
-    sink.flush()
-    try:
-        api.upload_text("log", sink.text())
-    except ApiError as error:
-        msg = "ArtifactUploadFailed"
-        raise PhaseFailureError(msg, str(error)) from error
-
-    result = PhaseResult(
+    return PhaseResult(
         run_id=env.run_id,
         phase=env.phase,
         exit_code=exit_code,
         changes=changes,
         has_changes=has_changes,
     )
-    try:
-        api.post_phase_result(result)
-    except ApiError as error:
-        msg = "PhaseResultPostFailed"
-        raise PhaseFailureError(msg, str(error)) from error
-    return result
 
 
 def _run_subcommands(  # noqa: PLR0917, PLR0913

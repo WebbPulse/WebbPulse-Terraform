@@ -311,6 +311,7 @@
               "plan",
               "plan_json",
               "log",
+              "live_log",
               "outputs_json",
               "workdir",
               "policy_results"

@@ -298,6 +298,11 @@ def log_key(run_id: str, phase: Phase) -> str:
     return f"runs/{run_id}/{phase}.log"
 
 
+def live_log_key(run_id: str, phase: Phase) -> str:
+    """The key of the growing copy of one phase's log, which the runner replaces while the phase runs."""
+    return f"runs/{run_id}/{phase}.live.log"
+
+
 def log_stream_name(run_id: str, phase: Phase) -> str:
     """The runner log stream for one phase of one run."""
     return f"{run_id}/{phase}"
@@ -3079,7 +3084,7 @@ def artifact_upload(
     verbatim. Signing a fixed ceiling instead would reject every real upload,
     since the runner's `Content-Length` is the artifact's own length.
 
-    The log key is per phase, and the phase is derived from the run's status the
+    The log keys are per phase, and the phase is derived from the run's status the
     way the bundle derives it, so a plan-phase runner cannot overwrite an apply's
     transcript by asking for it.
 
@@ -3100,6 +3105,8 @@ def artifact_upload(
         key, content_type, ceiling = plan_json_key(run_id), PLAN_JSON_CONTENT_TYPE, MAX_PLAN_BYTES
     elif artifact == "log":
         key, content_type, ceiling = log_key(run_id, phase), LOG_CONTENT_TYPE, MAX_LOG_BYTES
+    elif artifact == "live_log":
+        key, content_type, ceiling = live_log_key(run_id, phase), LOG_CONTENT_TYPE, MAX_LOG_BYTES
     elif artifact == "outputs_json" and phase == "apply":
         key, content_type, ceiling = outputs_key(run_id), PLAN_JSON_CONTENT_TYPE, MAX_OUTPUTS_BYTES
     elif artifact == "workdir" and phase == "plan":
@@ -3411,6 +3418,7 @@ __all__ = [
     "is_plan_only",
     "list_all_runs",
     "list_runs",
+    "live_log_key",
     "log_key",
     "log_stream_name",
     "mark_base_retired",

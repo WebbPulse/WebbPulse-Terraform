@@ -423,20 +423,44 @@ def _cloudwatch_text(run_id: str, phase: Phase, settings: Settings) -> str:
     return "\n".join(lines) + ("\n" if lines else "")
 
 
-def _transcript(run_id: str, phase: Phase, settings: Settings) -> str | None:
-    """The transcript the runner uploaded when the phase ended, or None."""
+def _stored_log(key: str, settings: Settings) -> str | None:
+    """The log object the runner uploaded at `key`, or None without one."""
     if not settings.ARTIFACTS_BUCKET:
         return None
 
     try:
-        response = service._s3(settings).get_object(  # noqa: SLF001
-            Bucket=settings.ARTIFACTS_BUCKET, Key=service.log_key(run_id, phase)
-        )
+        response = service._s3(settings).get_object(Bucket=settings.ARTIFACTS_BUCKET, Key=key)  # noqa: SLF001
     except ClientError as error:
         if error.response.get("Error", {}).get("Code") in ("NoSuchKey", "404"):
             return None
         raise
     return response["Body"].read().decode("utf-8", errors="replace")
+
+
+def _phase_text(run_id: str, phase: Phase, settings: Settings, *, done: bool) -> str:
+    """The phase's log so far, always an extension of what an earlier read returned.
+
+    CloudWatch can show a batch of events before the batch written ahead of it, which
+    moves every later byte, so it is read only for a phase that is over and stored
+    neither a transcript nor a live copy.
+
+    Args:
+        run_id: The run.
+        phase: The phase whose log is read.
+        settings: The settings naming the artifacts bucket and the log group.
+        done: Whether the phase is over.
+
+    Returns:
+        The text, empty for a running phase that has stored nothing yet.
+    """
+    live_key = service.live_log_key(run_id, phase)
+    if not done:
+        return _stored_log(live_key, settings) or ""
+    return (
+        _stored_log(service.log_key(run_id, phase), settings)
+        or _stored_log(live_key, settings)
+        or _cloudwatch_text(run_id, phase, settings)
+    )
 
 
 def _transcript_uploaded_at(run_id: str, phase: Phase, settings: Settings) -> float | None:
@@ -484,15 +508,16 @@ def _with_failure(text: str, summary: str | None) -> str:
 def log_window(run: Mapping[str, Any], phase: Phase, offset: int, limit: int, settings: Settings) -> bytes:
     """`limit` bytes of the phase's log stream from `offset`, framed by STX and, once done, ETX.
 
-    A running phase is read from CloudWatch, which the runner writes line by line. A
-    finished one is read from its uploaded transcript, which is the same lines, so the
-    offsets the CLI already holds stay valid across the switch. An errored phase ends
+    A running phase is read from the live copy of its log, which the runner only ever
+    extends. A finished one is read from its uploaded transcript, which starts with every
+    live copy, so an offset the CLI already holds names the same byte across the switch.
+    A phase that ended without a transcript keeps its live copy. An errored phase ends
     with the run's error, so a phase that failed before the engine wrote anything, or
     whose task was killed, still says why.
     """
     run_id = str(run["run_id"])
     done = phase_done(run, phase)
-    text = (_transcript(run_id, phase, settings) if done else None) or _cloudwatch_text(run_id, phase, settings)
+    text = _phase_text(run_id, phase, settings, done=done)
     text = _with_failure(text, failure_summary(run, phase))
     if phase == "apply" and (text or done):
         text = APPLY_LOG_PREAMBLE + text
