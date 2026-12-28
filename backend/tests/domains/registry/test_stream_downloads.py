@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import importlib.util
+import re
 import threading
 import time
 from pathlib import Path
@@ -32,7 +33,8 @@ if TYPE_CHECKING:
 
     from app.common.composition.settings import Settings
 
-HANDLER = Path(__file__).resolve().parents[4] / "terraform" / "registry_downloads" / "handler.py"
+TERRAFORM = Path(__file__).resolve().parents[4] / "terraform"
+HANDLER = TERRAFORM / "registry_downloads" / "handler.py"
 STREAM_ID = "abcdefghijklmnopqrstuvwxyz012345"
 STREAM_HOST = f"{STREAM_ID}.lambda-url.us-west-2.on.aws"
 MODULE_DOWNLOAD = "/v1/modules/WebbPulse/example/aws/1.2.3/download"
@@ -253,3 +255,21 @@ def test_a_missing_object_answers_502_and_logs_no_ticket(
 def test_the_health_path_answers_without_a_ticket(stream: httpx.Client) -> None:
     """The Web Adapter polls it before letting requests through."""
     assert stream.get("/health").status_code == 200
+
+
+def test_the_public_function_reserves_a_bounded_concurrency() -> None:
+    """Anonymous callers can hold at most a fixed, validated share of the account's concurrency."""
+    source = (TERRAFORM / "registry_downloads.tf").read_text()
+    function = re.search(r'resource "aws_lambda_function" "registry_downloads" \{(.*?)\n\}', source, re.DOTALL)
+    assert function is not None
+    assert re.search(
+        r"^\s*reserved_concurrent_executions\s*=\s*var\.registry_downloads_concurrency\s*$",
+        function.group(1),
+        re.MULTILINE,
+    )
+    variable = re.search(r'variable "registry_downloads_concurrency" \{(.*?)\n\}', source, re.DOTALL)
+    assert variable is not None
+    default = re.search(r"^\s*default\s*=\s*(\d+)\s*$", variable.group(1), re.MULTILINE)
+    assert default is not None
+    assert 1 <= int(default.group(1)) <= 50
+    assert "var.registry_downloads_concurrency >= 1" in variable.group(1)

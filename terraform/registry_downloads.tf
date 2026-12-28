@@ -1,3 +1,14 @@
+variable "registry_downloads_concurrency" {
+  description = "Reserved concurrency for the public registry download function. It caps how much of the account's Lambda concurrency anonymous callers can hold, so the api and worker functions keep theirs."
+  type        = number
+  default     = 10
+
+  validation {
+    condition     = var.registry_downloads_concurrency >= 1 && floor(var.registry_downloads_concurrency) == var.registry_downloads_concurrency
+    error_message = "registry_downloads_concurrency must be a whole number of at least 1."
+  }
+}
+
 locals {
   registry_downloads_name = "${local.prefix}-registry-downloads"
 
@@ -97,6 +108,8 @@ resource "aws_lambda_function" "registry_downloads" {
   layers        = ["arn:aws:lambda:${var.aws_region}:753240598075:layer:LambdaAdapterLayerArm64:28"]
   memory_size   = 512
   timeout       = 300
+
+  reserved_concurrent_executions = var.registry_downloads_concurrency
 
   filename         = data.archive_file.registry_downloads.output_path
   source_code_hash = data.archive_file.registry_downloads.output_base64sha256
