@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 from app.api import ApiError
-from app.live_log import LiveLog
+from app.live_log import LONG_LOG_CHARACTERS, LiveLog, upload_interval
 from app.main import run
 from tests.conftest import SECRET_TFVAR, ApiRecorder, bundle_payload, make_clients, make_env, make_transport
 
@@ -17,7 +17,15 @@ if TYPE_CHECKING:
     from collections.abc import Callable
     from pathlib import Path
 
-NEVER = 3600.0
+
+def never(_length: int) -> float:
+    """An interval no test reaches."""
+    return 3600.0
+
+
+def at_once(_length: int) -> float:
+    """An interval short enough for a test to see several uploads."""
+    return 0.01
 
 
 def test_a_growing_log_is_uploaded_while_it_runs_and_only_when_it_grew() -> None:
@@ -31,7 +39,7 @@ def test_a_growing_log_is_uploaded_while_it_runs_and_only_when_it_grew() -> None
         uploads.append(text)
         stored.set()
 
-    with LiveLog(lambda: "".join(lines), upload, interval=0.01):
+    with LiveLog(lambda: "".join(lines), upload, interval=at_once):
         assert stored.wait(5)
         stored.clear()
         lines.append("two\n")
@@ -43,7 +51,7 @@ def test_a_growing_log_is_uploaded_while_it_runs_and_only_when_it_grew() -> None
 def test_the_end_of_the_log_is_stored_even_when_the_phase_raises() -> None:
     """Lines written since the last upload are stored on the way out."""
     uploads: list[str] = []
-    with pytest.raises(ValueError, match="boom"), LiveLog(lambda: "Error: bad\n", uploads.append, interval=NEVER):
+    with pytest.raises(ValueError, match="boom"), LiveLog(lambda: "Error: bad\n", uploads.append, interval=never):
         raise ValueError("boom")  # noqa: EM101
     assert uploads == ["Error: bad\n"]
 
@@ -62,10 +70,70 @@ def test_a_failed_last_upload_is_tried_once_more_and_never_raises(failures: int,
             raise ApiError(msg)
         uploads.append(text)
 
-    with LiveLog(lambda: "all\n", upload, interval=NEVER):
+    with LiveLog(lambda: "all\n", upload, interval=never):
         pass
     assert uploads == stored
     assert len(attempts) == 2
+
+
+@pytest.mark.parametrize("error", [ApiError("nope"), RuntimeError("broken")])
+def test_a_failed_upload_mid_run_is_made_good_by_the_next_one(error: Exception) -> None:
+    """Whatever an upload raises, the uploader lives on and stores the log while the phase still runs."""
+    attempts: list[str] = []
+    stored = threading.Event()
+
+    def upload(text: str) -> None:
+        """Fail the first upload only."""
+        attempts.append(text)
+        if len(attempts) == 1:
+            raise error
+        stored.set()
+
+    with LiveLog(lambda: "one\n", upload, interval=at_once):
+        assert stored.wait(5)
+    assert attempts == ["one\n", "one\n"]
+
+
+def test_an_unexpected_upload_error_does_not_replace_the_phases_own() -> None:
+    """The phase's error is the one that propagates."""
+
+    def upload(_text: str) -> None:
+        """Fail in a way the API client never does."""
+        msg = "broken"
+        raise RuntimeError(msg)
+
+    with pytest.raises(ValueError, match="boom"), LiveLog(lambda: "one\n", upload, interval=never):
+        raise ValueError("boom")  # noqa: EM101
+
+
+def test_a_hanging_upload_does_not_hold_up_the_end_of_the_phase() -> None:
+    """Leaving gives up at the deadline, and the abandoned upload is not tried again."""
+    release = threading.Event()
+    finished = threading.Event()
+    attempts: list[str] = []
+
+    def upload(text: str) -> None:
+        """Hang until released, then fail."""
+        attempts.append(text)
+        release.wait(10)
+        finished.set()
+        msg = "nope"
+        raise ApiError(msg)
+
+    started = time.monotonic()
+    with LiveLog(lambda: "one\n", upload, interval=never, stop_deadline=0.1):
+        pass
+    assert time.monotonic() - started < 5
+    release.set()
+    assert finished.wait(5)
+    time.sleep(0.05)
+    assert attempts == ["one\n"]
+
+
+def test_a_long_log_is_uploaded_less_often() -> None:
+    """Every upload stores the whole log again, so a long one waits longer."""
+    assert upload_interval(0) == upload_interval(LONG_LOG_CHARACTERS) == 2.0
+    assert upload_interval(LONG_LOG_CHARACTERS + 1) == 10.0
 
 
 @pytest.mark.usefixtures("aws")

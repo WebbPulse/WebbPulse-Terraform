@@ -441,8 +441,9 @@ def _phase_text(run_id: str, phase: Phase, settings: Settings, *, done: bool) ->
     """The phase's log so far, always an extension of what an earlier read returned.
 
     CloudWatch can show a batch of events before the batch written ahead of it, which
-    moves every later byte, so it is read only for a phase that is over and stored
-    neither a transcript nor a live copy.
+    moves every later byte, so it is read only for a phase that is over and stored no
+    transcript. A runner whose token was revoked, or that was killed, stops storing its
+    live copy while its events carry on, so CloudWatch is used where it extends that copy.
 
     Args:
         run_id: The run.
@@ -456,11 +457,12 @@ def _phase_text(run_id: str, phase: Phase, settings: Settings, *, done: bool) ->
     live_key = service.live_log_key(run_id, phase)
     if not done:
         return _stored_log(live_key, settings) or ""
-    return (
-        _stored_log(service.log_key(run_id, phase), settings)
-        or _stored_log(live_key, settings)
-        or _cloudwatch_text(run_id, phase, settings)
-    )
+    transcript = _stored_log(service.log_key(run_id, phase), settings)
+    if transcript:
+        return transcript
+    live = _stored_log(live_key, settings) or ""
+    delivered = _cloudwatch_text(run_id, phase, settings)
+    return delivered if delivered.startswith(live) else live
 
 
 def _transcript_uploaded_at(run_id: str, phase: Phase, settings: Settings) -> float | None:
@@ -511,9 +513,9 @@ def log_window(run: Mapping[str, Any], phase: Phase, offset: int, limit: int, se
     A running phase is read from the live copy of its log, which the runner only ever
     extends. A finished one is read from its uploaded transcript, which starts with every
     live copy, so an offset the CLI already holds names the same byte across the switch.
-    A phase that ended without a transcript keeps its live copy. An errored phase ends
-    with the run's error, so a phase that failed before the engine wrote anything, or
-    whose task was killed, still says why.
+    A phase that ended without a transcript keeps its live copy, and whatever CloudWatch
+    holds past the end of it. An errored phase ends with the run's error, so a phase that
+    failed before the engine wrote anything, or whose task was killed, still says why.
     """
     run_id = str(run["run_id"])
     done = phase_done(run, phase)

@@ -510,10 +510,10 @@ def test_discard_ends_the_run(auth_client, awaiting_confirmation):
     assert apply["attributes"]["status"] == "unreachable"
 
 
-def _store_live_log(run_id: str, text: str) -> None:
-    """Replace the live copy of a plan's log, as the runner does while the plan runs."""
+def _store_live_log(run_id: str, text: str, phase: Phase = "plan") -> None:
+    """Replace the live copy of a phase's log, as the runner does while the phase runs."""
     boto3.client("s3", region_name=REGION).put_object(
-        Bucket=ARTIFACTS_BUCKET, Key=runs_service.live_log_key(run_id, "plan"), Body=text.encode()
+        Bucket=ARTIFACTS_BUCKET, Key=runs_service.live_log_key(run_id, phase), Body=text.encode()
     )
 
 
@@ -572,6 +572,30 @@ def test_a_plan_that_failed_without_a_transcript_keeps_its_live_log(
     received = _poll(client, _log_path(url), b"")
     _errored(run_id, None)
     assert _poll(client, _log_path(url), received) == b"\x02Initializing...\nError: bad\n\x03"
+
+
+@pytest.mark.usefixtures("runner_log_group")
+def test_a_cancelled_apply_ends_with_what_it_logged_after_its_live_log_stopped(
+    auth_client: TestClient, client: TestClient, awaiting_confirmation: dict[str, Any]
+) -> None:
+    """Cancelling revokes the runner's token, so the rest of the apply is only in CloudWatch."""
+    run_id = awaiting_confirmation["run_id"]
+    assert auth_client.post(f"{API}/runs/{run_id}/actions/apply", content=b"{}").status_code == 202
+    _store_live_log(run_id, "Creating...\n", "apply")
+    url = auth_client.get(f"{API}/applies/{tfe_runs.apply_id(run_id)}").json()["data"]["attributes"]["log-read-url"]
+    received = _poll(client, _log_path(url), b"")
+    preamble = b"\x02" + tfe_runs.APPLY_LOG_PREAMBLE.encode()
+    assert received == preamble + b"Creating...\n"
+
+    write_events(run_id, "apply", ["Creating...", "Interrupt received.", "Apply cancelled."])
+    repositories.runs(get_settings()).update(
+        {"run_id": run_id},
+        update_expression="SET #status = :status",
+        expression_names={"#status": "status"},
+        expression_values={":status": "cancelled"},
+    )
+    received = _poll(client, _log_path(url), received)
+    assert received == preamble + b"Creating...\nInterrupt received.\nApply cancelled.\n\x03"
 
 
 @pytest.mark.usefixtures("runner_log_group")
