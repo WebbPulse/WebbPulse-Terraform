@@ -7,18 +7,6 @@ module "registry" {
   keep_last_tagged_images = 3
 
   repositories = {
-    workspaces = {
-      force_delete = true
-    }
-    runs = {
-      force_delete = true
-    }
-    github = {
-      force_delete = true
-    }
-    registry = {
-      force_delete = true
-    }
     runner = {
       image_tag_mutability = "MUTABLE"
     }
