@@ -2,7 +2,7 @@ module "access_gate" {
   count = local.access_gate_count
 
   source  = "terraform.webbpulse.com/WebbPulse/platform-modules/aws//modules/staging-access-gate"
-  version = "2.95.2"
+  version = "2.104.0"
 
   name          = local.access_gate_name
   cookie_domain = local.host
@@ -10,6 +10,8 @@ module "access_gate" {
   session_hours = 168
 
   mfa_configuration = "ON"
+
+  origin_verify_version = var.environment == "production" ? 1 : 2
 
   allowed_emails = local.access_gate_users
 

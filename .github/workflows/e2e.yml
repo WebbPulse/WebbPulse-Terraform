@@ -54,6 +54,7 @@ jobs:
       deploy-workflows: "Deploy Backend, Deploy Frontend, Deploy Runner"
       working-directory: backend
       install-command: uv sync --locked --group e2e
+      pre-suite-command: printf '%s\n' "E2E_BROWSER_ARTIFACTS_DIR=$RUNNER_TEMP/e2e-browser-artifacts" >> "$GITHUB_ENV"
       pytest-args: "--no-cov -n auto --dist loadgroup"
       codeartifact-domain: webbpulse
       terraform-workspaces: WebbPulse-Terraform-staging
@@ -75,6 +76,7 @@ jobs:
       deploy-workflows: "Deploy Backend, Deploy Frontend, Deploy Runner"
       working-directory: backend
       install-command: uv sync --locked --group e2e
+      pre-suite-command: printf '%s\n' "E2E_BROWSER_ARTIFACTS_DIR=$RUNNER_TEMP/e2e-browser-artifacts" >> "$GITHUB_ENV"
       pytest-args: "--no-cov"
       codeartifact-domain: webbpulse
       terraform-workspaces: WebbPulse-Terraform

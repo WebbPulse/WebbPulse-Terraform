@@ -16,8 +16,9 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Path, Query, Request, status
 from webbpulse.identity.claims import AuthorizerClaims
+from webbpulse.identity.scopes import claims_scopes
 
-from app.common import audit
+from app.common import audit, provenance
 from app.common.core.auth import (
     RUNS_APPLY,
     RUNS_READ,
@@ -78,6 +79,9 @@ def _conflict(message: str, *, error_code: str | None = None) -> HTTPException:
     return HTTPException(status_code=status.HTTP_409_CONFLICT, detail=detail)
 
 
+AUTO_APPLY_NOT_PERMITTED_CODE = "AUTO_APPLY_NOT_PERMITTED"
+"""The code a create carries when it asks to auto-apply and its caller lacks `runs:apply`."""
+
 RUN_ROLE_MISSING_CODE = "RUN_ROLE_MISSING"
 """The code a caller matches on to send a person to the workspace's run role setup."""
 
@@ -119,6 +123,7 @@ WORKSPACE_BUSY_CODE = "WORKSPACE_BUSY"
     dependencies=[Depends(scopes(RUNS_WRITE))],
 )
 def create_run(
+    request: Request,
     payload: RunCreate,
     current: Annotated[AuthorizerClaims, Depends(claims)],
 ) -> dict[str, Any]:
@@ -139,14 +144,29 @@ def create_run(
     that is speculative or came from a pull request or an untracked branch, is a 422
     carrying `CONFIG_VERSION_PLAN_ONLY`.
 
-    The actor is taken from the verified claims here, because this request is the
-    only moment the triggering principal is known.
+    `auto_apply` overrides the workspace's setting for this run. True needs `runs:apply`,
+    since it is a confirmation made up front, and is otherwise a 403 carrying
+    `AUTO_APPLY_NOT_PERMITTED`. A caller without that scope who leaves it out on a workspace
+    that auto-applies gets a run that waits for a confirmation.
+
+    The actor and the credential's id are taken from the verified request here,
+    because this request is the only moment the triggering principal is known.
     """
     try:
-        created = service.create_run(payload.model_dump(), actor=actor_from_claims(current))
+        created = service.create_run(
+            payload.model_dump(),
+            actor=actor_from_claims(current),
+            created_by=provenance.from_request(request, current),
+            may_apply=RUNS_APPLY in claims_scopes(current),
+        )
     except workspace_reads.WorkspaceNotFoundError as error:
         msg = "No such workspace."
         raise _not_found(msg) from error
+    except service.AutoApplyNotPermittedError as error:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={"message": str(error), "error_code": AUTO_APPLY_NOT_PERMITTED_CODE},
+        ) from error
     except workspace_reads.RunRoleMissingError as error:
         msg = "This workspace has no run role ARN yet, so a run has nothing to assume."
         raise _conflict(
@@ -261,7 +281,12 @@ def confirm_run(
     """
     comment = payload.comment if payload is not None else ""
     try:
-        confirmed = service.confirm_run(run_id, actor=actor_from_claims(current), comment=comment)
+        confirmed = service.confirm_run(
+            run_id,
+            actor=actor_from_claims(current),
+            comment=comment,
+            moved_by=provenance.from_request(request, current),
+        )
     except service.RunNotFoundError as error:
         msg = "No such run."
         raise _not_found(msg) from error
@@ -286,10 +311,17 @@ def confirm_run(
     response_model=Run,
     dependencies=[Depends(scopes(RUNS_WRITE))],
 )
-def cancel_run(run_id: str = RunId) -> dict[str, Any]:
-    """Cancel a run, stopping its execution if one is running."""
+def cancel_run(
+    request: Request,
+    *,
+    run_id: str = RunId,
+    current: Annotated[AuthorizerClaims, Depends(claims)],
+) -> dict[str, Any]:
+    """Cancel a run, stopping its execution if one is running, and record who cancelled it."""
     try:
-        return service.render_run(service.cancel_run(run_id))
+        return service.render_run(
+            service.cancel_run(run_id, moved_by=provenance.from_request(request, current)),
+        )
     except service.RunNotFoundError as error:
         msg = "No such run."
         raise _not_found(msg) from error
@@ -316,7 +348,12 @@ def discard_run(
     """
     comment = payload.comment if payload is not None else ""
     try:
-        discarded = service.discard_run(run_id, actor=actor_from_claims(current), comment=comment)
+        discarded = service.discard_run(
+            run_id,
+            actor=actor_from_claims(current),
+            comment=comment,
+            moved_by=provenance.from_request(request, current),
+        )
     except service.RunNotFoundError as error:
         msg = "No such run."
         raise _not_found(msg) from error

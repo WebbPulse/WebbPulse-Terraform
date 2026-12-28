@@ -289,7 +289,7 @@ class BackendConfig(BaseModel):
     credentials: VendedCredentials
 
 
-ArtifactKind = Literal["plan", "plan_json", "log", "outputs_json", "workdir"]
+ArtifactKind = Literal["plan", "plan_json", "log", "outputs_json", "workdir", "policy_results"]
 """The objects a phase uploads, named as the artifact upload route names them."""
 
 
@@ -333,6 +333,39 @@ class SensitiveVariables(BaseModel):
 
     terraform: frozenset[str] = frozenset()
     env: frozenset[str] = frozenset()
+
+
+EnforcementLevel = Literal["advisory", "soft-mandatory", "hard-mandatory"]
+"""What a failing policy does to the run: nothing, wait for an override, or stop it."""
+
+
+class BundlePolicy(BaseModel):
+    """One policy of an attached set."""
+
+    model_config = ConfigDict(frozen=True)
+
+    name: str
+    query: str
+    enforcement_level: EnforcementLevel
+
+
+class BundlePolicySet(BaseModel):
+    """One policy set the plan is evaluated against."""
+
+    model_config = ConfigDict(frozen=True)
+
+    policy_set_id: str
+    name: str
+    overridable: bool = False
+    policies: list[BundlePolicy] = Field(default_factory=list[BundlePolicy])
+    policies_path: str = ""
+    """The directory in the bundle holding the policies, empty for its root."""
+    policy_tool_version: str = ""
+    """The OPA version the set asks for. The runner evaluates with the one it ships."""
+    source_url: str | None = None
+    """A presigned GET of the bundle, pinned to one S3 version, or None when it has none."""
+    unavailable_reason: str = ""
+    """Why there is no `source_url`."""
 
 
 class Bundle(BaseModel):
@@ -396,6 +429,9 @@ class Bundle(BaseModel):
     """Google and Azure identity tokens for this phase, absent unless the workspace asks for them."""
     api: ApiCredentials | None = None
     """The run's control plane API token, absent unless the workspace grants its runs scopes."""
+    policy_sets: list[BundlePolicySet] = Field(default_factory=list[BundlePolicySet])
+    """The policy sets the plan is evaluated against. Empty when none is attached, for an
+    apply, and from a control plane that predates them, and then nothing is evaluated."""
 
     def init_environment(self) -> dict[str, str]:
         """The variables `init` alone adds to the engine's environment."""

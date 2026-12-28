@@ -9,7 +9,8 @@ CLI decide the run is not confirmable and exit.
 
 Log URLs are what HCP calls archivist URLs: go-tfe fetches them with no
 Authorization header and rewrites their query to `limit` and `offset` on every
-read, so the credential is an HMAC in the path, valid for a whole phase.
+read, so the credential is an HMAC in the path. It reads while its phase runs and stops
+shortly after the phase ends.
 """
 
 from __future__ import annotations
@@ -19,6 +20,7 @@ import hashlib
 import hmac
 import time
 from collections.abc import Iterable, Mapping
+from datetime import datetime
 from typing import TYPE_CHECKING, Any, Final, Literal
 
 from botocore.exceptions import ClientError
@@ -26,6 +28,7 @@ from botocore.exceptions import ClientError
 from app.common.core import variable_cipher
 from app.common.core.auth import RUNS_APPLY, RUNS_WRITE
 from app.common.tfe.jsonapi import linkage, resource, timestamp
+from app.common.workspaces import reads as workspace_reads
 
 from . import service
 
@@ -41,8 +44,16 @@ ETX: Final = b"\x03"
 """The byte that ends a log, sent only once its phase is over."""
 
 LOG_URL_TTL_SECONDS: Final = 12 * 3600
-"""How long a log URL reads. The CLI fetches it once and streams from it for the whole
-phase, so it outlives the longest apply plus its wait in the queue."""
+"""The longest a log URL can read, whatever its phase does. The CLI fetches it once and
+streams from it for the whole phase, so it outlives the longest apply plus its wait in
+the queue. `log_token_in_window` closes it sooner, once the phase is over."""
+
+LOG_URL_FINISHED_TTL_SECONDS: Final = 15 * 60
+"""How long a log URL issued after its phase ended reads."""
+
+LOG_URL_GRACE_SECONDS: Final = 2 * 60
+"""How long after its phase ends a log URL issued before then still reads, so the CLI can
+fetch the last of the log and its end marker."""
 
 LOG_KEY_PURPOSE: Final = "tfe-log-read"
 """The HKDF purpose of the key that signs log URLs."""
@@ -72,6 +83,36 @@ RunOperation = Literal["plan_and_apply", "plan_only", "save_plan", "refresh_only
 
 CANCELABLE: Final = frozenset({"pending", "planning", "planned", "applying"})
 """Statuses HCP offers a cancel in; a plan awaiting a decision is discarded instead."""
+
+
+def default_config_version_id(workspace_id: str) -> str | None:
+    """The configuration version a run that names none uses: the workspace's latest that may apply.
+
+    `service.apply_refusal` decides which may, so a speculative version, a pull
+    request's, another branch's or repository's, and an upload to a workspace bound to a
+    repository are all passed over. The empty starter Quick setup writes to verify a role
+    is passed over too, since applying it would destroy whatever the state holds.
+
+    Args:
+        workspace_id: The workspace the run is for.
+
+    Returns:
+        The configuration version's id, or `None` when the workspace has none to use.
+
+    Raises:
+        WorkspaceNotFoundError: No workspace with this id.
+    """
+    workspace = workspace_reads.get_workspace(workspace_id)
+
+    def usable(config_version: Mapping[str, Any]) -> bool:
+        """Whether an apply-capable run may use this version and somebody wrote it."""
+        return (
+            config_version.get("source") != workspace_reads.CONFIG_SOURCE_AWS_CONNECT
+            and service.apply_refusal(config_version, workspace) is None
+        )
+
+    latest = workspace_reads.latest_config_version(workspace_id, accepts=usable)
+    return None if latest is None else str(latest["config_version_id"])
 
 
 def plan_id(run_id: str) -> str:
@@ -287,7 +328,20 @@ def log_token(phase_identifier: str, settings: Settings, *, now: float | None = 
 
 
 def verify_log_token(phase_identifier: str, token: str, settings: Settings, *, now: float | None = None) -> bool:
-    """Whether a path token reads this phase's log now."""
+    """Whether a path token was signed for this phase and is within `LOG_URL_TTL_SECONDS`.
+
+    This needs no stored run, so a forged token costs no read. A token that passes must
+    also pass `log_token_in_window`, which holds it to the phase's own lifetime.
+
+    Args:
+        phase_identifier: The `plan-` or `apply-` id in the path.
+        token: The path token.
+        settings: The settings holding the signing key.
+        now: The current Unix time, for the suite.
+
+    Returns:
+        Whether the signature matches and the token has not expired.
+    """
     expires_text, _, signature = token.partition(".")
     if not expires_text.isdigit() or not signature:
         return False
@@ -299,6 +353,60 @@ def verify_log_token(phase_identifier: str, token: str, settings: Settings, *, n
     except variable_cipher.MasterKeyUnavailableError:
         return False
     return hmac.compare_digest(expected, signature)
+
+
+def _phase_ended_at(run: Mapping[str, Any], phase: Phase, settings: Settings) -> float | None:
+    """When a phase that is over ended, as a Unix time.
+
+    An apply ends with its run. A plan can end long before its run does, and no field
+    of the run says when, so its end is when the runner uploaded its transcript, the
+    last thing it does before reporting the plan. A plan that left no transcript failed
+    or was cancelled, which ended its run too.
+
+    Args:
+        run: The stored run, whose `phase` is over.
+        phase: The phase to date.
+        settings: The settings naming the artifacts bucket.
+
+    Returns:
+        The end time, or None for a run the state machine ended moments ago, which has
+        no `finished_at` until its stream record is settled.
+    """
+    if phase == "plan" and (uploaded := _transcript_uploaded_at(str(run["run_id"]), phase, settings)) is not None:
+        return uploaded
+    ended = run.get("finished_at")
+    if not ended and str(run.get("status", "")) not in TERMINAL:
+        ended = run.get("updated_at")
+    return datetime.fromisoformat(str(ended)).timestamp() if ended else None
+
+
+def log_token_in_window(
+    token: str, run: Mapping[str, Any], phase: Phase, settings: Settings, *, now: float | None = None
+) -> bool:
+    """Whether a token `verify_log_token` accepted may still read, given where its phase is.
+
+    A token reads for as long as its phase is waiting or running. Once the phase is over,
+    a token issued before the end reads for `LOG_URL_GRACE_SECONDS` more, and one issued
+    after it, to read a finished log, for `LOG_URL_FINISHED_TTL_SECONDS` from its issue.
+
+    Args:
+        token: A path token whose signature has been verified.
+        run: The stored run the token's phase belongs to.
+        phase: The phase the token was signed for.
+        settings: The settings naming the artifacts bucket.
+        now: The current Unix time, for the suite.
+
+    Returns:
+        Whether the token reads the phase's log now.
+    """
+    if not phase_done(run, phase):
+        return True
+    ended = _phase_ended_at(run, phase, settings)
+    if ended is None:
+        return True
+    issued = int(token.partition(".")[0]) - LOG_URL_TTL_SECONDS
+    deadline = issued + LOG_URL_FINISHED_TTL_SECONDS if issued >= ended else ended + LOG_URL_GRACE_SECONDS
+    return (now if now is not None else time.time()) <= deadline
 
 
 def _cloudwatch_text(run_id: str, phase: Phase, settings: Settings) -> str:
@@ -329,6 +437,22 @@ def _transcript(run_id: str, phase: Phase, settings: Settings) -> str | None:
             return None
         raise
     return response["Body"].read().decode("utf-8", errors="replace")
+
+
+def _transcript_uploaded_at(run_id: str, phase: Phase, settings: Settings) -> float | None:
+    """When the runner uploaded the phase's transcript, as a Unix time, or None without one."""
+    if not settings.ARTIFACTS_BUCKET:
+        return None
+
+    try:
+        head = service._s3(settings).head_object(  # noqa: SLF001
+            Bucket=settings.ARTIFACTS_BUCKET, Key=service.log_key(run_id, phase)
+        )
+    except ClientError as error:
+        if error.response.get("Error", {}).get("Code") in ("NoSuchKey", "NotFound", "404"):
+            return None
+        raise
+    return head["LastModified"].timestamp()
 
 
 def failure_summary(run: Mapping[str, Any], phase: Phase) -> str | None:

@@ -197,6 +197,7 @@ def test_a_changed_watched_output_queues_a_run_on_the_tracked_branch_head(auth_c
         "token_id": UPSTREAM_RUN,
         "surface": "system",
     }
+    assert run["created_by"] == version["created_by"]
     key = config_key(downstream["workspace_id"], run["config_version_id"])
     assert boto3.client("s3", region_name=REGION).head_object(Bucket=ARTIFACTS_BUCKET, Key=key)["ContentLength"] > 0
 

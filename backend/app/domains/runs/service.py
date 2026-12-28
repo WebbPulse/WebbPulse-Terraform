@@ -5,8 +5,8 @@ Two rules drive most of this module.
 Runs that can apply are serial on their workspace. A create either starts a state
 machine execution or, when that workspace already has an applying run in flight,
 stores the new run `pending` with `queued_behind` set and starts nothing. The run
-ahead of it starts it when it finishes, which is the only place a queued run is
-promoted. A plan only run is speculative, as on HCP Terraform: it reads state
+ahead of it starts it when it finishes, and `dispatch_sweep` starts one that promotion
+missed. A plan only run is speculative, as on HCP Terraform: it reads state
 without the lock and never blocks an applying run. By default it never queues
 either, so only the semaphore limits it. A workspace that sets
 `max_concurrent_speculative_plans` caps how many execute at once through a slot
@@ -35,21 +35,25 @@ import contextlib
 import json
 import logging
 import re
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from datetime import timedelta
 from typing import TYPE_CHECKING, Any, Final
 
 import boto3
 from boto3.dynamodb.conditions import Attr, Key
-from botocore.exceptions import ClientError
+from botocore.exceptions import BotoCoreError, ClientError
 from webbpulse.dynamodb import ConditionFailed, Repository, new_ulid, now_iso
 from webbpulse.pagination import iter_all
 from webbpulse.storage import presigned_get, presigned_put
 
+from app.common import provenance
 from app.common.composition.settings import Settings, get_settings
 from app.common.core.auth import revoke_run_key
 from app.common.db import repositories
 from app.common.db.tables import RUNS_BY_RECENCY_INDEX, RUNS_BY_WORKSPACE_INDEX, RUNS_COLLECTION, SEMAPHORE_RUN_ID
+from app.common.policies import results as policy_results
+from app.common.policies.run_policies import bundle_policy_sets
+from app.common.policies.sets import effective_policy_sets
 from app.common.runs import session_policy
 from app.common.runs.workspace_runs import TERMINAL_RUN_STATUSES
 from app.common.workspaces import aws_connect, run_role_check
@@ -145,6 +149,10 @@ AUTO_APPLY_EVENT: Final = "runs.run.auto_applied"
 AUTO_APPLY_OVERRIDE_ATTRIBUTE: Final = "auto_apply_override"
 """Set on a run whose creator chose `auto_apply` itself, so the workspace setting no longer decides."""
 
+AUTO_APPLY_AUTHORIZED_ATTRIBUTE: Final = "auto_apply_authorized"
+"""Whether the run's creator held the power to apply, recorded at create. A run whose creator did not
+never applies on its own, whatever its workspace's setting is then or later."""
+
 AUTO_APPLY_SOURCES: Final = frozenset({"api", "vcs_push"})
 """The sources whose runs may auto-apply. A pull request plan and a Quick setup
 verification are plan only by nature and never apply."""
@@ -190,6 +198,7 @@ rather than failing the call that was meant to fail the run."""
 LOG_CONTENT_TYPE: Final = "text/plain"
 MAX_LOG_BYTES: Final = 50_000_000
 MAX_OUTPUTS_BYTES: Final = 10_000_000
+MAX_POLICY_RESULTS_BYTES: Final = 10_000_000
 WORKDIR_CONTENT_TYPE: Final = "application/gzip"
 """A phase transcript is text, so fifty megabytes is far past any real run and
 still small enough that a signed URL cannot be used to park a large object."""
@@ -224,6 +233,10 @@ class ConfigVersionPlanOnlyError(Exception):
 
     The message says why, in words a person can act on.
     """
+
+
+class AutoApplyNotPermittedError(Exception):
+    """The caller asked for a run that applies on its own without holding the power to apply."""
 
 
 class RunNotConfirmableError(Exception):
@@ -273,6 +286,11 @@ def plan_json_key(run_id: str) -> str:
 def outputs_key(run_id: str) -> str:
     """The applied outputs key for one run, written once its apply succeeds."""
     return f"runs/{run_id}/outputs.json"
+
+
+def policy_results_key(run_id: str) -> str:
+    """The key of what the attached policy sets made of one run's plan."""
+    return f"runs/{run_id}/policy-results.json"
 
 
 def log_key(run_id: str, phase: Phase) -> str:
@@ -501,22 +519,56 @@ def active_run(
     it is choosing between are themselves `pending`.
     """
     resolved = settings or get_settings()
+    for run in _slot_holders(workspace_id, settings=resolved):
+        if str(run.get("status", "")) in statuses:
+            return run
+    return None
+
+
+def _holds_slot(run: Mapping[str, Any]) -> bool:
+    """Whether a run occupies its workspace's one applying slot, waiting for it included.
+
+    Args:
+        run: A row read from the runs table.
+
+    Returns:
+        True for a run that can apply, has not ended and is not a parked saved plan.
+    """
+    return (
+        str(run.get("status", "")) in ACTIVE_STATUSES and not is_plan_only(dict(run)) and not is_parked_saved_plan(run)
+    )
+
+
+def _slot_holders(workspace_id: str, *, settings: Settings) -> Iterator[dict[str, Any]]:
+    """The runs holding or queued for the workspace's applying slot, newest first.
+
+    The index is eventually consistent, so it can still show a run that ended a moment
+    ago as executing. Trusting it there would skip the promotion that ending owes the
+    queue, and nothing else would start the queued run. Each match is therefore read
+    again strongly and dropped when it no longer holds the slot. A terminal status is
+    final, so a row the index already shows ended needs no second read.
+
+    Args:
+        workspace_id: The workspace whose runs to read.
+        settings: The settings the reads use.
+
+    Yields:
+        Each run's current row.
+    """
     for item in iter_all(
-        _runs(resolved).query_pages(
+        _runs(settings).query_pages(
             Key("workspace_id").eq(workspace_id),
             index_name=RUNS_BY_WORKSPACE_INDEX,
             ascending=False,
         ),
         reason="lookup-without-index",
     ):
-        if (
-            _is_run_row(item)
-            and str(item.get("status", "")) in statuses
-            and not is_plan_only(item)
-            and not is_parked_saved_plan(item)
-        ):
-            return item
-    return None
+        if not _is_run_row(item) or not _holds_slot(item):
+            continue
+        with contextlib.suppress(RunNotFoundError):
+            current = get_run(str(item["run_id"]), consistent=True, settings=settings)
+            if _holds_slot(current):
+                yield current
 
 
 def _queued_runs(workspace_id: str, *, settings: Settings) -> list[dict[str, Any]]:
@@ -543,6 +595,8 @@ def create_run(  # noqa: PLR0913, C901
     source: str = "api",
     vcs: Mapping[str, Any] | None = None,
     triggered_by: Mapping[str, Any] | None = None,
+    created_by: provenance.Provenance | None = None,
+    may_apply: bool = False,
     settings: Settings | None = None,
 ) -> dict[str, Any]:
     """Create a run, starting it or queueing it behind the workspace's active one.
@@ -576,10 +630,16 @@ def create_run(  # noqa: PLR0913, C901
         source: What started the run, `api`, `vcs_push`, `vcs_pr` or `run_trigger`.
         vcs: The commit a VCS run came from, stored as the run's `vcs` block.
         triggered_by: For a `run_trigger` run, the upstream applies that queued it, by upstream run id.
+        created_by: The principal and credential id that created the run, stored as `created_by`.
+            Only ids are kept, never a secret or anything derived from one.
+        may_apply: Whether the creator may apply: a request's caller holding `runs:apply`, or a
+            signed push to the tracked branch. Without it the run never applies on its own, so
+            a workspace that auto-applies leaves it waiting for a confirmation.
         settings: Overrides the resolved settings, for the suite.
 
     Raises:
         WorkspaceNotFoundError: No such workspace.
+        AutoApplyNotPermittedError: The payload asks to auto-apply and `may_apply` is false.
         RunRoleMissingError: The workspace has no run role, so nothing could be assumed.
         PendingRunRoleMissingError: A run role check on a workspace with no staged role.
         ConfigVersionNotFoundError: No such config version on that workspace.
@@ -595,6 +655,7 @@ def create_run(  # noqa: PLR0913, C901
     role_check = bool(payload.get("run_role_check", False))
     options = {} if role_check else run_options.parse(payload)
     workspace = workspace_reads.get_workspace(workspace_id, settings=resolved)
+    auto_apply = _authorized_auto_apply(payload, workspace, may_apply=may_apply)
     role_arn = str(workspace.get("pending_run_role_arn" if role_check else "run_role_arn", "") or "")
     if not role_arn and role_check:
         raise PendingRunRoleMissingError(workspace_id)
@@ -623,11 +684,12 @@ def create_run(  # noqa: PLR0913, C901
         "collection": RUNS_COLLECTION,
         "status": "pending",
         "plan_only": plan_only,
-        "auto_apply": _requested_auto_apply(payload, workspace)
+        "auto_apply": auto_apply
         and not plan_only
         and not save_plan
         and not role_check
         and source in AUTO_APPLY_SOURCES,
+        AUTO_APPLY_AUTHORIZED_ATTRIBUTE: may_apply,
         "is_destroy": not role_check and bool(payload.get("is_destroy", False)),
         "message": str(payload.get("message", "")),
         "run_role_arn": role_arn,
@@ -654,14 +716,112 @@ def create_run(  # noqa: PLR0913, C901
     item.update(
         {name: dict(value) for name, value in (("actor", actor), ("triggered_by", triggered_by)) if value is not None}
     )
+    if created_by is not None:
+        item[provenance.PROVENANCE_FIELD] = dict(created_by)
     if blocking is not None:
         item["queued_behind"] = str(blocking["run_id"])
 
     _runs(resolved).put(item, condition=Attr("run_id").not_exists())
 
     if blocking is not None:
-        return item
+        return _start_if_unblocked(item, str(blocking["run_id"]), settings=resolved)
     return _start_or_queue_speculative(item, cap, settings=resolved)
+
+
+def _start_if_unblocked(item: dict[str, Any], blocking_id: str, *, settings: Settings) -> dict[str, Any]:
+    """Dispatch a run just stored as queued when the run it queued behind has already ended.
+
+    The blocker can end between the check that found it and the put that stored this
+    run. Its ending then promoted a queue this run was not in yet, and no later ending
+    would start it. Reading the blocker again after the put closes that gap: an ending
+    before this read is seen here, and one after it finds this run in the queue.
+
+    Args:
+        item: The run as it was stored, with `queued_behind` set.
+        blocking_id: The run it was queued behind.
+        settings: The settings the reads and writes use.
+
+    Returns:
+        The stored run, started when nothing is ahead of it any more.
+    """
+    try:
+        if _holds_slot(get_run(blocking_id, consistent=True, settings=settings)):
+            return item
+    except RunNotFoundError:
+        pass
+    return dispatch_pending_run(str(item["run_id"]), settings=settings)
+
+
+def dispatch_pending_run(run_id: str, *, settings: Settings | None = None) -> dict[str, Any]:
+    """Start a pending run unless something is legitimately ahead of it.
+
+    Safe to call on any run at any time. One that already left `pending` is returned
+    untouched, and one that still has to wait keeps waiting. A run that can apply waits
+    for any executing applying run and for every older pending one, and its
+    `queued_behind` is refreshed to name the run it is really behind. A plan only run
+    waits only when its workspace's speculative cap has no slot left.
+
+    Args:
+        run_id: The run to dispatch.
+        settings: Overrides the resolved settings, for the suite.
+
+    Returns:
+        The run as it now stands, still `pending` when it has to wait.
+
+    Raises:
+        RunNotFoundError: No such run.
+        ClientError: Step Functions refused the start.
+    """
+    resolved = settings or get_settings()
+    run = get_run(run_id, consistent=True, settings=resolved)
+    if str(run.get("status", "")) != "pending":
+        return run
+    workspace_id = str(run["workspace_id"])
+    if is_plan_only(run):
+        return _dispatch_speculative(run, settings=resolved)
+    ahead = next(
+        (
+            str(other["run_id"])
+            for other in _slot_holders(workspace_id, settings=resolved)
+            if str(other["run_id"]) != run_id
+            and (str(other["status"]) in EXECUTING_STATUSES or str(other["run_id"]) < run_id)
+        ),
+        None,
+    )
+    if ahead is None:
+        return start_run(run_id, settings=resolved)
+    if run.get("queued_behind") != ahead:
+        with contextlib.suppress(RunNotFoundError):
+            return _update_run(
+                run_id, {"queued_behind": ahead}, settings=resolved, expected_statuses=frozenset({"pending"})
+            )
+        return get_run(run_id, consistent=True, settings=resolved)
+    return run
+
+
+def _dispatch_speculative(run: dict[str, Any], *, settings: Settings) -> dict[str, Any]:
+    """Start a pending plan only run when its workspace's speculative cap allows one more.
+
+    Args:
+        run: The pending run's current row.
+        settings: The settings the reads and writes use.
+
+    Returns:
+        The run as it now stands, still `pending` when no slot is free.
+    """
+    workspace_id = str(run["workspace_id"])
+    run_id = str(run["run_id"])
+    cap = _current_speculative_cap(workspace_id, settings=settings)
+    if cap is None:
+        return start_run(run_id, settings=settings)
+    _prune_speculative_slots(workspace_id, settings=settings)
+    if not _acquire_speculative_slot(workspace_id, run_id, cap, settings=settings):
+        return run
+    try:
+        return start_run(run_id, settings=settings)
+    except Exception:
+        release_speculative_slot(workspace_id, run_id, settings=settings)
+        raise
 
 
 def _start_or_queue_speculative(item: dict[str, Any], cap: int | None, *, settings: Settings) -> dict[str, Any]:
@@ -863,6 +1023,47 @@ def _requested_auto_apply(payload: Mapping[str, Any], workspace: Mapping[str, An
     return bool(workspace.get("auto_apply", False))
 
 
+def _authorized_auto_apply(payload: Mapping[str, Any], workspace: Mapping[str, Any], *, may_apply: bool) -> bool:
+    """Whether the run applies on its own, once its creator's power to apply is counted.
+
+    Args:
+        payload: The create body.
+        workspace: The workspace the run is for.
+        may_apply: Whether the creator may apply.
+
+    Returns:
+        The request's choice or else the workspace's setting, and always false for a creator
+        who may not apply.
+
+    Raises:
+        AutoApplyNotPermittedError: The payload itself asks to auto-apply and the creator may not apply.
+    """
+    if not _requested_auto_apply(payload, workspace):
+        return False
+    if not may_apply and payload.get("auto_apply") is True:
+        msg = "Auto-approving a run needs the runs:apply scope."
+        raise AutoApplyNotPermittedError(msg)
+    return may_apply
+
+
+def _creator_could_apply(run: Mapping[str, Any]) -> bool:
+    """Whether the run's creator held the power to apply when they created it.
+
+    A run stored before this was recorded counts only when a push created it, since no
+    request can create one of those. Any other such run waits for a person.
+
+    Args:
+        run: The stored run row.
+
+    Returns:
+        Whether the run may be applied on its creator's authority.
+    """
+    recorded = run.get(AUTO_APPLY_AUTHORIZED_ATTRIBUTE)
+    if recorded is None:
+        return str(run.get("source", "api")) == "vcs_push"
+    return bool(recorded)
+
+
 def start_run(run_id: str, *, settings: Settings | None = None) -> dict[str, Any]:
     """Start this run's execution and move it to `planning`.
 
@@ -882,10 +1083,15 @@ def start_run(run_id: str, *, settings: Settings | None = None) -> dict[str, Any
 
     The read is strongly consistent because `create_run` calls this straight
     after its put, which an eventually consistent read can miss.
+
+    Only a `pending` run starts, and the write that moves it to `planning` is
+    conditional on that too. The run can be cancelled, or its execution can fail and
+    mark it errored, between the read and the write. Writing `planning` over that
+    ending would leave a run that never ends and holds its workspace's queue.
     """
     resolved = settings or get_settings()
     run = get_run(run_id, consistent=True, settings=resolved)
-    if run.get("execution_arn"):
+    if run.get("execution_arn") or str(run.get("status", "")) != "pending":
         return run
 
     execution_arn = ""
@@ -904,16 +1110,46 @@ def start_run(run_id: str, *, settings: Settings | None = None) -> dict[str, Any
         )
         execution_arn = str(started.get("executionArn", ""))
 
-    return _update_run(
-        run_id,
-        {
-            "status": "planning",
-            "started_at": now_iso(),
-            "execution_arn": execution_arn,
-            "queued_behind": None,
-        },
-        settings=resolved,
-    )
+    try:
+        return _update_run(
+            run_id,
+            {
+                "status": "planning",
+                "started_at": now_iso(),
+                "execution_arn": execution_arn,
+                "queued_behind": None,
+            },
+            settings=resolved,
+            expected_statuses=frozenset({"pending"}),
+        )
+    except RunNotFoundError:
+        return _start_overtaken(run_id, execution_arn, settings=resolved)
+
+
+def _start_overtaken(run_id: str, execution_arn: str, *, settings: Settings) -> dict[str, Any]:
+    """Settle a start whose run left `pending` before the start was recorded.
+
+    A concurrent start used the same execution name, so it reached the same execution
+    and there is nothing to undo. A cancel saw no execution to stop, so the one just
+    started is stopped here and any semaphore slot it took is released.
+
+    Args:
+        run_id: The run that was being started.
+        execution_arn: The execution the start returned, empty when none is configured.
+        settings: The settings the calls use.
+
+    Returns:
+        The run as it now stands.
+    """
+    current = get_run(run_id, consistent=True, settings=settings)
+    if execution_arn and str(current.get("status", "")) == "cancelled" and not current.get("execution_arn"):
+        _stepfunctions(settings).stop_execution(
+            executionArn=execution_arn,
+            error="RunCancelled",
+            cause=f"{run_id} was cancelled while it was starting.",
+        )
+        release_semaphore(run_id, settings=settings)
+    return current
 
 
 def _update_run(
@@ -1077,6 +1313,21 @@ def list_all_runs(
     return items, None if last is None else str(last["run_id"])
 
 
+def _moved_by(status: str, who: provenance.Provenance | None) -> dict[str, Any]:
+    """The `status_moved_by` change for a status move a signed-in request made, empty for none.
+
+    Args:
+        status: The status the request moves the run to.
+        who: The request's provenance, or `None` when no request made the move.
+
+    Returns:
+        The attribute to write in the same update as the status, or nothing.
+    """
+    if who is None:
+        return {}
+    return {provenance.MOVED_BY_FIELD: dict(provenance.moved_by(status, who))}
+
+
 def decision(action: str, actor: Mapping[str, Any] | None, comment: str) -> dict[str, Any]:
     """The record of who confirmed or discarded a run, when, and what they said.
 
@@ -1096,6 +1347,7 @@ def confirm_run(
     *,
     actor: Mapping[str, Any] | None = None,
     comment: str = "",
+    moved_by: provenance.Provenance | None = None,
     settings: Settings | None = None,
 ) -> dict[str, Any]:
     """Confirm a planned run, releasing the state machine's confirmation wait.
@@ -1112,6 +1364,9 @@ def confirm_run(
     The config version is checked again with `apply_refusal`, so a run created before
     that check existed, or whose workspace has since been bound to a repository or
     moved its tracked branch, never applies code that may only be planned.
+
+    `moved_by`, the confirming request's provenance, is stored as `status_moved_by`
+    in the same update, so the status change's audit event names the credential.
 
     Raises:
         RunNotFoundError: No such run.
@@ -1134,10 +1389,16 @@ def confirm_run(
         if active_run(str(run["workspace_id"]), statuses=EXECUTING_STATUSES, settings=resolved) is not None:
             raise WorkspaceBusyError(run_id)
 
+    changes: dict[str, Any] = {
+        "status": "applying",
+        "confirm_task_token": None,
+        "decision": decision("confirmed", actor, comment),
+    }
+    changes.update(_moved_by("applying", moved_by))
     try:
         updated = _update_run(
             run_id,
-            {"status": "applying", "confirm_task_token": None, "decision": decision("confirmed", actor, comment)},
+            changes,
             settings=resolved,
             expected_statuses=frozenset(CONFIRMABLE_STATUSES),
         )
@@ -1151,6 +1412,20 @@ def confirm_run(
     return updated
 
 
+def _destroys_resources(run: Mapping[str, Any]) -> bool:
+    """Whether applying the run would destroy anything.
+
+    Args:
+        run: The stored run, with the counts its plan reported.
+
+    Returns:
+        True for a destroy run, and for any run whose plan counted a destroy, which a
+        replacement does.
+    """
+    changes = run.get("changes") or {}
+    return bool(run.get("is_destroy", False)) or int(changes.get("destroy", 0) or 0) > 0
+
+
 def auto_apply_eligible(run: Mapping[str, Any], *, settings: Settings | None = None) -> bool:  # noqa: PLR0911
     """Whether the control plane may confirm this run itself.
 
@@ -1159,9 +1434,12 @@ def auto_apply_eligible(run: Mapping[str, Any], *, settings: Settings | None = N
     plan only, and must be waiting on a confirmation, which an errored plan never
     reaches. The workspace must still have auto-apply on, so turning it off stops a
     run that is planning now from applying, unless the run's creator chose
-    auto-apply itself, as `terraform apply -auto-approve` does.
+    auto-apply itself, as `terraform apply -auto-approve` does. A workspace with
+    `auto_apply_hold_destroys` on leaves a run that destroys anything for a person, with
+    the same exception. The run's creator must have held the power to apply, so no later
+    change to the run or its workspace turns `runs:write` into an apply.
     """
-    if not bool(run.get("auto_apply", False)):
+    if not bool(run.get("auto_apply", False)) or not _creator_could_apply(run):
         return False
     if bool(run.get("plan_only", False)) or bool(run.get("run_role_check", False)):
         return False
@@ -1174,6 +1452,8 @@ def auto_apply_eligible(run: Mapping[str, Any], *, settings: Settings | None = N
     try:
         workspace = workspace_reads.get_workspace(str(run["workspace_id"]), settings=settings or get_settings())
     except workspace_reads.WorkspaceNotFoundError:
+        return False
+    if bool(workspace.get("auto_apply_hold_destroys", False)) and _destroys_resources(run):
         return False
     return bool(workspace.get("auto_apply", False))
 
@@ -1242,8 +1522,16 @@ def auto_confirm_run(run_id: str, *, settings: Settings | None = None) -> dict[s
     return confirmed
 
 
-def cancel_run(run_id: str, *, settings: Settings | None = None) -> dict[str, Any]:
+def cancel_run(
+    run_id: str,
+    *,
+    moved_by: provenance.Provenance | None = None,
+    settings: Settings | None = None,
+) -> dict[str, Any]:
     """Cancel a run, stopping its execution if it has one.
+
+    `moved_by` is the cancelling request's provenance, stored as `status_moved_by`
+    with the ending. A consumer cancelling a superseded run passes none.
 
     A queued run has no execution, so cancelling it is a status write and a queue
     promotion. A running one is stopped and marked here rather than waiting for
@@ -1282,7 +1570,7 @@ def cancel_run(run_id: str, *, settings: Settings | None = None) -> dict[str, An
         _stop_runner_task(run, settings=resolved)
 
     release_semaphore(run_id, settings=resolved)
-    return finish_run(run_id, "cancelled", settings=resolved)
+    return finish_run(run_id, "cancelled", extra=_moved_by("cancelled", moved_by), settings=resolved)
 
 
 def discard_run(
@@ -1290,6 +1578,7 @@ def discard_run(
     *,
     actor: Mapping[str, Any] | None = None,
     comment: str = "",
+    moved_by: provenance.Provenance | None = None,
     settings: Settings | None = None,
 ) -> dict[str, Any]:
     """Discard a planned run, ending its execution through a task failure.
@@ -1306,6 +1595,8 @@ def discard_run(
     ahead of its `States.ALL` entry and routes it to a release that does not mark
     the run, so the discarded status written here survives. Any other failure on
     that wait, a confirmation nobody answered included, still reaches `MarkErrored`.
+
+    `moved_by`, the discarding request's provenance, is stored as `status_moved_by`.
 
     Raises:
         RunNotFoundError: No such run.
@@ -1324,7 +1615,8 @@ def discard_run(
             cause=f"Discarded through the API for {run_id}.",
         )
 
-    return finish_run(run_id, "discarded", extra={"decision": decision("discarded", actor, comment)}, settings=resolved)
+    extra = {"decision": decision("discarded", actor, comment), **_moved_by("discarded", moved_by)}
+    return finish_run(run_id, "discarded", extra=extra, settings=resolved)
 
 
 def state_identity(workspace_id: str, *, settings: Settings | None = None) -> dict[str, Any]:
@@ -1653,9 +1945,22 @@ def _promote_queue(workspace_id: str, *, settings: Settings) -> None:
     leaves a run `pending` with nothing left to start it.
     """
     _promote_speculative_queue(workspace_id, settings=settings)
-    applying = [str(run["run_id"]) for run in _queued_runs(workspace_id, settings=settings) if not is_plan_only(run)]
-    if applying and active_run(workspace_id, statuses=EXECUTING_STATUSES, settings=settings) is None:
-        _start_promoted(applying[0], workspace_id, settings=settings)
+    if not any(not is_plan_only(run) for run in _queued_runs(workspace_id, settings=settings)):
+        return
+    holders = list(_slot_holders(workspace_id, settings=settings))
+    if any(str(run["status"]) in EXECUTING_STATUSES for run in holders):
+        return
+    queued = [str(run["run_id"]) for run in holders if run.get("queued_behind")]
+    if queued:
+        _start_promoted(min(queued), workspace_id, settings=settings)
+
+
+def _current_speculative_cap(workspace_id: str, *, settings: Settings) -> int | None:
+    """The workspace's speculative plan cap as stored now, `None` when unset or the workspace is gone."""
+    try:
+        return speculative_cap(workspace_reads.get_workspace(workspace_id, settings=settings))
+    except workspace_reads.WorkspaceNotFoundError:
+        return None
 
 
 def _promote_speculative_queue(workspace_id: str, *, settings: Settings) -> None:
@@ -1668,10 +1973,7 @@ def _promote_speculative_queue(workspace_id: str, *, settings: Settings) -> None
     queued = [run for run in _queued_runs(workspace_id, settings=settings) if is_plan_only(run)]
     if not queued:
         return
-    try:
-        cap = speculative_cap(workspace_reads.get_workspace(workspace_id, settings=settings))
-    except workspace_reads.WorkspaceNotFoundError:
-        cap = None
+    cap = _current_speculative_cap(workspace_id, settings=settings)
     if cap is not None:
         _prune_speculative_slots(workspace_id, settings=settings)
     for run in queued:
@@ -1796,6 +2098,72 @@ def record_phase_result(
     return parked
 
 
+def _uploaded_policy_results(run_id: str, *, settings: Settings) -> bytes | None:
+    """The run's uploaded policy results, or None when it uploaded none.
+
+    One byte past the ceiling is read, so an oversized object arrives cut short and
+    fails to parse.
+
+    Args:
+        run_id: The run whose results to read.
+        settings: The deployment settings.
+
+    Returns:
+        The object's bytes, or None when there is no object.
+
+    Raises:
+        ClientError: S3 refused the read for any reason but a missing object.
+        BotoCoreError: S3 could not be reached, or the body broke off.
+    """
+    try:
+        response = _s3(settings).get_object(Bucket=settings.ARTIFACTS_BUCKET, Key=policy_results_key(run_id))
+    except ClientError as error:
+        if str(error.response.get("Error", {}).get("Code", "")) in {"NoSuchKey", "404", "NotFound"}:
+            return None
+        raise
+    return response["Body"].read(MAX_POLICY_RESULTS_BYTES + 1)
+
+
+def plan_policy_refusal(
+    run: Mapping[str, Any], *, settings: Settings | None = None
+) -> policy_results.PolicyRefusal | None:
+    """Why a plan reported as successful must be refused, or None when it stands.
+
+    The plan is held to the sets its bundle carried. A run that never asked for its
+    bundle recorded none, so it is held to the sets reaching its workspace now: a report
+    cannot avoid the policies by skipping the bundle. Results storage will not hand over
+    are refused like missing ones, since nothing shows the policies passed.
+
+    Args:
+        run: The stored run row.
+        settings: Settings override, for the suite.
+
+    Returns:
+        The refusal, or None when no set applies or every one lets the plan through.
+
+    Raises:
+        WorkspaceNotFoundError: The run recorded no sets and its workspace is gone.
+    """
+    resolved = settings or get_settings()
+    recorded: list[policy_results.RecordedPolicySet] | None = run.get(policy_results.POLICY_SETS_ATTRIBUTE)
+    if recorded is None:
+        workspace = workspace_reads.get_workspace(str(run["workspace_id"]), settings=resolved)
+        recorded = policy_results.recorded_policy_sets(effective_policy_sets(workspace, settings=resolved))
+    if not recorded:
+        return None
+    run_id = str(run["run_id"])
+    try:
+        body = _uploaded_policy_results(run_id, settings=resolved)
+    except (ClientError, BotoCoreError):
+        _log.warning(
+            "Refused a plan whose policy results could not be fetched.",
+            extra={"event": "runs.policy_results.unavailable", "run_id": run_id},
+            exc_info=True,
+        )
+        return policy_results.PolicyRefusal("PolicyCheckFailed", "the policy results could not be fetched")
+    return policy_results.refuse_plan(run_id, recorded, body)
+
+
 def store_confirm_task_token(
     run_id: str,
     task_token: str,
@@ -1909,6 +2277,8 @@ EXPLAINED_FAILURES: Final = frozenset(
         "BundleFetchFailed",
         "ConfigUnpackFailed",
         "InitFailed",
+        "PolicyCheckFailed",
+        "PolicyOverrideRequired",
         "RunnerStopped",
         "TaskFailedToStart",
         "WorkloadIdentityMisconfigured",
@@ -1918,7 +2288,8 @@ EXPLAINED_FAILURES: Final = frozenset(
 not say what to fix and the cause carries no secret or file content. An `init`
 failure's cause is the runner's own line naming the exit code and any upstream
 registry outage, never the engine's output. A refused bundle's cause is the API's
-own refusal, which names the role and the STS error code. A stopped task's cause is
+own refusal, which names the role and the STS error code. A policy failure's cause
+names the mandatory policies that did not pass, never their messages. A stopped task's cause is
 the ECS stopped reason and the container exit codes, which is the only account of a
 runner killed for memory, stopped, or never started."""
 
@@ -2556,6 +2927,9 @@ def run_bundle(run_id: str, *, settings: Settings | None = None) -> dict[str, An
     creation reads it that way: this function runs under the runs role, which
     holds only a read grant on the config-versions table.
 
+    A plan's bundle records the policy sets it carries on the run, an empty list when
+    there are none, which `plan_policy_refusal` later holds the plan to.
+
     Raises:
         RunNotFoundError: No such run.
         WorkspaceNotFoundError: The workspace was deleted under the run.
@@ -2583,6 +2957,13 @@ def run_bundle(run_id: str, *, settings: Settings | None = None) -> dict[str, An
     )
 
     phase = _phase_for_status(str(run.get("status", "")))
+    policy_sets = bundle_policy_sets(workspace, phase=phase, settings=resolved)
+    if phase == "plan":
+        _update_run(
+            run_id,
+            {policy_results.POLICY_SETS_ATTRIBUTE: policy_results.recorded_policy_sets(policy_sets)},
+            settings=resolved,
+        )
     resolved_variables = workspace_reads.resolve_variables(workspace_id, settings=resolved)
     variables = resolved_variables.values
     region = resolved.AWS_REGION_NAME
@@ -2636,6 +3017,7 @@ def run_bundle(run_id: str, *, settings: Settings | None = None) -> dict[str, An
         "environment_variables": variables["env"],
         "sensitive_variables": resolved_variables.sensitive,
         "artifacts": _artifacts(run_id, phase, settings=resolved),
+        "policy_sets": policy_sets,
         "registry": registry_credentials.issue(run, settings=resolved),
         "api": api_credentials.issue(run, workspace, settings=resolved),
         "workload_identity": identity,
@@ -2705,7 +3087,8 @@ def artifact_upload(
         RunNotFoundError: No such run.
         ArtifactTooLargeError: `size_bytes` is above the artifact's ceiling.
         ValueError: `artifact` is not a kind this run uploads, including
-            `outputs_json` outside the apply phase and `workdir` outside the plan.
+            `outputs_json` outside the apply phase, and `workdir` or
+            `policy_results` outside the plan.
     """
     resolved = settings or get_settings()
     run = get_run(run_id, settings=resolved)
@@ -2721,6 +3104,8 @@ def artifact_upload(
         key, content_type, ceiling = outputs_key(run_id), PLAN_JSON_CONTENT_TYPE, MAX_OUTPUTS_BYTES
     elif artifact == "workdir" and phase == "plan":
         key, content_type, ceiling = workdir_key(run_id), WORKDIR_CONTENT_TYPE, MAX_PLAN_BYTES
+    elif artifact == "policy_results" and phase == "plan":
+        key, content_type, ceiling = policy_results_key(run_id), PLAN_JSON_CONTENT_TYPE, MAX_POLICY_RESULTS_BYTES
     else:
         msg = f"{artifact} is not an artifact this run uploads"
         raise ValueError(msg)
@@ -2845,6 +3230,9 @@ REPORTED_STATUS_ATTRIBUTE: Final = "reported_status"
 RECONCILE_ATTEMPTS_ATTRIBUTE: Final = "reconcile_attempts"
 """The run attribute counting the reconcile sweeps that failed to report it."""
 
+DISPATCH_ATTEMPTS_ATTRIBUTE: Final = "dispatch_attempts"
+"""How many dispatch sweeps have failed to start this pending run."""
+
 
 def mark_reported(run_id: str, status: str, *, settings: Settings | None = None) -> bool:
     """Record on a finished run that its terminal status is settled with GitHub.
@@ -2901,12 +3289,38 @@ def record_reconcile_attempt(run_id: str, *, settings: Settings | None = None) -
     return True
 
 
+def record_dispatch_attempt(run_id: str, *, settings: Settings | None = None) -> int:
+    """Count one dispatch sweep that could not start a run.
+
+    Args:
+        run_id: The run the sweep failed to start.
+        settings: Overrides the resolved settings, for the suite.
+
+    Returns:
+        How many sweeps have failed on the run so far, or 0 when the run is gone.
+    """
+    resolved = settings or get_settings()
+    try:
+        updated = _runs(resolved).update(
+            {"run_id": run_id},
+            update_expression="ADD #attempts :one",
+            expression_values={":one": 1},
+            expression_names={"#attempts": DISPATCH_ATTEMPTS_ATTRIBUTE},
+            condition=Attr("run_id").exists(),
+            return_values="ALL_NEW",
+        )
+    except ConditionFailed:
+        return 0
+    return int((updated or {}).get(DISPATCH_ATTEMPTS_ATTRIBUTE, 0))
+
+
 def render_run(item: dict[str, Any]) -> dict[str, Any]:
     """Strip the stored-only fields a run row carries.
 
     The task tokens and the token hashes never leave the service: a caller holding a
     confirm task token could confirm a run it has no scope for. `collection` is the
-    constant `by_recency` partition key and says nothing to a caller.
+    constant `by_recency` partition key and says nothing to a caller. `created_by` and
+    `status_moved_by` name credential ids for the audit trail, which only an admin reads.
     """
     hidden = {
         "confirm_task_token",
@@ -2914,9 +3328,13 @@ def render_run(item: dict[str, Any]) -> dict[str, Any]:
         registry_credentials.HASH_ATTRIBUTE,
         api_credentials.HASH_ATTRIBUTE,
         run_options.SEALED_ATTRIBUTE,
+        policy_results.POLICY_SETS_ATTRIBUTE,
         "collection",
         REPORTED_STATUS_ATTRIBUTE,
         RECONCILE_ATTEMPTS_ATTRIBUTE,
+        DISPATCH_ATTEMPTS_ATTRIBUTE,
+        provenance.PROVENANCE_FIELD,
+        provenance.MOVED_BY_FIELD,
     }
     return {field: value for field, value in item.items() if field not in hidden}
 
@@ -2926,6 +3344,7 @@ __all__ = [
     "APPLY_REFUSED_EVENT",
     "ARTIFACT_URL_TTL",
     "AUTO_APPLY_ACTOR",
+    "AUTO_APPLY_AUTHORIZED_ATTRIBUTE",
     "AUTO_APPLY_EVENT",
     "AUTO_APPLY_SOURCES",
     "BASE_RETIRED_ATTRIBUTE",
@@ -2937,6 +3356,7 @@ __all__ = [
     "DEFAULT_RUN_PAGE_SIZE",
     "DIAGNOSTICS_STORED_MAX_CHARACTERS",
     "DISCARDABLE_STATUSES",
+    "DISPATCH_ATTEMPTS_ATTRIBUTE",
     "ERROR_MAX_LENGTH",
     "EXPLAINED_CAUSE_MAX_LENGTH",
     "EXPLAINED_FAILURES",
@@ -2956,6 +3376,7 @@ __all__ = [
     "VCS_CONFIG_SOURCES",
     "WORKSPACE_BUSY_MESSAGE",
     "ArtifactTooLargeError",
+    "AutoApplyNotPermittedError",
     "ConfigVersionNotReadyError",
     "ConfigVersionPlanOnlyError",
     "PendingRunRoleMissingError",
@@ -2980,6 +3401,7 @@ __all__ = [
     "decision",
     "discard_if_stale",
     "discard_run",
+    "dispatch_pending_run",
     "explain_runner_failure",
     "fail_phase_task",
     "failure_line",
@@ -3000,6 +3422,7 @@ __all__ = [
     "prune_semaphore",
     "record_commit_message",
     "record_diagnostics",
+    "record_dispatch_attempt",
     "record_phase_result",
     "record_pull_request",
     "record_reconcile_attempt",

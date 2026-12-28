@@ -297,6 +297,7 @@ def create_workspace(payload: dict[str, Any], *, settings: Settings | None = Non
         "file_triggers_enabled": bool(payload.get("file_triggers_enabled", True)),
         "pr_plans_ignore_triggers": bool(payload.get("pr_plans_ignore_triggers", False)),
         "auto_apply": bool(payload.get("auto_apply", False)),
+        "auto_apply_hold_destroys": bool(payload.get("auto_apply_hold_destroys", False)),
         "plan_assume_role_arns": list(payload.get("plan_assume_role_arns") or []),
         "plan_secret_arns": list(payload.get("plan_secret_arns") or []),
         "created_at": now_iso(),
@@ -767,6 +768,7 @@ def create_config_version(
     size_bytes: int,
     *,
     created_by: Provenance,
+    speculative: bool = False,
     settings: Settings | None = None,
 ) -> tuple[dict[str, Any], Any]:
     """Store a pending config version and mint the presigned PUT for its tarball.
@@ -776,15 +778,19 @@ def create_config_version(
     recorded. Nothing tells the control plane when the client's PUT lands, so the
     row stays `pending` until a read reconciles it against the object: see
     `reconcile_config_version`. The row is `source: api` and carries `created_by`, the
-    principal and credential that asked for it.
+    principal and credential that asked for it. A `speculative` version is marked so,
+    which leaves only a plan able to use it, and so a workspace bound to a repository
+    takes it.
 
     Raises:
         WorkspaceNotFoundError: No such workspace.
-        ConfigVersionVcsWorkspaceError: The workspace is bound to a repository, and a v1
-            upload is never speculative.
+        ConfigVersionVcsWorkspaceError: A non-speculative upload to a workspace bound to a
+            repository.
     """
     resolved = settings or get_settings()
-    _refuse_vcs_upload(get_workspace(workspace_id, settings=resolved))
+    workspace = get_workspace(workspace_id, settings=resolved)
+    if not speculative:
+        _refuse_vcs_upload(workspace)
 
     config_version_id = f"{CONFIG_VERSION_ID_PREFIX}{new_ulid()}"
     key = config_key(workspace_id, config_version_id)
@@ -796,6 +802,7 @@ def create_config_version(
         "size_bytes": int(size_bytes),
         "source": CONFIG_SOURCE_API,
         PROVENANCE_FIELD: dict(created_by),
+        "speculative": speculative,
         "created_at": now_iso(),
     }
     repositories.config_versions(resolved).put(item)

@@ -8,13 +8,14 @@ domain, runs Terraform or OpenTofu, and reports back through the task token.
 
 | Path | Holds |
 | --- | --- |
-| `Dockerfile` | linux/arm64 image: pinned Terraform and OpenTofu, git, the uv installed `app` package |
-| `versions.env` | the pinned engine versions, their per architecture SHA256 sums and the release key fingerprints |
+| `Dockerfile` | linux/arm64 image: pinned Terraform, OpenTofu and OPA, git, the uv installed `app` package |
+| `versions.env` | the pinned engine and OPA versions, their per architecture SHA256 sums and the release key fingerprints |
 | `app/models.py` | the runner environment and the bundle the runs domain serves |
 | `app/api.py` | bundle fetch, presigned artifact transfers, phase result post |
 | `app/workspace.py` | config tarball unpack, the S3 backend override, the two tfvars files |
 | `app/credentials.py` | assuming the per workspace run role with the phase session policy |
 | `app/engine.py` | the engine subprocess, its environment, plan JSON and apply summary parsing |
+| `app/policies.py` | fetching attached policy sets and evaluating the plan against them with OPA |
 | `app/install.py` | installing the workspace's pinned engine version when the image bakes another |
 | `app/logs.py` | redaction and the CloudWatch Logs sink |
 | `app/callback.py` | `SendTaskSuccess` and `SendTaskFailure` |
@@ -112,6 +113,20 @@ the phase, and a `RUN_TOKEN` in the environment is ignored. The runner then:
    `--git <repository>@<ref>`. Seeding is idempotent. An `init` that fails
    on a registry or release host answering 5xx, or not at all, runs again after
    30 and 90 seconds, and a failure that outlasts that names the upstream outage.
+   When the bundle carries `policy_sets`, the plan phase downloads and unpacks each
+   one before the engine starts, refusing links, devices and members or a
+   `policies_path` that leave the bundle. After the plan it evaluates every policy
+   with the baked `opa`, as the engine user, with an empty environment and without
+   `http.send`, `net.lookup_ip_addr` or `opa.runtime`. The input is the plan JSON,
+   repeated under `plan` beside a `run` object. A query must answer with one list:
+   empty passes, anything in it fails, and any other answer is an error that counts
+   as a failure at the policy's level. The results go to the log and the
+   `policy_results` artifact. A failed `hard-mandatory` policy fails the phase as
+   `PolicyCheckFailed` and a failed `soft-mandatory` one as
+   `PolicyOverrideRequired`. An `advisory` one changes nothing. A results
+   upload that fails is a `PolicyCheckFailed` too, and the control plane refuses a
+   successful plan whose results are missing, unreadable, incomplete or failing.
+   Without `policy_sets` none of this runs.
 6. Streams the engine's combined output line by line to the `<run_id>/<phase>`
    stream in `RUNNER_LOG_GROUP` and to stdout.
 7. Uploads `plan.tfplan` and `plan.json` on a plan phase and the redacted log on

@@ -298,6 +298,7 @@ def fire(
             source=SOURCE,
             vcs=vcs,
             triggered_by={upstream_run_id: entry},
+            created_by=provenance.system(str(ACTOR["id"]), "run_trigger", upstream_run_id),
             settings=settings,
         )
     except ConditionFailed:

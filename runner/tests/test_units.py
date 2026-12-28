@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+import re
 import shutil
 import subprocess
 import tarfile
@@ -895,6 +896,19 @@ def test_the_pinned_release_keys_match_the_image_build() -> None:
     )
     assert pinned["TERRAFORM_KEY_FINGERPRINT"] == PINNED_SIGNING_KEYS["terraform"]
     assert pinned["TOFU_KEY_FINGERPRINT"] == PINNED_SIGNING_KEYS["tofu"]
+
+
+def test_every_baked_tool_is_pinned_by_version_and_checksum() -> None:
+    """Terraform, OpenTofu and OPA each name an exact version and a SHA256 per architecture."""
+    pinned = dict(
+        line.split("=", 1)
+        for line in (Path(__file__).parent.parent / "versions.env").read_text().splitlines()
+        if "=" in line
+    )
+    for tool in ("TERRAFORM", "TOFU", "OPA"):
+        assert re.fullmatch(r"\d+\.\d+\.\d+", pinned[f"{tool}_VERSION"])
+        for architecture in ("ARM64", "AMD64"):
+            assert re.fullmatch(r"[0-9a-f]{64}", pinned[f"{tool}_SHA256_{architecture}"])
 
 
 def test_a_good_signature_from_the_pinned_key_verifies(release_signer: ReleaseSigner) -> None:

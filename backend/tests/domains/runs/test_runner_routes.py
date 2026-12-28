@@ -8,18 +8,23 @@ and is tested from every angle a caller could come at it.
 import fnmatch
 import json
 from typing import Any
+from urllib.parse import parse_qs, urlparse
 
 import boto3
 import pytest
-from botocore.exceptions import ClientError
+from botocore.exceptions import ClientError, EndpointConnectionError, ReadTimeoutError
 from fastapi.testclient import TestClient
 
 from app.common.composition import settings as settings_module
 from app.common.core.auth import RUNNER_SCOPE
 from app.common.db import repositories
+from app.common.policies import results as policy_results
+from app.common.policies.run_policies import NO_USABLE_VERSION
+from app.common.policies.sets import bundle_key, find_version_row
 from app.domains.runs import phase_tasks, run_options, vending
 from app.domains.runs import service as runs_service
-from tests.conftest import ARTIFACTS_BUCKET, REGION, STATE_KMS_KEY_ARN, mint_key, runner_token
+from tests.conftest import ARTIFACTS_BUCKET, REGION, STATE_KMS_KEY_ARN, WORKSPACE_PAYLOAD, mint_key, runner_token
+from tests.domains.policies.test_effective_policy_sets import _attach, _set, _upload
 
 BASE = "/api/v1/runs"
 TASK_TOKEN = "phase-task-token"  # noqa: S105
@@ -379,6 +384,72 @@ def test_an_apply_bundle_carries_the_planned_working_directory(auth_client, runn
     assert f"runs/{run_id}/workdir.tar.gz" in applying["workdir_get_url"]
 
 
+def test_a_bundle_without_attached_sets_carries_none(runner_client, created_run):
+    """An empty list tells the runner to evaluate nothing."""
+    assert runner_client.get(f"{BASE}/{created_run['run_id']}/bundle").json()["policy_sets"] == []
+
+
+def test_a_plan_bundle_carries_the_attached_policy_sets(auth_client, runner_client, created_run, workspace):
+    """The runner gets every field it judges with, and a URL for the version the upload settled on."""
+    policies = [{"name": "deny", "query": "data.terraform.deny", "enforcement-level": "mandatory"}]
+    policy_set_id = _set(auth_client, "guard", policies=policies, **{"policies-path": "opa"})
+    _attach(auth_client, policy_set_id, "workspaces", workspace["workspace_id"])
+    version_id = _upload(auth_client, policy_set_id)
+
+    (entry,) = runner_client.get(f"{BASE}/{created_run['run_id']}/bundle").json()["policy_sets"]
+    source = urlparse(entry.pop("source_url"))
+    assert source.path.endswith(bundle_key(policy_set_id, version_id))
+    assert parse_qs(source.query)["versionId"] == [find_version_row(version_id)["object_version_id"]]
+    (lifetime,) = parse_qs(source.query)["X-Amz-Expires"]
+    assert int(lifetime) <= 900
+    assert entry == {
+        "policy_set_id": policy_set_id,
+        "name": "guard",
+        "overridable": False,
+        "policies": [{"name": "deny", "query": "data.terraform.deny", "enforcement_level": "hard-mandatory"}],
+        "policies_path": "opa",
+        "policy_tool_version": "",
+        "unavailable_reason": "",
+    }
+
+
+def test_a_plan_bundle_leaves_out_a_set_attached_to_another_workspace(
+    auth_client, runner_client, created_run, workspace
+):
+    """A run token reads only the policies its own workspace is judged by."""
+    payload = {**WORKSPACE_PAYLOAD, "name": "another-workspace"}
+    other = auth_client.post("/api/v1/workspaces", json=payload)
+    assert other.status_code == 201, other.text
+    mine = _set(auth_client, "mine")
+    theirs = _set(auth_client, "theirs")
+    _attach(auth_client, mine, "workspaces", workspace["workspace_id"])
+    _attach(auth_client, theirs, "workspaces", other.json()["workspace_id"])
+    _upload(auth_client, theirs)
+    bundle = runner_client.get(f"{BASE}/{created_run['run_id']}/bundle")
+    assert [entry["policy_set_id"] for entry in bundle.json()["policy_sets"]] == [mine]
+    assert theirs not in bundle.text
+
+
+def test_a_set_with_no_bundle_still_reaches_the_runner(auth_client, runner_client, created_run, workspace):
+    """An attached set that cannot be fetched travels with the reason, so its policies fail rather than vanish."""
+    policy_set_id = _set(auth_client, "empty")
+    _attach(auth_client, policy_set_id, "workspaces", workspace["workspace_id"])
+    (entry,) = runner_client.get(f"{BASE}/{created_run['run_id']}/bundle").json()["policy_sets"]
+    assert entry["source_url"] is None
+    assert entry["unavailable_reason"] == NO_USABLE_VERSION
+
+
+def test_an_apply_bundle_carries_no_policy_sets(auth_client, runner_client, awaiting_confirmation, workspace):
+    """The plan was already judged, so the apply is not."""
+    policy_set_id = _set(auth_client, "guard")
+    _attach(auth_client, policy_set_id, "workspaces", workspace["workspace_id"])
+    run_id = awaiting_confirmation["run_id"]
+    auth_client.post(f"{BASE}/{run_id}/confirm")
+    bundle = runner_client.get(f"{BASE}/{run_id}/bundle").json()
+    assert bundle["phase"] == "apply"
+    assert bundle["policy_sets"] == []
+
+
 def test_a_plan_bundle_never_carries_a_working_directory(runner_client, created_run):
     """A plan builds its working directory, even when an earlier archive is in the bucket."""
 
@@ -405,6 +476,24 @@ def test_the_workdir_upload_is_a_plan_artifact(auth_client, runner_client, creat
     refused = runner_client.post(
         f"{BASE}/{run_id}/artifact-uploads",
         json={"artifact": "workdir", "size_bytes": 64},
+    )
+    assert refused.status_code == 422
+
+
+def test_the_policy_results_upload_is_a_plan_artifact(auth_client, runner_client, created_run, awaiting_confirmation):
+    """Only a planning run writes its policy results, so an apply cannot replace the verdict it was confirmed on."""
+    body = runner_client.post(
+        f"{BASE}/{created_run['run_id']}/artifact-uploads",
+        json={"artifact": "policy_results", "size_bytes": 64},
+    ).json()
+    assert f"runs/{created_run['run_id']}/policy-results.json" in body["url"]
+    assert body["headers"]["Content-Type"] == "application/json"
+
+    run_id = awaiting_confirmation["run_id"]
+    auth_client.post(f"{BASE}/{run_id}/confirm")
+    refused = runner_client.post(
+        f"{BASE}/{run_id}/artifact-uploads",
+        json={"artifact": "policy_results", "size_bytes": 64},
     )
     assert refused.status_code == 422
 
@@ -484,7 +573,13 @@ def test_the_outputs_upload_is_an_apply_artifact(auth_client, runner_client, cre
 
 @pytest.mark.parametrize(
     ("artifact", "size_bytes"),
-    [("plan", 500_000_001), ("plan_json", 500_000_001), ("log", 50_000_001), ("workdir", 500_000_001)],
+    [
+        ("plan", 500_000_001),
+        ("plan_json", 500_000_001),
+        ("log", 50_000_001),
+        ("workdir", 500_000_001),
+        ("policy_results", 10_000_001),
+    ],
 )
 def test_an_upload_above_the_ceiling_is_413(runner_client, created_run, artifact, size_bytes):
     """A size past the artifact's ceiling is refused rather than signed.
@@ -840,6 +935,292 @@ def test_an_unpack_failure_writes_its_cause_onto_the_run(runner_client, created_
     assert failure["error"] == "ConfigUnpackFailed"
     error = runs_service.get_run(created_run["run_id"])["error"]
     assert error == f"The run failed with ConfigUnpackFailed: {cause}"
+
+
+@pytest.mark.parametrize("error_name", ["PolicyCheckFailed", "PolicyOverrideRequired"])
+def test_a_policy_failure_names_the_policies_on_the_run(runner_client, created_run, stepfunctions, error_name):
+    """The run's error says which mandatory policies stopped it, and the task fails under the same name."""
+    cause = "guard/deny failed, guard/tags errored"
+    response = runner_client.post(
+        f"{BASE}/{created_run['run_id']}/phase-result",
+        json={"phase": "plan", "exit_code": 1, "changes": {}, "error": cause, "error_name": error_name},
+    )
+    assert response.status_code == 200, response.text
+    (failure,) = stepfunctions.failures
+    assert failure["error"] == error_name
+    error = runs_service.get_run(created_run["run_id"])["error"]
+    assert error == f"The run failed with {error_name}: {cause}"
+
+
+PASSED_PLAN = {"phase": "plan", "exit_code": 2, "changes": {"add": 1, "change": 0, "destroy": 0}, "error": ""}
+
+
+def _guard(client, workspace, *levels: str, **attributes: Any) -> str:
+    """An attached set named `guard` with one policy per level, named `rule-0` onwards."""
+    policies = [
+        {"name": f"rule-{index}", "query": "data.terraform.deny", "enforcement-level": level}
+        for index, level in enumerate(levels)
+    ]
+    policy_set_id = _set(client, "guard", policies=policies, **attributes)
+    _attach(client, policy_set_id, "workspaces", workspace["workspace_id"])
+    return policy_set_id
+
+
+def _results(run_id: str, policy_set_id: str, *statuses: str) -> dict[str, Any]:
+    """The report a runner uploads, one result per status, each claiming to be advisory."""
+    results = [
+        {
+            "policy_set_id": policy_set_id,
+            "policy_set_name": "guard",
+            "policy_name": f"rule-{index}",
+            "enforcement_level": "advisory",
+            "status": status,
+            "messages": ["a violation message"],
+        }
+        for index, status in enumerate(statuses)
+    ]
+    return {"run_id": run_id, "outcome": "passed", "results": results}
+
+
+def _put_results(run_id: str, body: bytes) -> None:
+    """Land the policy results artifact where its presigned upload would."""
+    boto3.client("s3", region_name=REGION).put_object(
+        Bucket=ARTIFACTS_BUCKET, Key=runs_service.policy_results_key(run_id), Body=body
+    )
+
+
+def _assert_refused(response, stepfunctions, run_id: str, error_name: str, cause: str) -> None:
+    """The task failed under `error_name`, and the run never left planning by way of its plan."""
+    assert response.status_code == 200, response.text
+    assert response.json()["status"] == "planning"
+    assert stepfunctions.successes == []
+    (failure,) = stepfunctions.failures
+    assert failure == {"taskToken": TASK_TOKEN, "error": error_name, "cause": cause}
+    run = runs_service.get_run(run_id)
+    assert run["status"] == "planning"
+    assert run["error"] == f"The run failed with {error_name}: {cause}"
+
+
+def test_a_plan_that_skipped_its_policy_results_is_refused(
+    auth_client, runner_client, created_run, workspace, stepfunctions
+):
+    """A run given a policy set cannot report success without uploading results."""
+    _guard(auth_client, workspace, "mandatory")
+    url = f"{BASE}/{created_run['run_id']}"
+    assert runner_client.get(f"{url}/bundle").status_code == 200
+    response = runner_client.post(f"{url}/phase-result", json=PASSED_PLAN)
+    cause = "the runner uploaded no policy results"
+    _assert_refused(response, stepfunctions, created_run["run_id"], "PolicyCheckFailed", cause)
+
+
+def test_a_plan_that_never_fetched_its_bundle_is_still_held_to_its_sets(
+    auth_client, runner_client, created_run, workspace, stepfunctions
+):
+    """Skipping the bundle does not skip the policies."""
+    _guard(auth_client, workspace, "mandatory")
+    response = runner_client.post(f"{BASE}/{created_run['run_id']}/phase-result", json=PASSED_PLAN)
+    cause = "the runner uploaded no policy results"
+    _assert_refused(response, stepfunctions, created_run["run_id"], "PolicyCheckFailed", cause)
+
+
+@pytest.mark.parametrize("body", [b"", b"not json", b"[]", b'{"run_id": "x", "outcome": "passed"}'])
+def test_malformed_policy_results_are_refused(  # noqa: PLR0913, PLR0917
+    auth_client, runner_client, created_run, workspace, stepfunctions, body
+):
+    """Results that do not match their schema prove nothing."""
+    _guard(auth_client, workspace, "mandatory")
+    url = f"{BASE}/{created_run['run_id']}"
+    runner_client.get(f"{url}/bundle")
+    _put_results(created_run["run_id"], body)
+    response = runner_client.post(f"{url}/phase-result", json=PASSED_PLAN)
+    cause = "the policy results could not be read"
+    _assert_refused(response, stepfunctions, created_run["run_id"], "PolicyCheckFailed", cause)
+
+
+def test_oversized_policy_results_are_refused(  # noqa: PLR0913, PLR0917
+    auth_client, runner_client, created_run, workspace, stepfunctions, monkeypatch
+):
+    """An object past the upload ceiling is cut short rather than read whole."""
+    policy_set_id = _guard(auth_client, workspace, "mandatory")
+    run_id = created_run["run_id"]
+    runner_client.get(f"{BASE}/{run_id}/bundle")
+    _put_results(run_id, json.dumps(_results(run_id, policy_set_id, "passed")).encode())
+    monkeypatch.setattr(runs_service, "MAX_POLICY_RESULTS_BYTES", 32)
+    response = runner_client.post(f"{BASE}/{run_id}/phase-result", json=PASSED_PLAN)
+    _assert_refused(response, stepfunctions, run_id, "PolicyCheckFailed", "the policy results could not be read")
+
+
+class FailingBody:
+    """An object body whose stream breaks off."""
+
+    def read(self, _amount: int | None = None) -> bytes:
+        """Fail the way a stalled S3 connection does."""
+        raise ReadTimeoutError(endpoint_url="https://s3.example.test")
+
+
+class FailingS3:
+    """An S3 client whose reads fail, on the request or, with no error given, part way through the body."""
+
+    def __init__(self, error: Exception | None) -> None:
+        self.error = error
+
+    def get_object(self, **_kwargs: Any) -> dict[str, FailingBody]:
+        """Raise the configured error, or hand back a body that cannot be read."""
+        if self.error is not None:
+            raise self.error
+        return {"Body": FailingBody()}
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        ClientError({"Error": {"Code": "AccessDenied", "Message": "secret detail"}}, "GetObject"),
+        ClientError({"Error": {"Code": "InternalError", "Message": "secret detail"}}, "GetObject"),
+        ClientError({"Error": {"Code": "SlowDown", "Message": "secret detail"}}, "GetObject"),
+        EndpointConnectionError(endpoint_url="https://s3.example.test"),
+        None,
+    ],
+    ids=["access-denied", "internal-error", "slow-down", "unreachable", "broken-body"],
+)
+def test_policy_results_storage_will_not_hand_over_are_refused(  # noqa: PLR0913, PLR0917
+    auth_client, runner_client, created_run, workspace, stepfunctions, monkeypatch, error
+):
+    """A failed read refuses the plan, even though the stored results would have cleared it."""
+    policy_set_id = _guard(auth_client, workspace, "mandatory")
+    run_id = created_run["run_id"]
+    runner_client.get(f"{BASE}/{run_id}/bundle")
+    _put_results(run_id, json.dumps(_results(run_id, policy_set_id, "passed")).encode())
+    monkeypatch.setattr(runs_service, "_s3", lambda _settings: FailingS3(error))
+    response = runner_client.post(f"{BASE}/{run_id}/phase-result", json=PASSED_PLAN)
+    _assert_refused(response, stepfunctions, run_id, "PolicyCheckFailed", "the policy results could not be fetched")
+
+
+@pytest.mark.parametrize(
+    ("levels", "statuses", "fields", "error_name", "cause"),
+    [
+        (("mandatory",), (), {}, "PolicyCheckFailed", "the policy results leave out guard/rule-0"),
+        (("mandatory", "advisory"), ("passed",), {}, "PolicyCheckFailed", "the policy results leave out guard/rule-1"),
+        (("mandatory",), ("failed",), {}, "PolicyCheckFailed", "guard/rule-0 failed"),
+        (("mandatory",), ("errored",), {}, "PolicyCheckFailed", "guard/rule-0 errored"),
+        (("soft-mandatory",), ("failed",), {}, "PolicyOverrideRequired", "guard/rule-0 failed"),
+        (
+            ("mandatory",),
+            ("passed",),
+            {"run_id": "run-other"},
+            "PolicyCheckFailed",
+            "the policy results belong to another run",
+        ),
+        (
+            ("mandatory",),
+            ("passed",),
+            {"outcome": "hard_failed"},
+            "PolicyCheckFailed",
+            "the policy results report hard_failed",
+        ),
+    ],
+)
+def test_policy_results_that_do_not_clear_the_plan_are_refused(  # noqa: PLR0913, PLR0917
+    auth_client,
+    runner_client,
+    created_run,
+    workspace,
+    stepfunctions,
+    levels,
+    statuses,
+    fields,
+    error_name,
+    cause,
+):
+    """Every recorded policy is judged at its own level, whatever level or outcome the report claims."""
+    policy_set_id = _guard(auth_client, workspace, *levels, overridable="soft-mandatory" in levels)
+    run_id = created_run["run_id"]
+    runner_client.get(f"{BASE}/{run_id}/bundle")
+    _put_results(run_id, json.dumps(_results(run_id, policy_set_id, *statuses) | fields).encode())
+    response = runner_client.post(f"{BASE}/{run_id}/phase-result", json=PASSED_PLAN)
+    _assert_refused(response, stepfunctions, run_id, error_name, cause)
+
+
+def test_results_missing_one_of_two_sets_are_refused(auth_client, runner_client, created_run, workspace, stepfunctions):
+    """Passing one set does not answer for the other."""
+    policy_set_id = _guard(auth_client, workspace, "mandatory")
+    policies = [{"name": "tags", "query": "data.terraform.tags", "enforcement-level": "mandatory"}]
+    other = _set(auth_client, "other", policies=policies)
+    _attach(auth_client, other, "workspaces", workspace["workspace_id"])
+    run_id = created_run["run_id"]
+    runner_client.get(f"{BASE}/{run_id}/bundle")
+    _put_results(run_id, json.dumps(_results(run_id, policy_set_id, "passed")).encode())
+    response = runner_client.post(f"{BASE}/{run_id}/phase-result", json=PASSED_PLAN)
+    cause = "the policy results leave out other/tags"
+    _assert_refused(response, stepfunctions, run_id, "PolicyCheckFailed", cause)
+
+
+def test_a_failure_reported_beside_a_pass_still_counts(
+    auth_client, runner_client, created_run, workspace, stepfunctions
+):
+    """A second result for the same policy cannot hide the first."""
+    policy_set_id = _guard(auth_client, workspace, "mandatory")
+    run_id = created_run["run_id"]
+    runner_client.get(f"{BASE}/{run_id}/bundle")
+    report = _results(run_id, policy_set_id, "failed")
+    report["results"].append(report["results"][0] | {"status": "passed"})
+    _put_results(run_id, json.dumps(report).encode())
+    response = runner_client.post(f"{BASE}/{run_id}/phase-result", json=PASSED_PLAN)
+    _assert_refused(response, stepfunctions, run_id, "PolicyCheckFailed", "guard/rule-0 failed")
+
+
+def test_a_set_without_policies_never_clears_a_plan(auth_client, runner_client, created_run, workspace, stepfunctions):
+    """A set declaring no policy is a misconfiguration, so an empty report does not satisfy it."""
+    policy_set_id = _guard(auth_client, workspace)
+    run_id = created_run["run_id"]
+    runner_client.get(f"{BASE}/{run_id}/bundle")
+    _put_results(run_id, json.dumps(_results(run_id, policy_set_id)).encode())
+    response = runner_client.post(f"{BASE}/{run_id}/phase-result", json=PASSED_PLAN)
+    cause = "the policy results leave out guard/(no policies)"
+    _assert_refused(response, stepfunctions, run_id, "PolicyCheckFailed", cause)
+
+
+@pytest.mark.parametrize(
+    ("reported", "status"),
+    [(PASSED_PLAN, "awaiting_confirmation"), (PASSED_PLAN | {"exit_code": 0, "changes": {}}, "planned_and_finished")],
+)
+def test_passing_policy_results_let_the_plan_stand(  # noqa: PLR0913, PLR0917
+    auth_client, runner_client, created_run, workspace, stepfunctions, reported, status
+):
+    """Mandatory policies that passed and an advisory one that failed leave the plan as it was."""
+    policy_set_id = _guard(auth_client, workspace, "mandatory", "advisory")
+    run_id = created_run["run_id"]
+    runner_client.get(f"{BASE}/{run_id}/bundle")
+    _put_results(run_id, json.dumps(_results(run_id, policy_set_id, "passed", "failed")).encode())
+    response = runner_client.post(f"{BASE}/{run_id}/phase-result", json=reported)
+    assert response.status_code == 200, response.text
+    assert response.json()["status"] == status
+    assert stepfunctions.failures == []
+    assert len(stepfunctions.successes) == 1
+
+
+def test_a_plan_is_judged_by_the_sets_its_bundle_carried(
+    auth_client, runner_client, created_run, workspace, stepfunctions
+):
+    """A set attached once the plan has its bundle applies from the next run, and the record stays internal."""
+    run_id = created_run["run_id"]
+    assert runner_client.get(f"{BASE}/{run_id}/bundle").json()["policy_sets"] == []
+    _guard(auth_client, workspace, "mandatory")
+    response = runner_client.post(f"{BASE}/{run_id}/phase-result", json=PASSED_PLAN)
+    assert response.json()["status"] == "awaiting_confirmation"
+    assert stepfunctions.failures == []
+    assert runs_service.get_run(run_id)[policy_results.POLICY_SETS_ATTRIBUTE] == []
+    assert policy_results.POLICY_SETS_ATTRIBUTE not in auth_client.get(f"{BASE}/{run_id}").json()
+
+
+def test_a_failed_plan_keeps_its_own_error(auth_client, runner_client, created_run, workspace, stepfunctions):
+    """A plan that failed before its policies ran is not blamed on them."""
+    _guard(auth_client, workspace, "mandatory")
+    run_id = created_run["run_id"]
+    runner_client.get(f"{BASE}/{run_id}/bundle")
+    reported = {"phase": "plan", "exit_code": 1, "changes": {}, "error": "plan exited 1"}
+    assert runner_client.post(f"{BASE}/{run_id}/phase-result", json=reported).json()["status"] == "errored"
+    (failure,) = stepfunctions.failures
+    assert failure["error"] == phase_tasks.REPORTED_FAILURE_ERROR
 
 
 def test_an_explained_cause_replaces_the_bare_error_the_state_machine_wrote(created_run):

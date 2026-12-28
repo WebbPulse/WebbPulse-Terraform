@@ -312,7 +312,8 @@
               "plan_json",
               "log",
               "outputs_json",
-              "workdir"
+              "workdir",
+              "policy_results"
             ],
             "title": "Artifact",
             "type": "string"
@@ -354,6 +355,14 @@
         ],
         "title": "Artifacts",
         "type": "object"
+      },
+      "AttachmentScope": {
+        "enum": [
+          "organization",
+          "project",
+          "workspace"
+        ],
+        "type": "string"
       },
       "AuditEvent": {
         "description": "One recorded change: who made it, when, to what, and what moved.",
@@ -748,6 +757,65 @@
         "title": "BackendConfig",
         "type": "object"
       },
+      "BundlePolicySet": {
+        "description": "One policy set as the runner reads it from its bundle.\n\nAttributes:\n    policy_set_id: The set's id.\n    name: The set's name.\n    overridable: Whether a failed mandatory policy can be overridden.\n    policies: Each policy with its resolved enforcement level.\n    policies_path: The directory within the bundle holding the policies, empty for its root.\n    policy_tool_version: The OPA version the set asks for, empty for the runner's own.\n    source_url: The presigned GET of the pinned bundle version, or `None` when there is none to fetch.\n    unavailable_reason: Why there is no `source_url`, empty when there is one.",
+        "properties": {
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "overridable": {
+            "title": "Overridable",
+            "type": "boolean"
+          },
+          "policies": {
+            "items": {
+              "$ref": "#/components/schemas/ResolvedPolicy"
+            },
+            "title": "Policies",
+            "type": "array"
+          },
+          "policies_path": {
+            "title": "Policies Path",
+            "type": "string"
+          },
+          "policy_set_id": {
+            "title": "Policy Set Id",
+            "type": "string"
+          },
+          "policy_tool_version": {
+            "title": "Policy Tool Version",
+            "type": "string"
+          },
+          "source_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Url"
+          },
+          "unavailable_reason": {
+            "title": "Unavailable Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "policy_set_id",
+          "name",
+          "overridable",
+          "policies",
+          "policies_path",
+          "policy_tool_version",
+          "source_url",
+          "unavailable_reason"
+        ],
+        "title": "BundlePolicySet",
+        "type": "object"
+      },
       "ConfigReadme": {
         "description": "The README a config version carries for its workspace's working directory.",
         "properties": {
@@ -862,6 +930,11 @@
             "maximum": 250000000.0,
             "title": "Size Bytes",
             "type": "integer"
+          },
+          "speculative": {
+            "default": false,
+            "title": "Speculative",
+            "type": "boolean"
           }
         },
         "title": "ConfigVersionCreate",
@@ -1046,6 +1119,137 @@
         ],
         "title": "ConfigVersionVcs",
         "type": "object"
+      },
+      "EffectivePolicy": {
+        "description": "One policy as a run on the workspace evaluates it.",
+        "properties": {
+          "enforcement_level": {
+            "$ref": "#/components/schemas/EnforcementLevel"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "query": {
+            "title": "Query",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "query",
+          "enforcement_level"
+        ],
+        "title": "EffectivePolicy",
+        "type": "object"
+      },
+      "EffectivePolicySetList": {
+        "description": "Every set a run on the workspace is checked against, ordered by name.",
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/EffectivePolicySetView"
+            },
+            "title": "Items",
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "EffectivePolicySetList",
+        "type": "object"
+      },
+      "EffectivePolicySetView": {
+        "description": "One set reaching the workspace, and the scopes it reaches it through.",
+        "properties": {
+          "attached_via": {
+            "items": {
+              "$ref": "#/components/schemas/AttachmentScope"
+            },
+            "title": "Attached Via",
+            "type": "array"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "overridable": {
+            "title": "Overridable",
+            "type": "boolean"
+          },
+          "policies": {
+            "items": {
+              "$ref": "#/components/schemas/EffectivePolicy"
+            },
+            "title": "Policies",
+            "type": "array"
+          },
+          "policies_path": {
+            "title": "Policies Path",
+            "type": "string"
+          },
+          "policy_set_id": {
+            "title": "Policy Set Id",
+            "type": "string"
+          },
+          "policy_set_version_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Policy Set Version Id"
+          },
+          "policy_tool_version": {
+            "title": "Policy Tool Version",
+            "type": "string"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "enum": [
+                  "upload",
+                  "vcs"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source"
+          }
+        },
+        "required": [
+          "policy_set_id",
+          "name",
+          "kind",
+          "overridable",
+          "attached_via",
+          "policies",
+          "policies_path",
+          "policy_tool_version",
+          "source",
+          "policy_set_version_id"
+        ],
+        "title": "EffectivePolicySetView",
+        "type": "object"
+      },
+      "EnforcementLevel": {
+        "enum": [
+          "advisory",
+          "soft-mandatory",
+          "hard-mandatory"
+        ],
+        "type": "string"
       },
       "ErrorResponse": {
         "description": "The `\"detailed\"` error envelope every handler renders, and what OpenAPI advertises.\n\n`details` is present only on a 422, where it holds one entry per offending field.",
@@ -3502,6 +3706,29 @@
         "title": "RepositoryList",
         "type": "object"
       },
+      "ResolvedPolicy": {
+        "description": "One policy as the runner evaluates it.\n\nAttributes:\n    name: The policy's name.\n    query: The OPA query.\n    enforcement_level: The level resolved against the set's `overridable`.",
+        "properties": {
+          "enforcement_level": {
+            "$ref": "#/components/schemas/EnforcementLevel"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "query": {
+            "title": "Query",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "query",
+          "enforcement_level"
+        ],
+        "title": "ResolvedPolicy",
+        "type": "object"
+      },
       "Run": {
         "description": "A stored run as the API renders it.\n\nThe task tokens and the run token hash are stored on the row and never in\nthis model: a caller who could read a confirm task token could confirm a run\nit was not allowed to confirm.",
         "properties": {
@@ -3870,6 +4097,13 @@
             "title": "Plan Only",
             "type": "boolean"
           },
+          "policy_sets": {
+            "items": {
+              "$ref": "#/components/schemas/BundlePolicySet"
+            },
+            "title": "Policy Sets",
+            "type": "array"
+          },
           "refresh": {
             "default": true,
             "title": "Refresh",
@@ -3996,6 +4230,17 @@
       "RunCreate": {
         "description": "A new run against one workspace and one config version.",
         "properties": {
+          "auto_apply": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Auto Apply"
+          },
           "config_version_id": {
             "maxLength": 64,
             "minLength": 4,
@@ -5744,6 +5989,11 @@
             "title": "Auto Apply",
             "type": "boolean"
           },
+          "auto_apply_hold_destroys": {
+            "default": false,
+            "title": "Auto Apply Hold Destroys",
+            "type": "boolean"
+          },
           "aws_connection": {
             "anyOf": [
               {
@@ -6013,6 +6263,11 @@
             "title": "Auto Apply",
             "type": "boolean"
           },
+          "auto_apply_hold_destroys": {
+            "default": false,
+            "title": "Auto Apply Hold Destroys",
+            "type": "boolean"
+          },
           "description": {
             "default": "",
             "title": "Description",
@@ -6193,6 +6448,11 @@
           "auto_apply": {
             "default": false,
             "title": "Auto Apply",
+            "type": "boolean"
+          },
+          "auto_apply_hold_destroys": {
+            "default": false,
+            "title": "Auto Apply Hold Destroys",
             "type": "boolean"
           },
           "aws_connection": {
@@ -6549,6 +6809,17 @@
               }
             ],
             "title": "Auto Apply"
+          },
+          "auto_apply_hold_destroys": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Auto Apply Hold Destroys"
           },
           "description": {
             "anyOf": [
@@ -9985,7 +10256,7 @@
         ]
       },
       "post": {
-        "description": "Queue or start a run.\n\nA run queued behind the workspace's active one comes back `pending` with\n`queued_behind` set and no token, which is the caller's signal that nothing is\nexecuting yet.\n\nA workspace with no run role is a 409 carrying `RUN_ROLE_MISSING`, since the\nrunner would have nothing to assume.\n\n`run_role_check` starts a plan only run that assumes the workspace's staged\n`pending_run_role_arn` rather than its current role. It is a 409 carrying\n`PENDING_RUN_ROLE_MISSING` when no role is staged.\n\nA run that is not plan only on a config version that may only be planned, one\nthat is speculative or came from a pull request or an untracked branch, is a 422\ncarrying `CONFIG_VERSION_PLAN_ONLY`.\n\nThe actor is taken from the verified claims here, because this request is the\nonly moment the triggering principal is known.",
+        "description": "Queue or start a run.\n\nA run queued behind the workspace's active one comes back `pending` with\n`queued_behind` set and no token, which is the caller's signal that nothing is\nexecuting yet.\n\nA workspace with no run role is a 409 carrying `RUN_ROLE_MISSING`, since the\nrunner would have nothing to assume.\n\n`run_role_check` starts a plan only run that assumes the workspace's staged\n`pending_run_role_arn` rather than its current role. It is a 409 carrying\n`PENDING_RUN_ROLE_MISSING` when no role is staged.\n\nA run that is not plan only on a config version that may only be planned, one\nthat is speculative or came from a pull request or an untracked branch, is a 422\ncarrying `CONFIG_VERSION_PLAN_ONLY`.\n\n`auto_apply` overrides the workspace's setting for this run. True needs `runs:apply`,\nsince it is a confirmation made up front, and is otherwise a 403 carrying\n`AUTO_APPLY_NOT_PERMITTED`. A caller without that scope who leaves it out on a workspace\nthat auto-applies gets a run that waits for a confirmation.\n\nThe actor and the credential's id are taken from the verified request here,\nbecause this request is the only moment the triggering principal is known.",
         "operationId": "create_run_api_v1_runs_post",
         "requestBody": {
           "content": {
@@ -10179,7 +10450,7 @@
     },
     "/api/v1/runs/{run_id}/cancel": {
       "post": {
-        "description": "Cancel a run, stopping its execution if one is running.",
+        "description": "Cancel a run, stopping its execution if one is running, and record who cancelled it.",
         "operationId": "cancel_run_api_v1_runs__run_id__cancel_post",
         "parameters": [
           {
@@ -10824,7 +11095,7 @@
         ]
       },
       "post": {
-        "description": "Create a workspace. The name has to be free.\n\nThe run role is optional here on purpose: its trust policy names the workspace\nid as the external id, so the role cannot exist until the workspace does. The\nresponse's `run_role_setup` carries everything needed to build it, and\n`PATCH /workspaces/{id}` attaches it afterwards.\n\nA `vcs_repo` is resolved through the environment's GitHub App: the id, the\ninstallation and the canonical name are recorded, and `tracked_branch` defaults to\nthe repository's default branch. A repository the App is not installed on is a 422\ncarrying `VCS_REPO_NOT_INSTALLED`, as is a `project_id` naming no project, carrying\n`PROJECT_NOT_FOUND`.\n\nCreating a workspace with `auto_apply` on lets anyone who can start a run apply\nit, so it takes `admin`, or a run token holding the factory grant, and the step-up,\nas turning it on later does. Naming a plan role, reader roles or plan secrets takes\nthe same, as setting them later does, and naming a run role takes the step-up.",
+        "description": "Create a workspace. The name has to be free.\n\nThe run role is optional here on purpose: its trust policy names the workspace\nid as the external id, so the role cannot exist until the workspace does. The\nresponse's `run_role_setup` carries everything needed to build it, and\n`PATCH /workspaces/{id}` attaches it afterwards.\n\nA `vcs_repo` is resolved through the environment's GitHub App: the id, the\ninstallation and the canonical name are recorded, and `tracked_branch` defaults to\nthe repository's default branch. A repository the App is not installed on is a 422\ncarrying `VCS_REPO_NOT_INSTALLED`, as is a `project_id` naming no project, carrying\n`PROJECT_NOT_FOUND`.\n\nCreating a workspace with `auto_apply` on lets a push to the tracked branch, or a run\nwhose creator holds `runs:apply`, apply with nobody confirming it. A run from a creator\nwithout that scope still waits. It takes `admin`, or a run token holding the factory\ngrant, and the step-up, as turning it on later does. Naming a plan role, reader roles\nor plan secrets takes the same, as setting them later does, and naming a run role\ntakes the step-up.",
         "operationId": "create_workspace_api_v1_workspaces_post",
         "requestBody": {
           "content": {
@@ -10974,7 +11245,7 @@
         ]
       },
       "patch": {
-        "description": "Edit one workspace. The name and the id are not editable.\n\nThe body is JSON Merge Patch: an omitted key leaves the stored value exactly\nas it was, and an explicit null on any field but `engine` and `engine_version`\nclears it. `model_dump(exclude_unset=True)` is what keeps the two apart, so a\nfield is only touched when the request carried its key.\n\nChanging or clearing `run_role_arn` drops the recorded check outcome, so the\nrole reads as unchecked until `run-role/check` says otherwise.\n\nConnecting another `vcs_repo` resolves it through the GitHub App the way the\ncreate does, and a null disconnects the repository.\n\nChanging a run role, the plan role or the reader roles is the workspace's AWS\nconnection, so a person has to have signed in within the step-up window; resending\nthe stored value is not a change.\n\nChanging `plan_role_arn`, `plan_assume_role_arns` or `plan_secret_arns` decides what\nevery plan, a pull request plan included, may reach, so it takes `admin`, or a run\ntoken holding the factory grant, as well as the step-up. The reader roles and the\nplan secrets together must fit the plan's session policy, or the edit is a 422\n`PLAN_SESSION_POLICY_TOO_LARGE`. An organization wide reader role,\n`arn:aws:iam::*:role/<name>`, on a deployment with no `ORGANIZATION_ID` is a 422\n`ORGANIZATION_ID_UNSET`.\n\nChanging `run_api_token_scopes` hands every later run of this workspace a key on\nthis API, so it takes `admin` as well as the step-up. The one exception is a run\ntoken holding the factory grant and `workspaces:write`, which may move a grant\nbetween values within `[\"workspaces:read\"]`, the empty grant included; any other\nchange from it is a 403 `RUN_API_SCOPES_FACTORY_READ_ONLY`. The grant is written only\nif it still holds the value the change was authorized against, or the edit is a 409\n`RUN_API_SCOPES_CHANGED`; a resent grant is held to the same condition.\n\nChanging `auto_apply` turns `runs:write` into the power to apply, so it takes\n`admin`, or a run token holding the factory grant, and is recorded as the\n`workspace.auto_apply_changed` audit event. Turning it on also\ntakes the step-up, since it hands every later run's confirmation to the system.\n\n`global_remote_state` and `remote_state_consumer_ids` decide which other workspaces'\nruns may read this workspace's non-sensitive outputs. Every named consumer has to\nexist, or the edit is a 422 `REMOTE_STATE_CONSUMER_NOT_FOUND`.",
+        "description": "Edit one workspace. The name and the id are not editable.\n\nThe body is JSON Merge Patch: an omitted key leaves the stored value exactly\nas it was, and an explicit null on any field but `engine` and `engine_version`\nclears it. `model_dump(exclude_unset=True)` is what keeps the two apart, so a\nfield is only touched when the request carried its key.\n\nChanging or clearing `run_role_arn` drops the recorded check outcome, so the\nrole reads as unchecked until `run-role/check` says otherwise.\n\nConnecting another `vcs_repo` resolves it through the GitHub App the way the\ncreate does, and a null disconnects the repository.\n\nChanging a run role, the plan role or the reader roles is the workspace's AWS\nconnection, so a person has to have signed in within the step-up window; resending\nthe stored value is not a change.\n\nChanging `plan_role_arn`, `plan_assume_role_arns` or `plan_secret_arns` decides what\nevery plan, a pull request plan included, may reach, so it takes `admin`, or a run\ntoken holding the factory grant, as well as the step-up. The reader roles and the\nplan secrets together must fit the plan's session policy, or the edit is a 422\n`PLAN_SESSION_POLICY_TOO_LARGE`. An organization wide reader role,\n`arn:aws:iam::*:role/<name>`, on a deployment with no `ORGANIZATION_ID` is a 422\n`ORGANIZATION_ID_UNSET`.\n\nChanging `run_api_token_scopes` hands every later run of this workspace a key on\nthis API, so it takes `admin` as well as the step-up. The one exception is a run\ntoken holding the factory grant and `workspaces:write`, which may move a grant\nbetween values within `[\"workspaces:read\"]`, the empty grant included; any other\nchange from it is a 403 `RUN_API_SCOPES_FACTORY_READ_ONLY`. The grant is written only\nif it still holds the value the change was authorized against, or the edit is a 409\n`RUN_API_SCOPES_CHANGED`; a resent grant is held to the same condition.\n\nChanging `auto_apply` decides whether a push to the tracked branch, or a run whose\ncreator holds `runs:apply`, applies with nobody confirming it, so it takes\n`admin`, or a run token holding the factory grant, and is recorded as the\n`workspace.auto_apply_changed` audit event. Turning it on also\ntakes the step-up, since it hands every later run's confirmation to the system.\nChanging `auto_apply_hold_destroys` takes the same authority and is recorded under\nthe same event. Turning it off takes the step-up, since that lets auto-apply destroy.\n\n`global_remote_state` and `remote_state_consumer_ids` decide which other workspaces'\nruns may read this workspace's non-sensitive outputs. Every named consumer has to\nexist, or the edit is a 422 `REMOTE_STATE_CONSUMER_NOT_FOUND`.",
         "operationId": "update_workspace_api_v1_workspaces__workspace_id__patch",
         "parameters": [
           {
@@ -11084,7 +11355,7 @@
         ]
       },
       "post": {
-        "description": "Create a config version and return the presigned PUT for its tarball.\n\nA workspace bound to a repository takes no upload here: a v1 upload is never\nspeculative, and that workspace applies only what its tracked branch holds.",
+        "description": "Create a config version and return the presigned PUT for its tarball.\n\nA workspace bound to a repository applies only what its tracked branch holds, so\nit takes only a `speculative` upload here, which only a plan may use.",
         "operationId": "create_config_version_api_v1_workspaces__workspace_id__config_versions_post",
         "parameters": [
           {
@@ -11618,6 +11889,57 @@
         ]
       }
     },
+    "/api/v1/workspaces/{workspace_id}/policy-sets": {
+      "get": {
+        "description": "The policy sets a run on this workspace evaluates, through the organization, its project or itself.",
+        "operationId": "list_effective_policy_sets_api_v1_workspaces__workspace_id__policy_sets_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "maxLength": 64,
+              "minLength": 4,
+              "pattern": "^ws-[0-9A-HJKMNP-TV-Z]{26}$",
+              "title": "Workspace Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EffectivePolicySetList"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed."
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "List Effective Policy Sets",
+        "tags": [
+          "policies"
+        ]
+      }
+    },
     "/api/v1/workspaces/{workspace_id}/run-role/check": {
       "get": {
         "description": "Report whether the runner has assumed the workspace's run role, writing nothing.\n\nThe answer comes from the runner's own record: the newest run created with the\ncurrent role ARN that got past, or failed on, the runner's AssumeRole. The API\nnever calls STS, so it holds no path into the account the role lives in. A role\nno run has tried yet reads `unverified`, and a plan only run is the check.\n\nA caller that only wants to look, such as a Terraform provider reading on every\nplan and refresh, uses this one so no plan mutates a workspace row. Because\nnothing is written, the read scope is enough.\n\nAlways 200 when a role is configured. A workspace with no role at all is a 400\ncarrying `RUN_ROLE_MISSING`.",
@@ -11830,7 +12152,7 @@
         ]
       },
       "post": {
-        "description": "Queue a run on `downstream_workspace_id` whenever this workspace applies a change to a watched output.\n\nThe run plans the newest commit of the downstream's tracked branch. While one\ntriggered run is still waiting, later triggers fold into it rather than queue\nanother. A workspace triggers at most 20 others. 422 when the downstream is\nmissing, has no repository and tracked branch, or would close a cycle; 409 when\nthe pair already exists or the cap is reached.",
+        "description": "Queue a run on `downstream_workspace_id` whenever this workspace applies a change to a watched output.\n\nThe run plans the newest commit of the downstream's tracked branch. While one\ntriggered run is still waiting, later triggers fold into it rather than queue\nanother. A workspace triggers at most 20 others. 422 when the downstream is\nmissing, has no repository and tracked branch, or would close a cycle; 409 when\nthe pair already exists or the cap is reached. Needs `runs:write`, or a run's API\ntoken holding the factory grant.",
         "operationId": "create_run_trigger_api_v1_workspaces__workspace_id__run_triggers_post",
         "parameters": [
           {
@@ -12006,7 +12328,7 @@
         ]
       },
       "patch": {
-        "description": "Replace the trigger's watched outputs; `null` fires it on any output change.",
+        "description": "Replace the trigger's watched outputs; `null` fires it on any output change.\n\nNeeds `runs:write`, or a run's API token holding the factory grant.",
         "operationId": "update_run_trigger_api_v1_workspaces__workspace_id__run_triggers__trigger_id__patch",
         "parameters": [
           {

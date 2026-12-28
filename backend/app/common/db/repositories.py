@@ -17,6 +17,7 @@ from .tables import (
     CONFIG_VERSIONS,
     GITHUB,
     NOTIFICATION_CONFIGURATIONS,
+    POLICY_SETS,
     PROJECTS,
     REGISTRY,
     RUNS,
@@ -126,6 +127,12 @@ def audit(settings: Settings | None = None) -> Repository:
     return _repository(AUDIT, _name(resolved.AUDIT_TABLE, AUDIT, resolved), resolved)
 
 
+def policy_sets(settings: Settings | None = None) -> Repository:
+    """The policy sets table: each set, its versions and its name claim."""
+    resolved = settings or get_settings()
+    return _repository(POLICY_SETS, _name(resolved.POLICY_SETS_TABLE, POLICY_SETS, resolved), resolved)
+
+
 def physical_names(settings: Settings | None = None) -> dict[str, str]:
     """Every logical table paired with the physical name this environment uses."""
     resolved = settings or get_settings()
@@ -143,4 +150,5 @@ def physical_names(settings: Settings | None = None) -> dict[str, str]:
         ),
         PROJECTS: _name(resolved.PROJECTS_TABLE, PROJECTS, resolved),
         AUDIT: _name(resolved.AUDIT_TABLE, AUDIT, resolved),
+        POLICY_SETS: _name(resolved.POLICY_SETS_TABLE, POLICY_SETS, resolved),
     }

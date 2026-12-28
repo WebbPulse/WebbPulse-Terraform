@@ -1,8 +1,10 @@
 /** Runs in the environment, read a page at a time from the cross-workspace list. */
 
-import type { CursorPage, PageFetchContext } from '@webbpulse/api-client/react';
+import type { PagedResponse } from '@webbpulse/api-client';
+import type { PageFetchContext } from '@webbpulse/api-client/react';
 
 import { api } from './client';
+import { uncountedPage } from './pagedResponse';
 import type { Run } from './types';
 
 /** How many runs one page holds: enough to fill the screen on the first request. */
@@ -18,7 +20,7 @@ export const RUN_HISTORY_PAGE_SIZE = 50;
 export async function readRunHistoryPage(
   cursor: string | undefined,
   { signal }: PageFetchContext
-): Promise<CursorPage<Run>> {
+): Promise<PagedResponse<Run>> {
   const page = await api.listRuns(
     {
       limit: RUN_HISTORY_PAGE_SIZE,
@@ -26,5 +28,5 @@ export async function readRunHistoryPage(
     },
     { signal }
   );
-  return { items: page.items, nextCursor: page.next_cursor };
+  return uncountedPage(page);
 }

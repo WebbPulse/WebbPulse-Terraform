@@ -1132,8 +1132,13 @@ export interface paths {
          *     that is speculative or came from a pull request or an untracked branch, is a 422
          *     carrying `CONFIG_VERSION_PLAN_ONLY`.
          *
-         *     The actor is taken from the verified claims here, because this request is the
-         *     only moment the triggering principal is known.
+         *     `auto_apply` overrides the workspace's setting for this run. True needs `runs:apply`,
+         *     since it is a confirmation made up front, and is otherwise a 403 carrying
+         *     `AUTO_APPLY_NOT_PERMITTED`. A caller without that scope who leaves it out on a workspace
+         *     that auto-applies gets a run that waits for a confirmation.
+         *
+         *     The actor and the credential's id are taken from the verified request here,
+         *     because this request is the only moment the triggering principal is known.
          */
         post: operations["create_run_api_v1_runs_post"];
         delete?: never;
@@ -1225,7 +1230,7 @@ export interface paths {
         put?: never;
         /**
          * Cancel Run
-         * @description Cancel a run, stopping its execution if one is running.
+         * @description Cancel a run, stopping its execution if one is running, and record who cancelled it.
          */
         post: operations["cancel_run_api_v1_runs__run_id__cancel_post"];
         delete?: never;
@@ -1454,10 +1459,12 @@ export interface paths {
          *     carrying `VCS_REPO_NOT_INSTALLED`, as is a `project_id` naming no project, carrying
          *     `PROJECT_NOT_FOUND`.
          *
-         *     Creating a workspace with `auto_apply` on lets anyone who can start a run apply
-         *     it, so it takes `admin`, or a run token holding the factory grant, and the step-up,
-         *     as turning it on later does. Naming a plan role, reader roles or plan secrets takes
-         *     the same, as setting them later does, and naming a run role takes the step-up.
+         *     Creating a workspace with `auto_apply` on lets a push to the tracked branch, or a run
+         *     whose creator holds `runs:apply`, apply with nobody confirming it. A run from a creator
+         *     without that scope still waits. It takes `admin`, or a run token holding the factory
+         *     grant, and the step-up, as turning it on later does. Naming a plan role, reader roles
+         *     or plan secrets takes the same, as setting them later does, and naming a run role
+         *     takes the step-up.
          */
         post: operations["create_workspace_api_v1_workspaces_post"];
         delete?: never;
@@ -1528,10 +1535,13 @@ export interface paths {
          *     if it still holds the value the change was authorized against, or the edit is a 409
          *     `RUN_API_SCOPES_CHANGED`; a resent grant is held to the same condition.
          *
-         *     Changing `auto_apply` turns `runs:write` into the power to apply, so it takes
+         *     Changing `auto_apply` decides whether a push to the tracked branch, or a run whose
+         *     creator holds `runs:apply`, applies with nobody confirming it, so it takes
          *     `admin`, or a run token holding the factory grant, and is recorded as the
          *     `workspace.auto_apply_changed` audit event. Turning it on also
          *     takes the step-up, since it hands every later run's confirmation to the system.
+         *     Changing `auto_apply_hold_destroys` takes the same authority and is recorded under
+         *     the same event. Turning it off takes the step-up, since that lets auto-apply destroy.
          *
          *     `global_remote_state` and `remote_state_consumer_ids` decide which other workspaces'
          *     runs may read this workspace's non-sensitive outputs. Every named consumer has to
@@ -1557,8 +1567,8 @@ export interface paths {
          * Create Config Version
          * @description Create a config version and return the presigned PUT for its tarball.
          *
-         *     A workspace bound to a repository takes no upload here: a v1 upload is never
-         *     speculative, and that workspace applies only what its tracked branch holds.
+         *     A workspace bound to a repository applies only what its tracked branch holds, so
+         *     it takes only a `speculative` upload here, which only a plan may use.
          */
         post: operations["create_config_version_api_v1_workspaces__workspace_id__config_versions_post"];
         delete?: never;
@@ -1692,6 +1702,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/workspaces/{workspace_id}/policy-sets": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Effective Policy Sets
+         * @description The policy sets a run on this workspace evaluates, through the organization, its project or itself.
+         */
+        get: operations["list_effective_policy_sets_api_v1_workspaces__workspace_id__policy_sets_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/workspaces/{workspace_id}/run-role/check": {
         parameters: {
             query?: never;
@@ -1790,7 +1820,8 @@ export interface paths {
          *     triggered run is still waiting, later triggers fold into it rather than queue
          *     another. A workspace triggers at most 20 others. 422 when the downstream is
          *     missing, has no repository and tracked branch, or would close a cycle; 409 when
-         *     the pair already exists or the cap is reached.
+         *     the pair already exists or the cap is reached. Needs `runs:write`, or a run's API
+         *     token holding the factory grant.
          */
         post: operations["create_run_trigger_api_v1_workspaces__workspace_id__run_triggers_post"];
         delete?: never;
@@ -1823,6 +1854,8 @@ export interface paths {
         /**
          * Update Run Trigger
          * @description Replace the trigger's watched outputs; `null` fires it on any output change.
+         *
+         *     Needs `runs:write`, or a run's API token holding the factory grant.
          */
         patch: operations["update_run_trigger_api_v1_workspaces__workspace_id__run_triggers__trigger_id__patch"];
         trace?: never;
@@ -2096,7 +2129,7 @@ export interface components {
              * Artifact
              * @enum {string}
              */
-            artifact: "plan" | "plan_json" | "log" | "outputs_json" | "workdir";
+            artifact: "plan" | "plan_json" | "log" | "outputs_json" | "workdir" | "policy_results";
             /** Size Bytes */
             size_bytes: number;
         };
@@ -2115,6 +2148,8 @@ export interface components {
             /** Workdir Get Url */
             workdir_get_url?: string | null;
         };
+        /** @enum {string} */
+        AttachmentScope: "organization" | "project" | "workspace";
         /**
          * AuditEvent
          * @description One recorded change: who made it, when, to what, and what moved.
@@ -2258,6 +2293,38 @@ export interface components {
             region: string;
         };
         /**
+         * BundlePolicySet
+         * @description One policy set as the runner reads it from its bundle.
+         *
+         *     Attributes:
+         *         policy_set_id: The set's id.
+         *         name: The set's name.
+         *         overridable: Whether a failed mandatory policy can be overridden.
+         *         policies: Each policy with its resolved enforcement level.
+         *         policies_path: The directory within the bundle holding the policies, empty for its root.
+         *         policy_tool_version: The OPA version the set asks for, empty for the runner's own.
+         *         source_url: The presigned GET of the pinned bundle version, or `None` when there is none to fetch.
+         *         unavailable_reason: Why there is no `source_url`, empty when there is one.
+         */
+        BundlePolicySet: {
+            /** Name */
+            name: string;
+            /** Overridable */
+            overridable: boolean;
+            /** Policies */
+            policies: components["schemas"]["ResolvedPolicy"][];
+            /** Policies Path */
+            policies_path: string;
+            /** Policy Set Id */
+            policy_set_id: string;
+            /** Policy Tool Version */
+            policy_tool_version: string;
+            /** Source Url */
+            source_url: string | null;
+            /** Unavailable Reason */
+            unavailable_reason: string;
+        };
+        /**
          * ConfigReadme
          * @description The README a config version carries for its workspace's working directory.
          */
@@ -2317,6 +2384,11 @@ export interface components {
              * @default 50000000
              */
             size_bytes?: number;
+            /**
+             * Speculative
+             * @default false
+             */
+            speculative?: boolean;
         };
         /**
          * ConfigVersionDetail
@@ -2394,6 +2466,53 @@ export interface components {
             /** Sha */
             sha: string;
         };
+        /**
+         * EffectivePolicy
+         * @description One policy as a run on the workspace evaluates it.
+         */
+        EffectivePolicy: {
+            enforcement_level: components["schemas"]["EnforcementLevel"];
+            /** Name */
+            name: string;
+            /** Query */
+            query: string;
+        };
+        /**
+         * EffectivePolicySetList
+         * @description Every set a run on the workspace is checked against, ordered by name.
+         */
+        EffectivePolicySetList: {
+            /** Items */
+            items: components["schemas"]["EffectivePolicySetView"][];
+        };
+        /**
+         * EffectivePolicySetView
+         * @description One set reaching the workspace, and the scopes it reaches it through.
+         */
+        EffectivePolicySetView: {
+            /** Attached Via */
+            attached_via: components["schemas"]["AttachmentScope"][];
+            /** Kind */
+            kind: string;
+            /** Name */
+            name: string;
+            /** Overridable */
+            overridable: boolean;
+            /** Policies */
+            policies: components["schemas"]["EffectivePolicy"][];
+            /** Policies Path */
+            policies_path: string;
+            /** Policy Set Id */
+            policy_set_id: string;
+            /** Policy Set Version Id */
+            policy_set_version_id: string | null;
+            /** Policy Tool Version */
+            policy_tool_version: string;
+            /** Source */
+            source: ("upload" | "vcs") | null;
+        };
+        /** @enum {string} */
+        EnforcementLevel: "advisory" | "soft-mandatory" | "hard-mandatory";
         /**
          * ErrorResponse
          * @description The `"detailed"` error envelope every handler renders, and what OpenAPI advertises.
@@ -3386,6 +3505,22 @@ export interface components {
             items: components["schemas"]["Repository"][];
         };
         /**
+         * ResolvedPolicy
+         * @description One policy as the runner evaluates it.
+         *
+         *     Attributes:
+         *         name: The policy's name.
+         *         query: The OPA query.
+         *         enforcement_level: The level resolved against the set's `overridable`.
+         */
+        ResolvedPolicy: {
+            enforcement_level: components["schemas"]["EnforcementLevel"];
+            /** Name */
+            name: string;
+            /** Query */
+            query: string;
+        };
+        /**
          * Run
          * @description A stored run as the API renders it.
          *
@@ -3531,6 +3666,8 @@ export interface components {
             phase: "plan" | "apply";
             /** Plan Only */
             plan_only: boolean;
+            /** Policy Sets */
+            policy_sets?: components["schemas"]["BundlePolicySet"][];
             /**
              * Refresh
              * @default true
@@ -3600,6 +3737,8 @@ export interface components {
          * @description A new run against one workspace and one config version.
          */
         RunCreate: {
+            /** Auto Apply */
+            auto_apply?: boolean | null;
             /** Config Version Id */
             config_version_id: string;
             /**
@@ -4358,6 +4497,11 @@ export interface components {
              * @default false
              */
             auto_apply?: boolean;
+            /**
+             * Auto Apply Hold Destroys
+             * @default false
+             */
+            auto_apply_hold_destroys?: boolean;
             aws_connection?: components["schemas"]["AwsConnection"] | null;
             /** Created At */
             created_at: string;
@@ -4458,6 +4602,11 @@ export interface components {
              */
             auto_apply?: boolean;
             /**
+             * Auto Apply Hold Destroys
+             * @default false
+             */
+            auto_apply_hold_destroys?: boolean;
+            /**
              * Description
              * @default
              */
@@ -4529,6 +4678,11 @@ export interface components {
              * @default false
              */
             auto_apply?: boolean;
+            /**
+             * Auto Apply Hold Destroys
+             * @default false
+             */
+            auto_apply_hold_destroys?: boolean;
             aws_connection?: components["schemas"]["AwsConnection"] | null;
             /** Created At */
             created_at: string;
@@ -4672,6 +4826,8 @@ export interface components {
         WorkspaceUpdate: {
             /** Auto Apply */
             auto_apply?: boolean | null;
+            /** Auto Apply Hold Destroys */
+            auto_apply_hold_destroys?: boolean | null;
             /** Description */
             description?: string | null;
             /** Engine */
@@ -8044,6 +8200,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["WorkspaceOutputs"];
+                };
+            };
+            /** @description Request validation failed. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    list_effective_policy_sets_api_v1_workspaces__workspace_id__policy_sets_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspace_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EffectivePolicySetList"];
                 };
             };
             /** @description Request validation failed. */

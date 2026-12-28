@@ -117,6 +117,9 @@ GrantAuthority = Literal["admin", "factory"]
 AUTO_APPLY_FIELD = "auto_apply"
 """The field that lets a plan apply without a confirmation, admin only."""
 
+AUTO_APPLY_HOLD_DESTROYS_FIELD = "auto_apply_hold_destroys"
+"""The field that keeps auto-apply from confirming a plan that destroys anything, admin only."""
+
 router = APIRouter(dependencies=[Depends(run_api_workspace_binding)])
 
 WorkspaceId = Path(min_length=4, max_length=64, pattern=r"^ws-[0-9A-HJKMNP-TV-Z]{26}$")
@@ -305,10 +308,12 @@ def create_workspace(
     carrying `VCS_REPO_NOT_INSTALLED`, as is a `project_id` naming no project, carrying
     `PROJECT_NOT_FOUND`.
 
-    Creating a workspace with `auto_apply` on lets anyone who can start a run apply
-    it, so it takes `admin`, or a run token holding the factory grant, and the step-up,
-    as turning it on later does. Naming a plan role, reader roles or plan secrets takes
-    the same, as setting them later does, and naming a run role takes the step-up.
+    Creating a workspace with `auto_apply` on lets a push to the tracked branch, or a run
+    whose creator holds `runs:apply`, apply with nobody confirming it. A run from a creator
+    without that scope still waits. It takes `admin`, or a run token holding the factory
+    grant, and the step-up, as turning it on later does. Naming a plan role, reader roles
+    or plan secrets takes the same, as setting them later does, and naming a run role
+    takes the step-up.
     """
     if payload.auto_apply or any(getattr(payload, field, None) for field in PLAN_ACCESS_FIELDS):
         _require_admin_or_factory(current)
@@ -394,10 +399,13 @@ def update_workspace(
     if it still holds the value the change was authorized against, or the edit is a 409
     `RUN_API_SCOPES_CHANGED`; a resent grant is held to the same condition.
 
-    Changing `auto_apply` turns `runs:write` into the power to apply, so it takes
+    Changing `auto_apply` decides whether a push to the tracked branch, or a run whose
+    creator holds `runs:apply`, applies with nobody confirming it, so it takes
     `admin`, or a run token holding the factory grant, and is recorded as the
     `workspace.auto_apply_changed` audit event. Turning it on also
     takes the step-up, since it hands every later run's confirmation to the system.
+    Changing `auto_apply_hold_destroys` takes the same authority and is recorded under
+    the same event. Turning it off takes the step-up, since that lets auto-apply destroy.
 
     `global_remote_state` and `remote_state_consumer_ids` decide which other workspaces'
     runs may read this workspace's non-sensitive outputs. Every named consumer has to
@@ -476,6 +484,12 @@ def _authorize_access_changes(current: AuthorizerClaims, changes: dict[str, Any]
     if AUTO_APPLY_FIELD in changes and bool(changes[AUTO_APPLY_FIELD]) != bool(existing.get(AUTO_APPLY_FIELD)):
         _require_admin_or_factory(current)
         if changes[AUTO_APPLY_FIELD]:
+            ensure_recent_auth(current)
+    if AUTO_APPLY_HOLD_DESTROYS_FIELD in changes and bool(changes[AUTO_APPLY_HOLD_DESTROYS_FIELD]) != bool(
+        existing.get(AUTO_APPLY_HOLD_DESTROYS_FIELD)
+    ):
+        _require_admin_or_factory(current)
+        if not changes[AUTO_APPLY_HOLD_DESTROYS_FIELD]:
             ensure_recent_auth(current)
 
 
@@ -917,12 +931,15 @@ def create_config_version(
 ) -> dict[str, Any]:
     """Create a config version and return the presigned PUT for its tarball.
 
-    A workspace bound to a repository takes no upload here: a v1 upload is never
-    speculative, and that workspace applies only what its tracked branch holds.
+    A workspace bound to a repository applies only what its tracked branch holds, so
+    it takes only a `speculative` upload here, which only a plan may use.
     """
     try:
         item, upload = service.create_config_version(
-            workspace_id, payload.size_bytes, created_by=provenance.from_request(request, current)
+            workspace_id,
+            payload.size_bytes,
+            speculative=payload.speculative,
+            created_by=provenance.from_request(request, current),
         )
     except service.WorkspaceNotFoundError as error:
         msg = "No such workspace."

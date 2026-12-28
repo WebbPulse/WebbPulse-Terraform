@@ -112,6 +112,19 @@ locals {
       ]
     }
 
+    "policy-sets" = {
+      hash_key  = "pk"
+      range_key = "sk"
+      attributes = [
+        { name = "pk", type = "S" },
+        { name = "sk", type = "S" },
+        { name = "policy_set_version_id", type = "S" },
+      ]
+      global_secondary_indexes = [
+        { name = "by_version", hash_key = "policy_set_version_id", projection_type = "ALL" },
+      ]
+    }
+
     "rate-limits" = {
       hash_key = "pk"
       attributes = [

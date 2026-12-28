@@ -459,36 +459,53 @@ def e2e_project_id(api: Any) -> str:
 
 
 @pytest.fixture
-def workspace(  # noqa: PLR0917, PLR0913
+def make_workspace(  # noqa: PLR0917, PLR0913
     api: Any,
     e2e_env: Any,
     run_role_arn: str,
     e2e_project_id: str,
     created_resources: list[Any],
     step_up_again: Callable[[], Any],
-) -> Iterator[dict[str, Any]]:
-    """A workspace this run owns, registered for cleanup before it is used.
+) -> Iterator[Callable[[], dict[str, Any]]]:
+    """Hand out workspaces this run owns, each registered for cleanup before it is used.
 
-    Teardown ends every run the case left behind and safe deletes the workspace,
+    Teardown ends every run the case left behind and safe deletes each workspace,
     whether the case passed or failed, so no execution, state object or run row
     outlives it. A workspace still managing resources is force deleted and the
     teardown fails, naming it. The delete is step-up gated, so teardown steps up first.
+
+    Yields:
+        A function that creates one workspace in the `e2e` project and returns its body.
     """
-    body = {
-        "name": f"{e2e_env.resource_prefix}{secrets.token_hex(3)}",
-        "engine": "terraform",
-        "engine_version": "1.11.0",
-        "run_role_arn": run_role_arn,
-        "project_id": e2e_project_id,
-    }
-    response = api.post("/api/v1/workspaces", json=body)
-    if response.status_code not in (200, 201):
-        pytest.fail(f"creating the workspace answered {response.status_code}: {response.text[:400]}")
-    created = dict(response.json())
-    created_resources.append({"kind": "workspace", "id": created["workspace_id"]})
+    workspace_ids: list[str] = []
+
+    def make() -> dict[str, Any]:
+        """Create one workspace and return its body."""
+        body = {
+            "name": f"{e2e_env.resource_prefix}{secrets.token_hex(3)}",
+            "engine": "terraform",
+            "engine_version": "1.11.0",
+            "run_role_arn": run_role_arn,
+            "project_id": e2e_project_id,
+        }
+        response = api.post("/api/v1/workspaces", json=body)
+        if response.status_code not in (200, 201):
+            pytest.fail(f"creating the workspace answered {response.status_code}: {response.text[:400]}")
+        created = dict(response.json())
+        created_resources.append({"kind": "workspace", "id": created["workspace_id"]})
+        workspace_ids.append(str(created["workspace_id"]))
+        return created
+
     try:
-        yield created
+        yield make
     finally:
-        failure = _delete_workspace(step_up_again(), str(created["workspace_id"]))
+        outcomes = [_delete_workspace(step_up_again(), workspace_id) for workspace_id in workspace_ids]
+        failure = "; ".join(outcome for outcome in outcomes if outcome)
         if failure:
             pytest.fail(f"e2e teardown did not leave the workspace cleanly deleted: {failure}")
+
+
+@pytest.fixture
+def workspace(make_workspace: Callable[[], dict[str, Any]]) -> dict[str, Any]:
+    """One workspace this run owns, deleted on teardown by `make_workspace`."""
+    return make_workspace()

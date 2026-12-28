@@ -20,7 +20,7 @@ from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, Res
 from webbpulse.identity.claims import AuthorizerClaims
 from webbpulse.identity.scopes import claims_scopes
 
-from app.common import audit
+from app.common import audit, provenance
 from app.common.composition.settings import get_settings
 from app.common.core import variable_cipher
 from app.common.core.auth import RUNS_APPLY, RUNS_READ, RUNS_WRITE, run_api_workspace_binding, scopes
@@ -83,7 +83,7 @@ def _base_url(request: Request) -> str:
 
 
 def _log_url(request: Request, kind: str, phase_identifier: str) -> str:
-    """A signed log URL for one plan or apply, readable without a bearer for a whole phase."""
+    """A signed log URL for one plan or apply, readable without a bearer until shortly after its phase ends."""
     try:
         token = tfe_runs.log_token(phase_identifier, get_settings())
     except variable_cipher.MasterKeyUnavailableError as error:
@@ -161,6 +161,43 @@ def _create_payload(
     return payload
 
 
+def _requested_config_version_id(relationships: Mapping[str, Any], workspace_id: str) -> str:
+    """The configuration version a create names, or the workspace's latest when it names none.
+
+    Only an absent or null relationship asks for the default. One that is present but
+    carries no id is a mistake, and is refused rather than run on another version.
+
+    Args:
+        relationships: The request's relationships.
+        workspace_id: The workspace the run is for.
+
+    Returns:
+        The configuration version's id.
+
+    Raises:
+        HTTPException: A 422 when the relationship is malformed or the workspace has no
+            configuration version to default to.
+        WorkspaceNotFoundError: No workspace with this id, when the default is asked for.
+    """
+    named = related_id(relationships, "configuration-version")
+    if named:
+        return named
+    relationship = relationships.get("configuration-version")
+    if relationship is not None and not (
+        isinstance(relationship, Mapping) and "data" in relationship and relationship["data"] is None
+    ):
+        msg = "The configuration-version relationship names no configuration version."
+        raise unprocessable(msg)
+    latest = tfe_runs.default_config_version_id(workspace_id)
+    if latest is None:
+        msg = (
+            "This run names no configuration version, and the workspace has no uploaded, non-speculative "
+            "configuration version to default to."
+        )
+        raise unprocessable(msg)
+    return latest
+
+
 @router.post("/runs", status_code=201)
 async def create_run(
     request: Request,
@@ -168,9 +205,16 @@ async def create_run(
 ) -> Response:
     """Queue or start a run on an uploaded configuration version.
 
+    A run that names no configuration version uses the workspace's latest uploaded one
+    that may apply, as on HCP: never a speculative or pull request one, and on a
+    workspace bound to a repository only one from its tracked branch. A workspace with
+    none is a 422.
+
     A run on a speculative configuration version is plan only, which is how a
     `terraform plan` without `-out` asks for one. `auto-apply`, which the CLI sends
     for `-auto-approve`, needs `runs:apply`, since it is a confirmation made up front.
+    A caller without that scope who leaves it out on a workspace that auto-applies gets a
+    run that waits for a confirmation.
     `save-plan`, which `terraform plan -out` sends, keeps the plan waiting for the
     `terraform apply <planfile>` that confirms it, and never applies on its own.
     A run that is not plan only on a configuration version from a pull request or an
@@ -179,25 +223,29 @@ async def create_run(
     attributes, relationships = await request_attributes(request)
     held = claims_scopes(current)
     workspace_id = related_id(relationships, "workspace")
-    config_version_id = related_id(relationships, "configuration-version")
-    if not workspace_id or not config_version_id:
-        msg = "A run needs a workspace and a configuration version."
-        raise unprocessable(msg)
-    if attributes.get("auto-apply") is True and RUNS_APPLY not in held:
-        msg = "Auto-approving a run needs the runs:apply scope."
+    if not workspace_id:
+        msg = "A run needs a workspace."
         raise unprocessable(msg)
     try:
+        config_version_id = _requested_config_version_id(relationships, workspace_id)
         config_version = workspace_reads.get_config_version(workspace_id, config_version_id)
         payload = _create_payload(
             attributes, workspace_id, config_version_id, speculative=bool(config_version.get("speculative"))
         )
-        created = service.create_run(payload, actor=actor_from_claims(current))
+        created = service.create_run(
+            payload,
+            actor=actor_from_claims(current),
+            created_by=provenance.from_request(request, current),
+            may_apply=RUNS_APPLY in held,
+        )
     except workspace_reads.WorkspaceNotFoundError as error:
         msg = "workspace"
         raise not_found(msg) from error
     except workspace_reads.ConfigVersionNotFoundError as error:
         msg = "configuration version"
         raise not_found(msg) from error
+    except service.AutoApplyNotPermittedError as error:
+        raise unprocessable(str(error)) from error
     except service.ConfigVersionNotReadyError as error:
         msg = "That configuration version has no uploaded configuration."
         raise unprocessable(msg) from error
@@ -306,7 +354,11 @@ def apply_run(
 ) -> Response:
     """Confirm a planned run, which is what answering `yes` at the CLI's prompt sends."""
     try:
-        confirmed = service.confirm_run(run_id, actor=actor_from_claims(current))
+        confirmed = service.confirm_run(
+            run_id,
+            actor=actor_from_claims(current),
+            moved_by=provenance.from_request(request, current),
+        )
     except service.RunNotFoundError as error:
         msg = "run"
         raise not_found(msg) from error
@@ -332,7 +384,11 @@ def discard_run(
 ) -> Response:
     """Discard a planned run, which is what answering anything else at the prompt sends."""
     try:
-        discarded = service.discard_run(run_id, actor=actor_from_claims(current))
+        discarded = service.discard_run(
+            run_id,
+            actor=actor_from_claims(current),
+            moved_by=provenance.from_request(request, current),
+        )
     except service.RunNotFoundError as error:
         msg = "run"
         raise not_found(msg) from error
@@ -345,13 +401,14 @@ def discard_run(
 
 @router.post("/runs/{run_id}/actions/cancel", status_code=202)
 def cancel_run(
+    request: Request,
     *,
     run_id: str = RunId,
-    _: Annotated[AuthorizerClaims, Depends(scopes(RUNS_WRITE))],
+    current: Annotated[AuthorizerClaims, Depends(scopes(RUNS_WRITE))],
 ) -> Response:
-    """Cancel a run, which is what an interrupt at the CLI sends."""
+    """Cancel a run, which is what an interrupt at the CLI sends, recording who cancelled it."""
     try:
-        service.cancel_run(run_id)
+        service.cancel_run(run_id, moved_by=provenance.from_request(request, current))
     except service.RunNotFoundError as error:
         msg = "run"
         raise not_found(msg) from error
@@ -384,12 +441,14 @@ def read_apply(
 
 
 def _log(phase_identifier: str, token: str, phase: Phase, offset: int, limit: int) -> Response:
-    """One window of a phase's log, for a path token signed for that phase."""
+    """One window of a phase's log, for a path token signed for that phase and still in its window."""
     settings = get_settings()
+    msg = "log"
     if not tfe_runs.verify_log_token(phase_identifier, token, settings):
-        msg = "log"
         raise not_found(msg)
     run = _run_or_404(tfe_runs.run_id_of(phase_identifier))
+    if not tfe_runs.log_token_in_window(token, run, phase, settings):
+        raise not_found(msg)
     body = tfe_runs.log_window(run, phase, offset, limit, settings)
     return Response(content=body, media_type="text/plain", headers={"Cache-Control": "no-store"})
 

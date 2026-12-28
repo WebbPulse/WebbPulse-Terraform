@@ -6,6 +6,7 @@ from typing import Any, Final, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from app.common.policies.run_policies import BundlePolicySet
 from app.common.runs.workspace_runs import RunStatus
 
 MAX_HEADER_NAME_LENGTH: Final = 64
@@ -128,6 +129,10 @@ class RunCreate(BaseModel):
     """Verify the workspace's staged `pending_run_role_arn`: the run is plan only and
     assumes the staged role instead of the current one, and the run role check
     switches the workspace over once it connects."""
+    auto_apply: bool | None = None
+    """Whether a plan with changes applies without a confirmation, overriding the workspace's
+    `auto_apply` for this run. True needs `runs:apply`. Null or left out follows the
+    workspace, and a creator without `runs:apply` then gets a run that waits."""
 
     @model_validator(mode="after")
     def _a_role_check_only_plans(self) -> RunCreate:
@@ -226,7 +231,7 @@ class Run(BaseModel):
     auto_apply: bool = False
     """Whether a plan with changes is confirmed by the control plane rather than a person,
     taken from the workspace's `auto_apply` at create. Never set on a plan only, pull
-    request or role check run."""
+    request or role check run, nor on one whose creator lacked `runs:apply`."""
     run_role_arn: str | None = None
     """The role this run was created with, and for a role check the role it assumes."""
     plan_role_arn: str | None = None
@@ -497,10 +502,10 @@ class WorkloadIdentity(BaseModel):
     azure: AzureWorkloadIdentity | None = None
 
 
-ArtifactKind = Literal["plan", "plan_json", "log", "outputs_json", "workdir"]
+ArtifactKind = Literal["plan", "plan_json", "log", "outputs_json", "workdir", "policy_results"]
 """The objects a phase uploads: the binary plan, its JSON rendering, the
-redacted transcript and, after an apply, the outputs with sensitive values
-dropped."""
+redacted transcript, what the attached policy sets made of the plan and, after
+an apply, the outputs with sensitive values dropped."""
 
 
 class ArtifactUploadCreate(BaseModel):
@@ -591,6 +596,8 @@ class RunBundle(BaseModel):
     """True for `-refresh-only`."""
     run_variables: dict[str, str] = {}
     """`-var` values set on this run, HCL expressions the runner writes to a tfvars file."""
+    policy_sets: list[BundlePolicySet] = Field(default_factory=list)
+    """The policy sets the runner judges the plan against, empty when none is attached and for an apply."""
 
 
 class PhaseResult(BaseModel):

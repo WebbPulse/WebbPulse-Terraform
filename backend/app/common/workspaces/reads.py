@@ -25,9 +25,10 @@ from webbpulse.pagination import iter_all
 from app.common.composition.settings import Settings, get_settings
 from app.common.core import variable_cipher
 from app.common.db import repositories
+from app.common.db.tables import CONFIG_VERSIONS_BY_WORKSPACE_INDEX
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Mapping
 
     from mypy_boto3_s3.client import S3Client
 
@@ -40,6 +41,9 @@ UPLOAD_TOO_LARGE: Final = "too_large"
 CONFIG_SOURCE_API: Final = "api"
 CONFIG_SOURCE_VCS_PUSH: Final = "vcs_push"
 CONFIG_SOURCE_VCS_PR: Final = "vcs_pr"
+CONFIG_SOURCE_AWS_CONNECT: Final = "aws_connect"
+"""The empty starter configuration Quick setup writes to verify a role on a workspace with no upload."""
+
 VCS_CONFIG_SOURCES: Final = frozenset({"vcs", CONFIG_SOURCE_VCS_PUSH, CONFIG_SOURCE_VCS_PR})
 """The config version sources ingest writes from a signed GitHub delivery. `vcs` is the
 single source rows carried before ingest told a push from a pull request."""
@@ -323,3 +327,40 @@ def get_config_version(
     if item is None or str(item.get("workspace_id")) != workspace_id:
         raise ConfigVersionNotFoundError(config_version_id)
     return reconcile_config_version(item, persist=persist, reject=reject, settings=resolved)
+
+
+def latest_config_version(
+    workspace_id: str,
+    *,
+    accepts: Callable[[Mapping[str, Any]], bool] | None = None,
+    settings: Settings | None = None,
+) -> dict[str, Any] | None:
+    """The workspace's newest uploaded config version, reconciled, or `None` when it has none.
+
+    Nothing is written, as with every read here. A row `accepts` turns down is skipped
+    before the bucket is consulted, so a pending upload the caller could not use costs
+    no HEAD.
+
+    Args:
+        workspace_id: The workspace whose config versions are read, which is not checked to exist.
+        accepts: Whether the caller can use a stored row. Every row when omitted.
+        settings: The deployment settings, read from the environment when omitted.
+
+    Returns:
+        The newest accepted row whose tarball is in the bucket.
+    """
+    resolved = settings or get_settings()
+    for item in iter_all(
+        repositories.config_versions(resolved).query_pages(
+            Key("workspace_id").eq(workspace_id),
+            index_name=CONFIG_VERSIONS_BY_WORKSPACE_INDEX,
+            ascending=False,
+        ),
+        reason="lookup-without-index",
+    ):
+        if accepts is not None and not accepts(item):
+            continue
+        reconciled = reconcile_config_version(item, settings=resolved)
+        if str(reconciled.get("status", "")) == "uploaded":
+            return reconciled
+    return None

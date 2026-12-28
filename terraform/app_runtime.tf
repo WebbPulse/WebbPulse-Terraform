@@ -4,6 +4,7 @@ locals {
     "config-versions",
     "github",
     "notification-configurations",
+    "policy-sets",
     "projects",
     "rate-limits",
     "registry",

@@ -7,6 +7,9 @@ shape and the status go-tfe reads at one step of that loop.
 from __future__ import annotations
 
 import json
+import time
+from datetime import UTC, datetime
+from typing import TYPE_CHECKING, Any
 from urllib.parse import urlparse
 
 import boto3
@@ -18,8 +21,15 @@ from app.common.db import repositories
 from app.domains.runs import run_options, tfe_runs
 from app.domains.runs import service as runs_service
 from app.domains.workspaces import service as workspaces_service
-from tests.conftest import ARTIFACTS_BUCKET, REGION, STATE_BUCKET
+from tests.conftest import ARTIFACTS_BUCKET, REGION, STATE_BUCKET, WORKSPACE_PAYLOAD
 from tests.domains.runs.test_logs import write_events
+
+if TYPE_CHECKING:
+    from fastapi.testclient import TestClient
+    from httpx2 import Response
+
+    from app.common.composition.settings import Settings
+    from app.domains.runs.schemas.run import Phase
 
 API = "/api/v2"
 JSON_API = "application/vnd.api+json"
@@ -165,16 +175,125 @@ def test_auto_approve_overrides_the_workspace(auth_client, workspace):
     assert runs_service.auto_apply_eligible(row | {"status": "awaiting_confirmation"}) is True
 
 
-def test_a_missing_configuration_version_is_a_422(auth_client, workspace):
-    """A run names its configuration version, as the CLI always does."""
-    body = {
-        "data": {
-            "type": "runs",
-            "relationships": {"workspace": {"data": {"type": "workspaces", "id": workspace["workspace_id"]}}},
+def _create_with(client, relationships: dict[str, object], **attributes: object) -> Response:
+    """POST a run with exactly these relationships."""
+    body = {"data": {"type": "runs", "attributes": attributes, "relationships": relationships}}
+    return client.post(f"{API}/runs", content=json.dumps(body), headers={"Content-Type": JSON_API})
+
+
+def _to_workspace(workspace_id: str) -> dict[str, object]:
+    """The relationships of a run that names only its workspace."""
+    return {"workspace": {"data": {"type": "workspaces", "id": workspace_id}}}
+
+
+def _stored_config_version(workspace_id: str, suffix: str, created_at: str, **fields: object) -> str:
+    """Store an uploaded config version row created at a given time, and return its id."""
+    config_version_id = f"cv-01M9F5FQWF4RREEHBPSTYANH{suffix}"
+    repositories.config_versions(get_settings()).put(
+        {
+            "config_version_id": config_version_id,
+            "workspace_id": workspace_id,
+            "key": f"configs/{workspace_id}/{config_version_id}.tar.gz",
+            "status": "uploaded",
+            "size_bytes": 1024,
+            "source": "api",
+            "created_at": created_at,
+            **fields,
         }
+    )
+    return config_version_id
+
+
+@pytest.mark.usefixtures("state_machine")
+@pytest.mark.parametrize("extra", [{}, {"configuration-version": {"data": None}}])
+def test_a_run_naming_no_version_uses_the_latest_usable_one(auth_client, workspace, extra):
+    """Newer speculative, still pending and starter versions are passed over for the latest usable upload."""
+    workspace_id = workspace["workspace_id"]
+    _stored_config_version(workspace_id, "V1", "2026-12-10T01:00:00+00:00")
+    latest = _stored_config_version(workspace_id, "V2", "2026-12-10T02:00:00+00:00")
+    _stored_config_version(workspace_id, "V3", "2026-12-10T03:00:00+00:00", speculative=True)
+    _stored_config_version(workspace_id, "V4", "2026-12-10T04:00:00+00:00", status="pending")
+    _stored_config_version(workspace_id, "V5", "2026-12-10T05:00:00+00:00", source="aws_connect")
+    response = _create_with(auth_client, _to_workspace(workspace_id) | extra)
+    assert response.status_code == 201, response.text
+    data = response.json()["data"]
+    assert data["relationships"]["configuration-version"]["data"]["id"] == latest
+    assert data["attributes"]["plan-only"] is False
+
+
+@pytest.mark.usefixtures("state_machine")
+def test_a_run_naming_no_version_on_a_repository_uses_its_tracked_branch(auth_client):
+    """A pull request, another branch, another repository and an upload never become the default."""
+    created = auth_client.post(
+        "/api/v1/workspaces",
+        json={**WORKSPACE_PAYLOAD, "name": "tracked", "vcs_repo": "WebbPulse/Example", "tracked_branch": "main"},
+    )
+    assert created.status_code == 201, created.text
+    workspace_id = created.json()["workspace_id"]
+    push = {"repo": "WebbPulse/Example", "sha": "a" * 40, "branch": "main", "pr_number": None}
+    pull = push | {"pr_number": 7}
+    head = _stored_config_version(workspace_id, "V1", "2026-12-10T01:00:00+00:00", source="vcs_push", vcs=push)
+    _stored_config_version(workspace_id, "V2", "2026-12-10T02:00:00+00:00", source="vcs_pr", speculative=True, vcs=pull)
+    _stored_config_version(workspace_id, "V3", "2026-12-10T03:00:00+00:00", source="vcs", vcs=pull)
+    _stored_config_version(
+        workspace_id, "V4", "2026-12-10T04:00:00+00:00", source="vcs_push", vcs=push | {"branch": "other"}
+    )
+    _stored_config_version(
+        workspace_id, "V5", "2026-12-10T05:00:00+00:00", source="vcs_push", vcs=push | {"repo": "WebbPulse/Other"}
+    )
+    _stored_config_version(workspace_id, "V6", "2026-12-10T06:00:00+00:00")
+    response = _create_with(auth_client, _to_workspace(workspace_id))
+    assert response.status_code == 201, response.text
+    data = response.json()["data"]
+    assert data["relationships"]["configuration-version"]["data"]["id"] == head
+    assert data["attributes"]["plan-only"] is False
+
+
+def test_a_run_naming_no_version_is_a_422_when_the_workspace_has_none_usable(auth_client, workspace):
+    """A speculative version and the Quick setup starter are not something to default to."""
+    workspace_id = workspace["workspace_id"]
+    _stored_config_version(workspace_id, "V1", "2026-12-10T01:00:00+00:00", speculative=True)
+    _stored_config_version(workspace_id, "V2", "2026-12-10T02:00:00+00:00", source="aws_connect")
+    response = _create_with(auth_client, _to_workspace(workspace_id))
+    assert response.status_code == 422, response.text
+    assert "configuration version" in response.json()["errors"][0]["detail"]
+    assert runs_service.list_runs(workspace_id) == []
+
+
+@pytest.mark.usefixtures("uploaded_config_version")
+@pytest.mark.parametrize("malformed", [{"data": {"type": "configuration-versions", "id": ""}}, {}, "cv-1"])
+def test_a_malformed_configuration_version_is_a_422_and_never_the_default(auth_client, workspace, malformed):
+    """A relationship that is present but names nothing is refused, not run on the latest version."""
+    workspace_id = workspace["workspace_id"]
+    response = _create_with(auth_client, _to_workspace(workspace_id) | {"configuration-version": malformed})
+    assert response.status_code == 422, response.text
+    assert runs_service.list_runs(workspace_id) == []
+
+
+@pytest.mark.usefixtures("state_machine")
+def test_a_named_configuration_version_wins_over_a_newer_one(auth_client, workspace):
+    """An explicit relationship is used as given."""
+    workspace_id = workspace["workspace_id"]
+    named = _stored_config_version(workspace_id, "V1", "2026-12-10T01:00:00+00:00")
+    _stored_config_version(workspace_id, "V2", "2026-12-10T02:00:00+00:00")
+    response = _create(auth_client, workspace_id, named)
+    assert response.status_code == 201, response.text
+    assert response.json()["data"]["relationships"]["configuration-version"]["data"]["id"] == named
+
+
+def test_a_run_naming_no_workspace_is_a_422(auth_client, uploaded_config_version):
+    """A configuration version alone does not say where to run."""
+    config_version_id = uploaded_config_version["config_version_id"]
+    relationships: dict[str, object] = {
+        "configuration-version": {"data": {"type": "configuration-versions", "id": config_version_id}}
     }
-    response = auth_client.post(f"{API}/runs", content=json.dumps(body), headers={"Content-Type": JSON_API})
-    assert response.status_code == 422
+    assert _create_with(auth_client, relationships).status_code == 422
+    assert _create_with(auth_client, {}).status_code == 422
+
+
+def test_a_run_naming_only_an_unknown_workspace_is_a_404(auth_client):
+    """An unknown workspace is not reported as one missing its configuration."""
+    assert _create_with(auth_client, _to_workspace("ws-01M9F5FQWF4RREEHBPSTYANHZZ")).status_code == 404
 
 
 def test_a_plan_waiting_on_its_token_still_reads_running(auth_client, planned_with_changes):
@@ -538,6 +657,116 @@ def test_an_expired_log_token_is_refused(settings):
     assert tfe_runs.verify_log_token("plan-X", token, settings, now=issued + 60)
     assert not tfe_runs.verify_log_token("plan-X", token, settings, now=issued + tfe_runs.LOG_URL_TTL_SECONDS + 1)
     assert not tfe_runs.verify_log_token("plan-Y", token, settings, now=issued + 60)
+
+
+MINUTE = 60
+
+
+def _read_log(client: TestClient, run_id: str, phase: Phase, *, issued: float) -> Response:
+    """Read a phase's log with a token issued at a Unix time."""
+    kind, identifier = (
+        ("plans", tfe_runs.plan_id(run_id)) if phase == "plan" else ("applies", tfe_runs.apply_id(run_id))
+    )
+    token = tfe_runs.log_token(identifier, get_settings(), now=issued)
+    return client.get(f"{API}/{kind}/{identifier}/logs/{token}", params={"limit": 65536, "offset": 0})
+
+
+def _set_finished_at(run_id: str, moment: float) -> None:
+    """Move a finished run's end to a Unix time."""
+    repositories.runs(get_settings()).update(
+        {"run_id": run_id},
+        update_expression="SET finished_at = :finished",
+        expression_values={":finished": datetime.fromtimestamp(moment, UTC).isoformat()},
+    )
+
+
+@pytest.fixture
+def applying_run(auth_client: TestClient, awaiting_confirmation: dict[str, Any]) -> str:
+    """The id of a run whose apply is running."""
+    run_id = str(awaiting_confirmation["run_id"])
+    assert auth_client.post(f"{API}/runs/{run_id}/actions/apply", content=b"{}").status_code == 202
+    return run_id
+
+
+@pytest.mark.usefixtures("runner_log_group")
+def test_a_log_token_reads_for_as_long_as_its_plan_runs(client: TestClient, created_run: dict[str, Any]) -> None:
+    """The CLI fetches one URL and streams a two hour plan from it, up to the hard limit."""
+    run_id = str(created_run["run_id"])
+    now = time.time()
+    assert _read_log(client, run_id, "plan", issued=now - 120 * MINUTE).status_code == 200
+    past_limit = now - tfe_runs.LOG_URL_TTL_SECONDS - MINUTE
+    assert _read_log(client, run_id, "plan", issued=past_limit).status_code == 404
+
+
+@pytest.mark.usefixtures("runner_log_group")
+def test_a_log_token_reads_the_end_of_its_apply_and_then_stops(client: TestClient, applying_run: str) -> None:
+    """A token issued mid-apply reads the end marker within the grace, and nothing after it."""
+    now = time.time()
+    issued = now - 240 * MINUTE
+    assert _read_log(client, applying_run, "apply", issued=issued).status_code == 200
+
+    runs_service.finish_run(applying_run, "applied")
+    _set_finished_at(applying_run, now - MINUTE)
+    ending = _read_log(client, applying_run, "apply", issued=issued)
+    assert ending.status_code == 200
+    assert ending.content.endswith(b"\x03")
+
+    _set_finished_at(applying_run, now - 3 * MINUTE)
+    assert _read_log(client, applying_run, "apply", issued=issued).status_code == 404
+    assert _read_log(client, applying_run, "apply", issued=now - 4 * MINUTE).status_code == 404
+
+
+@pytest.mark.usefixtures("runner_log_group")
+def test_a_finished_phase_reads_for_fifteen_minutes_from_issue(client: TestClient, applying_run: str) -> None:
+    """A token issued to read a finished log lasts fifteen minutes."""
+    now = time.time()
+    runs_service.finish_run(applying_run, "applied")
+    _set_finished_at(applying_run, now - 60 * MINUTE)
+    assert _read_log(client, applying_run, "apply", issued=now - 14 * MINUTE).status_code == 200
+    assert _read_log(client, applying_run, "apply", issued=now - 16 * MINUTE).status_code == 404
+
+
+@pytest.mark.usefixtures("runner_log_group")
+def test_a_run_not_yet_settled_still_reads_its_end(client: TestClient, created_run: dict[str, Any]) -> None:
+    """The state machine's endings carry no end time at first, and must not cut the CLI off."""
+    run_id = str(created_run["run_id"])
+    _errored(run_id, ASSUME_ROLE_ERROR)
+    issued = time.time() - 60 * MINUTE
+    assert _read_log(client, run_id, "plan", issued=issued).status_code == 200
+    _set_finished_at(run_id, time.time() - 3 * MINUTE)
+    assert _read_log(client, run_id, "plan", issued=issued).status_code == 404
+
+
+def test_a_plan_token_ends_with_its_plan_not_its_run(
+    client: TestClient, settings: Settings, awaiting_confirmation: dict[str, Any]
+) -> None:
+    """A plan's token closes on the transcript's time, and a later decision does not reopen it."""
+    run_id = str(awaiting_confirmation["run_id"])
+    s3 = boto3.client("s3", region_name=REGION)
+    key = runs_service.log_key(run_id, "plan")
+    s3.put_object(Bucket=ARTIFACTS_BUCKET, Key=key, Body=b"Plan: 2 to add\n")
+    ended = s3.head_object(Bucket=ARTIFACTS_BUCKET, Key=key)["LastModified"].timestamp()
+    issued = ended - 60 * MINUTE
+    assert _read_log(client, run_id, "plan", issued=issued).status_code == 200
+
+    token = tfe_runs.log_token(tfe_runs.plan_id(run_id), settings, now=issued)
+    within, after = ended + MINUTE, ended + 3 * MINUTE
+    assert tfe_runs.log_token_in_window(token, awaiting_confirmation, "plan", settings, now=within)
+    assert not tfe_runs.log_token_in_window(token, awaiting_confirmation, "plan", settings, now=after)
+
+    discarded = runs_service.finish_run(run_id, "discarded")
+    discarded["finished_at"] = datetime.fromtimestamp(after, UTC).isoformat()
+    assert not tfe_runs.log_token_in_window(token, discarded, "plan", settings, now=after)
+
+
+def test_a_plan_without_a_transcript_ends_when_its_run_last_moved(
+    settings: Settings, awaiting_confirmation: dict[str, Any]
+) -> None:
+    """With no transcript to date a waiting plan by, its run's last write closes the token."""
+    ended = datetime.fromisoformat(awaiting_confirmation["updated_at"]).timestamp()
+    token = tfe_runs.log_token("plan-X", settings, now=ended - 60 * MINUTE)
+    assert tfe_runs.log_token_in_window(token, awaiting_confirmation, "plan", settings, now=ended + MINUTE)
+    assert not tfe_runs.log_token_in_window(token, awaiting_confirmation, "plan", settings, now=ended + 3 * MINUTE)
 
 
 def test_the_queue_routes_answer_empty(auth_client, created_run):

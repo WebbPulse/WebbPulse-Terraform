@@ -9,11 +9,14 @@ import logging
 from typing import Any
 
 import pytest
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from httpx2 import Response
 from webbpulse.audit import AuditQuery
 
 from app.common import audit
-from app.common.core.auth import ADMIN, ALL_SCOPES
+from app.common.core.auth import ADMIN, ALL_SCOPES, RUNS_APPLY, RUNS_READ, RUNS_WRITE, WORKSPACES_WRITE
+from app.common.db import repositories
 from app.domains.runs import reporting
 from app.domains.runs import service as runs_service
 from app.domains.runs.consumers import confirmations
@@ -83,11 +86,16 @@ def _create(auth_client: TestClient, workspace: dict[str, Any], config_version: 
     return response.json()
 
 
-def _plan(run_id: str, *, exit_code: int = 0, add: int = 1) -> dict[str, Any]:
+def _plan(run_id: str, *, exit_code: int = 0, add: int = 1, destroy: int = 0) -> dict[str, Any]:
     """Report the plan phase as the runner would."""
     return runs_service.record_phase_result(
         run_id,
-        {"phase": "plan", "exit_code": exit_code, "changes": {"add": add, "change": 0, "destroy": 0}, "error": ""},
+        {
+            "phase": "plan",
+            "exit_code": exit_code,
+            "changes": {"add": add, "change": 0, "destroy": destroy},
+            "error": "",
+        },
     )
 
 
@@ -174,12 +182,207 @@ def test_a_push_run_auto_applies(auto_workspace, uploaded_config_version):
         },
         actor=None,
         source="vcs_push",
+        may_apply=True,
     )
     _plan(run["run_id"])
 
     confirmations.handle_record(_record(run["run_id"]))
 
     assert runs_service.get_run(run["run_id"])["status"] == "applying"
+
+
+def _hold_destroys(auth_client: TestClient, workspace: dict[str, Any], *, value: bool) -> None:
+    """Turn the workspace's guard against auto-applied destroys on or off as an admin."""
+    response = auth_client.patch(
+        f"/api/v1/workspaces/{workspace['workspace_id']}", json={"auto_apply_hold_destroys": value}
+    )
+    assert response.status_code == 200, response.text
+
+
+def _planned_run(
+    workspace: dict[str, Any], config_version: dict[str, Any], *, source: str, is_destroy: bool, destroy: int
+) -> str:
+    """Create a run from `source`, report a plan with that many destroys, land its token and return its id."""
+    run_id = runs_service.create_run(
+        {
+            "workspace_id": workspace["workspace_id"],
+            "config_version_id": config_version["config_version_id"],
+            "is_destroy": is_destroy,
+        },
+        actor=None,
+        source=source,
+        may_apply=True,
+    )["run_id"]
+    _plan(run_id, destroy=destroy)
+    confirmations.handle_record(_record(run_id))
+    return str(run_id)
+
+
+BOTH_SOURCES = pytest.mark.parametrize("source", ["api", "vcs_push"])
+DESTROYS = pytest.mark.parametrize(("is_destroy", "destroy"), [(False, 1), (True, 1), (True, 0)])
+
+
+@BOTH_SOURCES
+@DESTROYS
+@pytest.mark.usefixtures("state_machine")
+def test_a_run_that_destroys_auto_applies_by_default(  # noqa: PLR0913, PLR0917
+    source: str,
+    is_destroy: bool,  # noqa: FBT001
+    destroy: int,
+    auto_workspace: dict[str, Any],
+    uploaded_config_version: dict[str, Any],
+    stepfunctions: RecordingStepFunctions,
+) -> None:
+    """Without the guard, auto-apply confirms destroys like any other change."""
+    assert auto_workspace["auto_apply_hold_destroys"] is False
+
+    run_id = _planned_run(
+        auto_workspace, uploaded_config_version, source=source, is_destroy=is_destroy, destroy=destroy
+    )
+
+    assert runs_service.get_run(run_id)["status"] == "applying"
+    assert [call["taskToken"] for call in stepfunctions.successes] == [TASK_TOKEN]
+
+
+@BOTH_SOURCES
+@DESTROYS
+@pytest.mark.usefixtures("state_machine")
+def test_the_guard_holds_a_run_that_destroys(  # noqa: PLR0913, PLR0917
+    source: str,
+    is_destroy: bool,  # noqa: FBT001
+    destroy: int,
+    auth_client: TestClient,
+    auto_workspace: dict[str, Any],
+    uploaded_config_version: dict[str, Any],
+    stepfunctions: RecordingStepFunctions,
+) -> None:
+    """A destroy run, or a plan that counts a destroy, is held and a person can still confirm it."""
+    _hold_destroys(auth_client, auto_workspace, value=True)
+
+    run_id = _planned_run(
+        auto_workspace, uploaded_config_version, source=source, is_destroy=is_destroy, destroy=destroy
+    )
+
+    stored = runs_service.get_run(run_id)
+    assert stored["status"] == "awaiting_confirmation"
+    assert stored["auto_apply"] is False
+    assert stepfunctions.successes == []
+
+    response = auth_client.post(f"/api/v1/runs/{run_id}/confirm")
+    assert response.status_code == 200, response.text
+    assert runs_service.get_run(run_id)["status"] == "applying"
+
+
+@BOTH_SOURCES
+@pytest.mark.usefixtures("state_machine", "stepfunctions")
+def test_the_guard_lets_a_plan_without_destroys_apply(
+    source: str,
+    auth_client: TestClient,
+    auto_workspace: dict[str, Any],
+    uploaded_config_version: dict[str, Any],
+) -> None:
+    """Only destroys are held, so other changes keep auto-applying."""
+    _hold_destroys(auth_client, auto_workspace, value=True)
+
+    run_id = _planned_run(auto_workspace, uploaded_config_version, source=source, is_destroy=False, destroy=0)
+
+    assert runs_service.get_run(run_id)["status"] == "applying"
+
+
+@pytest.mark.parametrize("is_destroy", [False, True])
+def test_a_run_that_asked_to_auto_apply_passes_the_guard(
+    is_destroy: bool,  # noqa: FBT001
+    auth_client: TestClient,
+    auto_workspace: dict[str, Any],
+    uploaded_config_version: dict[str, Any],
+    stepfunctions: RecordingStepFunctions,
+) -> None:
+    """`-auto-approve` is the creator's own choice for this run, so its destroys apply."""
+    _hold_destroys(auth_client, auto_workspace, value=True)
+    response = _create_through(
+        auth_client, V2, auto_workspace, uploaded_config_version, **{"auto-apply": True, "is-destroy": is_destroy}
+    )
+    run_id = _created_id(response, V2)
+    _plan(run_id, destroy=1)
+
+    confirmations.handle_record(_record(run_id))
+
+    assert runs_service.get_run(run_id)["status"] == "applying"
+    assert [call["taskToken"] for call in stepfunctions.successes] == [TASK_TOKEN]
+
+
+def _guard_on_v2(client: TestClient, workspace_id: str) -> object:
+    """The guard as `/api/v2` renders it for this workspace."""
+    response = client.get(f"/api/v2/workspaces/{workspace_id}")
+    assert response.status_code == 200, response.text
+    return response.json()["data"]["attributes"]["auto-apply-hold-destroys"]
+
+
+def test_the_guard_round_trips(auth_client: TestClient, workspace: dict[str, Any]) -> None:
+    """The guard is off until set, and both APIs read back what an edit stored."""
+    workspace_id = workspace["workspace_id"]
+    assert workspace["auto_apply_hold_destroys"] is False
+    assert _guard_on_v2(auth_client, workspace_id) is False
+
+    for value in (True, False):
+        _hold_destroys(auth_client, workspace, value=value)
+        read = auth_client.get(f"/api/v1/workspaces/{workspace_id}").json()
+        assert read["auto_apply_hold_destroys"] is value
+        assert read["auto_apply"] is False
+        assert _guard_on_v2(auth_client, workspace_id) is value
+
+
+def test_a_workspace_can_be_created_with_the_guard_on(auth_client: TestClient) -> None:
+    """The create stores the guard like the edit does."""
+    response = auth_client.post(
+        "/api/v1/workspaces", json=WORKSPACE_PAYLOAD | {"name": "guarded", "auto_apply_hold_destroys": True}
+    )
+
+    assert response.status_code == 201, response.text
+    assert response.json()["auto_apply_hold_destroys"] is True
+    assert _guard_on_v2(auth_client, response.json()["workspace_id"]) is True
+
+
+def test_the_guard_cannot_be_null(auth_client: TestClient, workspace: dict[str, Any]) -> None:
+    """The guard is always on or off, never cleared."""
+    response = auth_client.patch(
+        f"/api/v1/workspaces/{workspace['workspace_id']}", json={"auto_apply_hold_destroys": None}
+    )
+
+    assert response.status_code == 422, response.text
+
+
+def test_a_non_admin_cannot_change_the_guard(app: FastAPI, auth_client: TestClient, workspace: dict[str, Any]) -> None:
+    """Workspace write is not enough to lift or set what auto-apply may destroy."""
+    path = f"/api/v1/workspaces/{workspace['workspace_id']}"
+    _hold_destroys(auth_client, workspace, value=True)
+
+    with _person(app, admin=False) as client:
+        lifted = client.patch(path, json={"auto_apply_hold_destroys": False})
+        resent = client.patch(path, json={"auto_apply_hold_destroys": True})
+
+    assert lifted.status_code == 403, lifted.text
+    assert resent.status_code == 200, resent.text
+
+
+def test_only_turning_the_guard_off_takes_the_step_up(app: FastAPI, workspace: dict[str, Any]) -> None:
+    """Lifting the guard lets the system confirm destroys, so a stale admin session may only set it."""
+    path = f"/api/v1/workspaces/{workspace['workspace_id']}"
+
+    with _person(app, admin=True, auth_age=24 * 3600) as client:
+        turned_on = client.patch(path, json={"auto_apply_hold_destroys": True})
+        turned_off = client.patch(path, json={"auto_apply_hold_destroys": False})
+
+    assert turned_on.status_code == 200, turned_on.text
+    assert turned_off.status_code == 401, turned_off.text
+
+
+def test_a_guard_change_is_audited(auth_client: TestClient, workspace: dict[str, Any]) -> None:
+    """The change is recorded as an auto-apply change, naming only the guard."""
+    _hold_destroys(auth_client, workspace, value=True)
+
+    page = audit.store().list_events(audit.AUDIT_TENANT, AuditQuery(action=audit.AUTO_APPLY_CHANGED))
+    assert [event.after for event in page.events] == [{"auto_apply_hold_destroys": True}]
 
 
 def test_an_errored_plan_never_applies(auth_client, auto_workspace, uploaded_config_version, stepfunctions):
@@ -336,3 +539,184 @@ def test_null_is_not_a_value(auth_client, workspace):
     response = auth_client.patch(f"/api/v1/workspaces/{workspace['workspace_id']}", json={"auto_apply": None})
 
     assert response.status_code == 422, response.text
+
+
+V1: str = "v1"
+V2: str = "v2"
+BOTH_APIS = pytest.mark.parametrize("api", [V1, V2])
+
+
+def _create_through(
+    client: TestClient, api: str, workspace: dict[str, Any], config_version: dict[str, Any], **attributes: Any
+) -> Response:
+    """Create a run over the native API or the one the Terraform CLI calls.
+
+    Args:
+        client: The caller.
+        api: `v1` for the native API, `v2` for the CLI's.
+        workspace: The workspace to run on.
+        config_version: The uploaded config version to run.
+        **attributes: Extra run attributes by their native names, sent hyphenated on v2.
+
+    Returns:
+        The create's response.
+    """
+    workspace_id, config_version_id = workspace["workspace_id"], config_version["config_version_id"]
+    if api == V1:
+        return client.post(
+            "/api/v1/runs",
+            json={"workspace_id": workspace_id, "config_version_id": config_version_id} | attributes,
+        )
+    body = {
+        "data": {
+            "type": "runs",
+            "attributes": {name.replace("_", "-"): value for name, value in attributes.items()},
+            "relationships": {
+                "workspace": {"data": {"type": "workspaces", "id": workspace_id}},
+                "configuration-version": {"data": {"type": "configuration-versions", "id": config_version_id}},
+            },
+        }
+    }
+    return client.post("/api/v2/runs", content=json.dumps(body), headers={"Content-Type": "application/vnd.api+json"})
+
+
+def _created_id(response: Response, api: str) -> str:
+    """The id of the run a create answered with."""
+    assert response.status_code == 201, response.text
+    return str(response.json()["run_id"] if api == V1 else response.json()["data"]["id"])
+
+
+def _finish_plan(run_id: str) -> dict[str, Any]:
+    """Report a plan with changes, land the confirmation token and return the stored run."""
+    _plan(run_id)
+    confirmations.handle_record(_record(run_id))
+    return runs_service.get_run(run_id)
+
+
+@BOTH_APIS
+def test_a_caller_who_cannot_apply_gets_a_run_that_waits(  # noqa: PLR0917, PLR0913
+    api, scoped_client, auth_client, auto_workspace, uploaded_config_version, stepfunctions
+):
+    """Leaving auto-apply out on an auto-apply workspace never turns `runs:write` into an apply."""
+    client = scoped_client(RUNS_READ, RUNS_WRITE)
+    run_id = _created_id(_create_through(client, api, auto_workspace, uploaded_config_version), api)
+    assert runs_service.get_run(run_id)["auto_apply"] is False
+
+    assert _finish_plan(run_id)["status"] == "awaiting_confirmation"
+    assert stepfunctions.successes == []
+    assert client.post(f"/api/v1/runs/{run_id}/confirm").status_code == 403
+
+    assert auth_client.post(f"/api/v1/runs/{run_id}/confirm").status_code == 200
+    assert runs_service.get_run(run_id)["status"] == "applying"
+
+
+@BOTH_APIS
+def test_a_caller_who_can_apply_still_auto_applies(
+    api, scoped_client, auto_workspace, uploaded_config_version, stepfunctions
+):
+    """`runs:apply` beside `runs:write` keeps the workspace's setting working."""
+    client = scoped_client(RUNS_READ, RUNS_WRITE, RUNS_APPLY)
+    run_id = _created_id(_create_through(client, api, auto_workspace, uploaded_config_version), api)
+
+    assert _finish_plan(run_id)["status"] == "applying"
+    assert [call["taskToken"] for call in stepfunctions.successes] == [TASK_TOKEN]
+
+
+@pytest.mark.parametrize(("api", "status"), [(V1, 403), (V2, 422)])
+@pytest.mark.usefixtures("stepfunctions")
+def test_asking_to_auto_apply_without_the_scope_is_refused(
+    api, status, scoped_client, auto_workspace, uploaded_config_version
+):
+    """An outright request is refused rather than quietly held, and stores no run."""
+    client = scoped_client(RUNS_READ, RUNS_WRITE)
+
+    response = _create_through(client, api, auto_workspace, uploaded_config_version, auto_apply=True)
+
+    assert response.status_code == status, response.text
+    assert "runs:apply" in response.text
+    if api == V1:
+        assert response.json()["error_code"] == "AUTO_APPLY_NOT_PERMITTED"
+    assert runs_service.list_runs(auto_workspace["workspace_id"]) == []
+
+
+@BOTH_APIS
+@pytest.mark.parametrize("value", [None, False])
+def test_a_null_or_false_choice_without_the_scope_waits(  # noqa: PLR0917, PLR0913
+    api, value, scoped_client, auto_workspace, uploaded_config_version, stepfunctions
+):
+    """Neither value asks to apply, so the create is accepted and its run waits for a person."""
+    client = scoped_client(RUNS_READ, RUNS_WRITE)
+    created = _create_through(client, api, auto_workspace, uploaded_config_version, auto_apply=value)
+    run_id = _created_id(created, api)
+    assert runs_service.get_run(run_id)["auto_apply"] is False
+
+    assert _finish_plan(run_id)["status"] == "awaiting_confirmation"
+    assert stepfunctions.successes == []
+
+
+@BOTH_APIS
+@pytest.mark.parametrize(
+    ("workspace_setting", "choice", "status"),
+    [(False, True, "applying"), (True, False, "awaiting_confirmation"), (True, None, "applying")],
+)
+def test_a_choice_by_a_caller_who_can_apply_overrides_the_workspace(  # noqa: PLR0917, PLR0913
+    api, workspace_setting, choice, status, auth_client, auto_workspace, uploaded_config_version, stepfunctions
+):
+    """True and false decide for the run, and null follows the workspace."""
+    _set_auto_apply(auth_client, auto_workspace, value=workspace_setting)
+    created = _create_through(auth_client, api, auto_workspace, uploaded_config_version, auto_apply=choice)
+
+    assert _finish_plan(_created_id(created, api))["status"] == status
+    assert len(stepfunctions.successes) == (1 if status == "applying" else 0)
+
+
+def test_a_later_edit_cannot_make_a_held_run_apply(
+    scoped_client, auth_client, auto_workspace, uploaded_config_version, stepfunctions
+):
+    """Neither the caller's own edit nor an admin turning auto-apply back on revives the run's apply."""
+    client = scoped_client(RUNS_READ, RUNS_WRITE, WORKSPACES_WRITE)
+    _set_auto_apply(auth_client, auto_workspace, value=False)
+    run_id = _created_id(_create_through(client, V1, auto_workspace, uploaded_config_version), V1)
+    refused = client.patch(f"/api/v1/workspaces/{auto_workspace['workspace_id']}", json={"auto_apply": True})
+    assert refused.status_code == 403, refused.text
+    _set_auto_apply(auth_client, auto_workspace, value=True)
+
+    assert _finish_plan(run_id)["status"] == "awaiting_confirmation"
+    assert stepfunctions.successes == []
+
+
+@pytest.mark.parametrize("override", [False, True])
+def test_a_run_row_set_to_auto_apply_still_answers_to_its_creator(
+    override, scoped_client, auto_workspace, uploaded_config_version, stepfunctions
+):
+    """The decision at the plan's end reads the creator's power, not only the run's flag."""
+    client = scoped_client(RUNS_READ, RUNS_WRITE)
+    run_id = _created_id(_create_through(client, V1, auto_workspace, uploaded_config_version), V1)
+    repositories.runs().update(
+        {"run_id": run_id},
+        update_expression="SET auto_apply = :on, auto_apply_override = :override",
+        expression_values={":on": True, ":override": override},
+    )
+
+    stored = _finish_plan(run_id)
+
+    assert stored["status"] == "awaiting_confirmation"
+    assert stored["auto_apply"] is False
+    assert stepfunctions.successes == []
+
+
+@pytest.mark.parametrize(("source", "status"), [("api", "awaiting_confirmation"), ("vcs_push", "applying")])
+@pytest.mark.usefixtures("stepfunctions")
+def test_a_run_from_before_the_record_applies_only_for_a_push(
+    source, status, auth_client, auto_workspace, uploaded_config_version
+):
+    """A run in flight across the upgrade names no creator power, so only a push's still applies."""
+    run_id = _create(auth_client, auto_workspace, uploaded_config_version)["run_id"]
+    repositories.runs().update(
+        {"run_id": run_id},
+        update_expression="SET #source = :source REMOVE auto_apply_authorized",
+        expression_names={"#source": "source"},
+        expression_values={":source": source},
+    )
+
+    assert _finish_plan(run_id)["status"] == status

@@ -32,7 +32,14 @@ MAX_PAGE_SIZE: Final = 100
 EXPORT_LIMIT: Final = 5000
 """The most rows one CSV export carries. A wider range is narrowed with the time filters."""
 
-TARGET_TYPES: Final = (audit.WORKSPACE, audit.API_KEY, audit.DEVICE_GRANT, audit.GITHUB_APP)
+TARGET_TYPES: Final = (
+    audit.WORKSPACE,
+    audit.API_KEY,
+    audit.DEVICE_GRANT,
+    audit.GITHUB_APP,
+    audit.RUN,
+    audit.POLICY_SET,
+)
 
 
 def _query(  # noqa: PLR0917, PLR0913
