@@ -215,6 +215,9 @@ connect imports tags and `resync` exists. Provider uploads need no GitHub App:
 the provider repo's release workflow writes to
 `registry/provider-uploads/<ns>/<type>/<version>/<run>/` with `upload.json` last,
 and signatures are verified against SSM `/<prefix>/provider-signing/public-key`.
+Terraform prints the module location it was given when a download fails, so the
+download route hands out a relative URL with a single-use ticket and serves the
+archive itself; only an archive too big for a function response gets a presigned URL.
 
 **VCS.** GitHub signs no timestamp, so deliveries older than `MAX_DELIVERY_AGE`
 (three days) are dropped and the delivery-keyed dedupe handles replays. Ingest

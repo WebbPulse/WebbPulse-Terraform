@@ -28,7 +28,7 @@ ALLOWED: dict[str, str] = {
     "POST /api/v1/runs/{run_id}/runner-token": "signed STS identity of the run's ECS task (runs/runner_tokens.py)",
     "POST /api/v1/github/webhooks": "GitHub HMAC signature, refused without a secret (common/github/webhooks.py)",
     "GET /v1/modules/{namespace}/{name}/{provider}/versions": "registry:read bearer (registry/protocol_router.py)",
-    "GET /v1/modules/{namespace}/{name}/{provider}/{version}/download": "registry:read bearer (registry/protocol_router.py)",
+    "GET /v1/modules/{namespace}/{name}/{provider}/{version}/download": "registry:read bearer or single-use ticket (registry/protocol_router.py)",
     "GET /v1/providers/{namespace}/{type}/versions": "registry:read bearer (registry/protocol_router.py)",
     "GET /v1/providers/{namespace}/{type}/{version}/download/{os}/{arch}": "registry:read bearer (registry/protocol_router.py)",
     "POST /v1/oauth/token": "single-use code with PKCE and expiry (workspaces/terraform_login.py)",

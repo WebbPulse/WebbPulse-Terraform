@@ -9,6 +9,7 @@ import re
 import time
 from pathlib import Path
 from typing import Any
+from urllib.parse import parse_qs, urlparse
 
 import boto3
 import httpx
@@ -730,7 +731,10 @@ def test_a_persons_access_token_with_registry_read_downloads_a_provider(
     body = download.json()
     assert body["shasum"] == hashlib.sha256(b"linux build").hexdigest()
     assert f"{STEM}SHA256SUMS" in body["shasums_url"]
-    assert "X-Amz-Signature" in body["shasums_url"]
+    for field in ("download_url", "shasums_url", "shasums_signature_url"):
+        query = parse_qs(urlparse(body[field]).query)
+        assert "X-Amz-Signature" in query
+        assert query["X-Amz-Expires"] == ["60"]
 
 
 @pytest.mark.usefixtures("issuer", "published_upload")
