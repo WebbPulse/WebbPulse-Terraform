@@ -44,6 +44,11 @@ locals {
       ]
       resources = concat(local.lambda_api_function_arns, [for arn in local.lambda_api_function_arns : "${arn}:*"])
     },
+    {
+      sid       = "LambdaApiHealthCheckInvoke"
+      actions   = ["lambda:InvokeFunction"]
+      resources = ["arn:aws:lambda:${var.aws_region}:${data.aws_caller_identity.current.account_id}:function:${local.prefix}-api:*"]
+    },
   ]
 
   lambda_artifact_bucket_arn = "arn:aws:s3:::webbpulse-lambda-artifacts-${data.aws_caller_identity.current.account_id}-${var.aws_region}"
