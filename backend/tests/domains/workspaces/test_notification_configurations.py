@@ -73,6 +73,17 @@ def receiver(monkeypatch: pytest.MonkeyPatch) -> Receiver:
     return target
 
 
+@pytest.fixture
+def rate_limits() -> None:
+    """The limiter's table, which a test delivery is refused without."""
+    boto3.client("dynamodb", region_name=REGION).create_table(
+        TableName=f"{TABLE_PREFIX}-rate-limits",
+        KeySchema=[{"AttributeName": "pk", "KeyType": "HASH"}],
+        AttributeDefinitions=[{"AttributeName": "pk", "AttributeType": "S"}],
+        BillingMode="PAY_PER_REQUEST",
+    )
+
+
 def _person(app, *, auth_age: int = 0) -> TestClient:
     """A person holding every scope who signed in `auth_age` seconds ago."""
     seed_user("user-notify")
@@ -261,6 +272,7 @@ def test_a_fresh_login_may_change_notifications(app, workspace):
     assert response.status_code == 201, response.text
 
 
+@pytest.mark.usefixtures("rate_limits")
 def test_verify_sends_a_signed_hcp_payload_and_records_it(auth_client, workspace, receiver):
     """The test delivery is HCP's version 1 payload with trigger `verification`, signed with the token."""
     created = _create(auth_client, workspace, destination_type="generic", url=GENERIC_URL, token=TOKEN)
@@ -293,6 +305,7 @@ def test_verify_sends_a_signed_hcp_payload_and_records_it(auth_client, workspace
     assert stored["last_delivery"]["status"] == "succeeded"
 
 
+@pytest.mark.usefixtures("rate_limits")
 def test_verify_reports_a_refusal_in_the_body(auth_client, workspace, receiver):
     """A receiver's 404 is the delivery's outcome, not the request's."""
     receiver.status_code = 404
@@ -308,6 +321,7 @@ def test_verify_reports_a_refusal_in_the_body(auth_client, workspace, receiver):
     assert "x-tfe-notification-signature" not in receiver.requests[0].headers
 
 
+@pytest.mark.usefixtures("rate_limits")
 def test_verify_refuses_a_host_resolving_inside(auth_client, workspace, receiver, monkeypatch):
     """A name that resolves to a private address is refused at delivery, before any connection."""
     monkeypatch.setattr(sender, "resolve", lambda *_args, **_kwargs: ["10.1.2.3"])
@@ -320,6 +334,7 @@ def test_verify_refuses_a_host_resolving_inside(auth_client, workspace, receiver
     assert receiver.requests == []
 
 
+@pytest.mark.usefixtures("rate_limits")
 def test_verify_never_follows_a_redirect(auth_client, workspace, receiver):
     """A 3xx is recorded as refused rather than followed somewhere else."""
     receiver.status_code = 302
@@ -332,17 +347,11 @@ def test_verify_never_follows_a_redirect(auth_client, workspace, receiver):
     assert len(receiver.requests) == 1
 
 
-@pytest.mark.usefixtures("receiver")
+@pytest.mark.usefixtures("receiver", "rate_limits")
 def test_verify_is_rate_limited_per_configuration(auth_client, workspace, monkeypatch):
     """Past twenty a minute, a test delivery is a 429 with Retry-After."""
     pinned = functools.partial(RateLimiter, clock=lambda: PINNED_EPOCH)
     monkeypatch.setattr(notifications_router, "RateLimiter", pinned)
-    boto3.client("dynamodb", region_name=REGION).create_table(
-        TableName=f"{TABLE_PREFIX}-rate-limits",
-        KeySchema=[{"AttributeName": "pk", "KeyType": "HASH"}],
-        AttributeDefinitions=[{"AttributeName": "pk", "AttributeType": "S"}],
-        BillingMode="PAY_PER_REQUEST",
-    )
     created = _create(auth_client, workspace)
     verify = _path(workspace, f"/{created['id']}/actions/verify")
 
@@ -352,17 +361,22 @@ def test_verify_is_rate_limited_per_configuration(auth_client, workspace, monkey
     assert answers[20] == 429
 
 
-@pytest.mark.usefixtures("receiver")
+def test_verify_is_refused_when_its_counter_is_unreachable(auth_client, workspace, receiver):
+    """Without the `rate-limits` table a test delivery is a 429 and nothing is sent."""
+    created = _create(auth_client, workspace)
+
+    refused = auth_client.post(_path(workspace, f"/{created['id']}/actions/verify"))
+
+    assert refused.status_code == 429
+    assert int(refused.headers["Retry-After"]) >= 1
+    assert receiver.requests == []
+
+
+@pytest.mark.usefixtures("receiver", "rate_limits")
 def test_a_rate_limited_verify_names_its_limit_and_when_to_retry(auth_client, workspace, monkeypatch):
     """The 429 body and `X-RateLimit-Policy` name the limit, and `Retry-After` is whole seconds."""
     pinned = functools.partial(RateLimiter, clock=lambda: PINNED_EPOCH)
     monkeypatch.setattr(notifications_router, "RateLimiter", pinned)
-    boto3.client("dynamodb", region_name=REGION).create_table(
-        TableName=f"{TABLE_PREFIX}-rate-limits",
-        KeySchema=[{"AttributeName": "pk", "KeyType": "HASH"}],
-        AttributeDefinitions=[{"AttributeName": "pk", "AttributeType": "S"}],
-        BillingMode="PAY_PER_REQUEST",
-    )
     created = _create(auth_client, workspace)
     verify = _path(workspace, f"/{created['id']}/actions/verify")
     for _ in range(20):

@@ -606,7 +606,7 @@ def handle_record(record: Mapping[str, Any], *, settings: Settings | None = None
     if bucket != resolved.ARTIFACTS_BUCKET or match is None:
         _log.warning(
             "Ignoring an object outside the ingest key shape.",
-            extra={"event": "runs.ingest.ignored", "bucket": bucket, "key": key},
+            extra={"event": "runs.ingest.ignored", "bucket": bucket, "object_key": key},
         )
         return []
     upload_id = match.group("upload_id")

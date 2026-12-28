@@ -652,7 +652,7 @@ def handle_upload(record: Mapping[str, Any], *, settings: Settings | None = None
     resolved = settings or get_settings()
     message = parse_upload_message(record)
     bucket, key = str(message["bucket"]), str(message["key"])
-    extra = {"bucket": bucket, "key": key}
+    extra = {"bucket": bucket, "object_key": key}
     match = _UPLOAD_KEY.match(key)
     if bucket != resolved.ARTIFACTS_BUCKET or match is None:
         _log.warning(

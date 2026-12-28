@@ -7742,6 +7742,9 @@
               }
             },
             "description": "Request validation failed."
+          },
+          "429": {
+            "description": "Too many attempts from this address, or the account is locked"
           }
         },
         "summary": "Change Password",
