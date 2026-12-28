@@ -37,7 +37,7 @@ import logging
 import re
 from collections.abc import Iterator, Mapping
 from datetime import timedelta
-from typing import TYPE_CHECKING, Any, Final
+from typing import TYPE_CHECKING, Any, ClassVar, Final
 
 import boto3
 from boto3.dynamodb.conditions import Attr, Key
@@ -160,6 +160,9 @@ verification are plan only by nature and never apply."""
 VCS_CONFIG_SOURCES: Final = workspace_reads.VCS_CONFIG_SOURCES
 """The config version sources ingest writes from a signed GitHub delivery."""
 
+DESTROY_PLAN_NOT_ALLOWED_CODE: Final = "DESTROY_PLAN_NOT_ALLOWED"
+"""The code a destroy run carries when its workspace has `allow_destroy_plan` off."""
+
 CONFIG_VERSION_PLAN_ONLY_CODE: Final = "CONFIG_VERSION_PLAN_ONLY"
 """The code a run that could apply carries when its config version may only be planned."""
 
@@ -233,6 +236,21 @@ class ConfigVersionPlanOnlyError(Exception):
 
     The message says why, in words a person can act on.
     """
+
+    code: ClassVar[str] = CONFIG_VERSION_PLAN_ONLY_CODE
+
+
+class DestroyPlanNotAllowedError(Exception):
+    """A destroy run was asked for on a workspace with `allow_destroy_plan` off."""
+
+    code: ClassVar[str] = DESTROY_PLAN_NOT_ALLOWED_CODE
+
+    def __init__(self) -> None:
+        """Carry the message both APIs show the caller."""
+        super().__init__(
+            "This workspace does not allow destroy plans. An admin has to turn on "
+            "allow_destroy_plan before a destroy run can be created."
+        )
 
 
 class AutoApplyNotPermittedError(Exception):
@@ -587,6 +605,27 @@ def _queued_runs(workspace_id: str, *, settings: Settings) -> list[dict[str, Any
     ]
 
 
+def _workspace_for_run(workspace_id: str, *, is_destroy: bool, settings: Settings) -> dict[str, Any]:
+    """The workspace a new run is created on, refusing a destroy run it does not allow.
+
+    Args:
+        workspace_id: The workspace the run names.
+        is_destroy: Whether the run destroys the whole workspace. The read is then consistent.
+        settings: The resolved deployment settings.
+
+    Returns:
+        The stored workspace row.
+
+    Raises:
+        WorkspaceNotFoundError: No such workspace.
+        DestroyPlanNotAllowedError: A destroy run on a workspace that does not allow them.
+    """
+    workspace = workspace_reads.get_workspace(workspace_id, settings=settings, consistent=is_destroy)
+    if is_destroy and not workspace_reads.allows_destroy_plan(workspace):
+        raise DestroyPlanNotAllowedError
+    return workspace
+
+
 def create_run(  # noqa: PLR0913, C901
     payload: dict[str, Any],
     *,
@@ -617,6 +656,10 @@ def create_run(  # noqa: PLR0913, C901
     the workspace's staged `pending_run_role_arn` instead, is always plan only, and
     is the one run that assumes that role before the workspace switches to it.
 
+    A destroy run, plan only or not, is refused while the workspace has
+    `allow_destroy_plan` off. That workspace read is consistent, so a guard turned on a
+    moment ago already holds.
+
     Returns the stored run.
 
     Args:
@@ -639,6 +682,7 @@ def create_run(  # noqa: PLR0913, C901
 
     Raises:
         WorkspaceNotFoundError: No such workspace.
+        DestroyPlanNotAllowedError: A destroy run on a workspace that does not allow them.
         AutoApplyNotPermittedError: The payload asks to auto-apply and `may_apply` is false.
         RunRoleMissingError: The workspace has no run role, so nothing could be assumed.
         PendingRunRoleMissingError: A run role check on a workspace with no staged role.
@@ -654,7 +698,8 @@ def create_run(  # noqa: PLR0913, C901
 
     role_check = bool(payload.get("run_role_check", False))
     options = {} if role_check else run_options.parse(payload)
-    workspace = workspace_reads.get_workspace(workspace_id, settings=resolved)
+    is_destroy = not role_check and bool(payload.get("is_destroy", False))
+    workspace = _workspace_for_run(workspace_id, is_destroy=is_destroy, settings=resolved)
     auto_apply = _authorized_auto_apply(payload, workspace, may_apply=may_apply)
     role_arn = str(workspace.get("pending_run_role_arn" if role_check else "run_role_arn", "") or "")
     if not role_arn and role_check:
@@ -690,7 +735,7 @@ def create_run(  # noqa: PLR0913, C901
         and not role_check
         and source in AUTO_APPLY_SOURCES,
         AUTO_APPLY_AUTHORIZED_ATTRIBUTE: may_apply,
-        "is_destroy": not role_check and bool(payload.get("is_destroy", False)),
+        "is_destroy": is_destroy,
         "message": str(payload.get("message", "")),
         "run_role_arn": role_arn,
         "source": source,
@@ -3354,6 +3399,7 @@ __all__ = [
     "CONFIRMABLE_STATUSES",
     "CONSUMED_TOKEN_ERRORS",
     "DEFAULT_RUN_PAGE_SIZE",
+    "DESTROY_PLAN_NOT_ALLOWED_CODE",
     "DIAGNOSTICS_STORED_MAX_CHARACTERS",
     "DISCARDABLE_STATUSES",
     "DISPATCH_ATTEMPTS_ATTRIBUTE",
@@ -3379,6 +3425,7 @@ __all__ = [
     "AutoApplyNotPermittedError",
     "ConfigVersionNotReadyError",
     "ConfigVersionPlanOnlyError",
+    "DestroyPlanNotAllowedError",
     "PendingRunRoleMissingError",
     "PhaseMismatchError",
     "PlanNotFoundError",
