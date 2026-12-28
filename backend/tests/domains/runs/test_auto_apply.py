@@ -556,18 +556,21 @@ def _create_through(
         api: `v1` for the native API, `v2` for the CLI's.
         workspace: The workspace to run on.
         config_version: The uploaded config version to run.
-        **attributes: Extra v2 run attributes, unused on v1.
+        **attributes: Extra run attributes by their native names, sent hyphenated on v2.
 
     Returns:
         The create's response.
     """
     workspace_id, config_version_id = workspace["workspace_id"], config_version["config_version_id"]
     if api == V1:
-        return client.post("/api/v1/runs", json={"workspace_id": workspace_id, "config_version_id": config_version_id})
+        return client.post(
+            "/api/v1/runs",
+            json={"workspace_id": workspace_id, "config_version_id": config_version_id} | attributes,
+        )
     body = {
         "data": {
             "type": "runs",
-            "attributes": attributes,
+            "attributes": {name.replace("_", "-"): value for name, value in attributes.items()},
             "relationships": {
                 "workspace": {"data": {"type": "workspaces", "id": workspace_id}},
                 "configuration-version": {"data": {"type": "configuration-versions", "id": config_version_id}},
@@ -619,16 +622,52 @@ def test_a_caller_who_can_apply_still_auto_applies(
     assert [call["taskToken"] for call in stepfunctions.successes] == [TASK_TOKEN]
 
 
+@pytest.mark.parametrize(("api", "status"), [(V1, 403), (V2, 422)])
 @pytest.mark.usefixtures("stepfunctions")
-def test_asking_to_auto_apply_without_the_scope_is_refused(scoped_client, auto_workspace, uploaded_config_version):
+def test_asking_to_auto_apply_without_the_scope_is_refused(
+    api, status, scoped_client, auto_workspace, uploaded_config_version
+):
     """An outright request is refused rather than quietly held, and stores no run."""
     client = scoped_client(RUNS_READ, RUNS_WRITE)
 
-    response = _create_through(client, V2, auto_workspace, uploaded_config_version, **{"auto-apply": True})
+    response = _create_through(client, api, auto_workspace, uploaded_config_version, auto_apply=True)
 
-    assert response.status_code == 422, response.text
+    assert response.status_code == status, response.text
     assert "runs:apply" in response.text
+    if api == V1:
+        assert response.json()["error_code"] == "AUTO_APPLY_NOT_PERMITTED"
     assert runs_service.list_runs(auto_workspace["workspace_id"]) == []
+
+
+@BOTH_APIS
+@pytest.mark.parametrize("value", [None, False])
+def test_a_null_or_false_choice_without_the_scope_waits(  # noqa: PLR0917, PLR0913
+    api, value, scoped_client, auto_workspace, uploaded_config_version, stepfunctions
+):
+    """Neither value asks to apply, so the create is accepted and its run waits for a person."""
+    client = scoped_client(RUNS_READ, RUNS_WRITE)
+    created = _create_through(client, api, auto_workspace, uploaded_config_version, auto_apply=value)
+    run_id = _created_id(created, api)
+    assert runs_service.get_run(run_id)["auto_apply"] is False
+
+    assert _finish_plan(run_id)["status"] == "awaiting_confirmation"
+    assert stepfunctions.successes == []
+
+
+@BOTH_APIS
+@pytest.mark.parametrize(
+    ("workspace_setting", "choice", "status"),
+    [(False, True, "applying"), (True, False, "awaiting_confirmation"), (True, None, "applying")],
+)
+def test_a_choice_by_a_caller_who_can_apply_overrides_the_workspace(  # noqa: PLR0917, PLR0913
+    api, workspace_setting, choice, status, auth_client, auto_workspace, uploaded_config_version, stepfunctions
+):
+    """True and false decide for the run, and null follows the workspace."""
+    _set_auto_apply(auth_client, auto_workspace, value=workspace_setting)
+    created = _create_through(auth_client, api, auto_workspace, uploaded_config_version, auto_apply=choice)
+
+    assert _finish_plan(_created_id(created, api))["status"] == status
+    assert len(stepfunctions.successes) == (1 if status == "applying" else 0)
 
 
 def test_a_later_edit_cannot_make_a_held_run_apply(
