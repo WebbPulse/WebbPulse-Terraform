@@ -2,26 +2,21 @@
 
 from __future__ import annotations
 
-import io
-import logging
 import re
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 import pytest
 from fastapi.testclient import TestClient
-from opentelemetry import trace
-from opentelemetry.sdk.trace import TracerProvider
-from opentelemetry.sdk.trace.export import SimpleSpanProcessor
-from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
-from webbpulse.logging import JsonFormatter
 
 from app.common.composition.settings import get_settings
 from app.common.composition.wiring import build_domain_app
 from app.domains.runs import tfe_runs
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    import io
+
+    from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
 TERRAFORM: Path = Path(__file__).resolve().parents[3] / "terraform"
 
@@ -30,37 +25,8 @@ ULID: str = "01M4MERJW1XV5D79VDF213GY5V"
 PHASES: tuple[str, ...] = (f"plans/plan-{ULID}", f"applies/apply-{ULID}")
 
 
-@pytest.fixture
-def spans(monkeypatch: pytest.MonkeyPatch) -> InMemorySpanExporter:
-    """Every span of an application built after this, through a process-wide provider."""
-    monkeypatch.delenv("WEBBPULSE_OTEL_DISABLED", raising=False)
-    monkeypatch.delenv("OTEL_SDK_DISABLED", raising=False)
-    exporter = InMemorySpanExporter()
-    provider = TracerProvider()
-    provider.add_span_processor(SimpleSpanProcessor(exporter))
-    monkeypatch.setattr(trace, "_TRACER_PROVIDER", provider)
-    return exporter
-
-
-@pytest.fixture
-def log_output() -> Iterator[io.StringIO]:
-    """Everything the process logs, formatted the way the deployed function writes it."""
-    output = io.StringIO()
-    handler = logging.StreamHandler(output)
-    handler.setFormatter(JsonFormatter())
-    loggers = [logging.getLogger(), logging.getLogger("webbpulse.http")]
-    levels = [logger.level for logger in loggers]
-    for logger in loggers:
-        logger.setLevel(logging.INFO)
-        logger.addHandler(handler)
-    yield output
-    for logger, level in zip(loggers, levels, strict=True):
-        logger.removeHandler(handler)
-        logger.setLevel(level)
-
-
 def test_the_api_access_log_records_the_route_and_never_the_path() -> None:
-    """The stage's format names the route template and no variable holding the raw path."""
+    """The stage's format names the route template and no variable holding the raw path or query."""
     source = (TERRAFORM / "apigateway.tf").read_text()
     module = re.search(r'module "api" \{(.*?)\n\}', source, re.DOTALL)
     assert module is not None
@@ -68,7 +34,7 @@ def test_the_api_access_log_records_the_route_and_never_the_path() -> None:
     assert declared is not None
     fields = dict(re.findall(r'(\w+)\s*=\s*"([^"]+)"', declared.group(1)))
     assert fields["routeKey"] == "$context.routeKey"
-    assert not [value for value in fields.values() if "path" in value.lower()]
+    assert not [value for value in fields.values() if "path" in value.lower() or "query" in value.lower()]
 
 
 @pytest.mark.parametrize("phase", PHASES)
