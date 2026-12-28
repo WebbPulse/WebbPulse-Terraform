@@ -60,8 +60,8 @@ export function Terms(): React.ReactElement {
         <p>
           WebbPulse Terraform is operated by WebbPulse, in California, United
           States (&ldquo;WebbPulse&rdquo;, &ldquo;we&rdquo;, &ldquo;us&rdquo;).
-          These terms have not been reviewed by a
-          lawyer. Questions go to <Contact />.
+          These terms have not been reviewed by a lawyer. Questions go to{' '}
+          <Contact />.
         </p>
       </DocumentSection>
       <DocumentSection heading="2. What the service does">

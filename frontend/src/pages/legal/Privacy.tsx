@@ -49,9 +49,9 @@ export function Privacy(): React.ReactElement {
       <DocumentSection heading="1. Who runs WebbPulse Terraform">
         <p>
           WebbPulse Terraform is operated by WebbPulse, in California, United
-          States. This policy has
-          not been reviewed by a lawyer; it is an honest description of how the
-          service handles data. Questions go to <Contact />.
+          States. This policy has not been reviewed by a lawyer; it is an honest
+          description of how the service handles data. Questions go to{' '}
+          <Contact />.
         </p>
       </DocumentSection>
       <DocumentSection heading="2. What we collect">

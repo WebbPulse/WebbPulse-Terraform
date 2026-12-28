@@ -52,11 +52,7 @@ describe('legal pages', () => {
   });
 
   it.each([
-    [
-      '/terms',
-      'Who we are',
-      'operated by WebbPulse, in California',
-    ],
+    ['/terms', 'Who we are', 'operated by WebbPulse, in California'],
     [
       '/terms',
       'Governing law',
