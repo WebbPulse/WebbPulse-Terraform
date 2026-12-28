@@ -7230,7 +7230,7 @@
             "description": "Successful Response"
           },
           "401": {
-            "description": "The assertion was refused"
+            "description": "The assertion was refused, or the account may not sign in"
           },
           "403": {
             "description": "Passwordless sign in is closed on this deployment"
@@ -7481,7 +7481,7 @@
             "description": "Successful Response"
           },
           "401": {
-            "description": "No bearer token was presented"
+            "description": "No bearer token was presented, or the account may not sign in"
           },
           "404": {
             "description": "No such account"
@@ -8051,7 +8051,7 @@
             "description": "Successful Response"
           },
           "401": {
-            "description": "No bearer token was presented"
+            "description": "No bearer token was presented, or the account may not sign in"
           },
           "404": {
             "description": "No passkey is registered on this account, or no such account"
@@ -8105,7 +8105,10 @@
             "description": "Successful Response"
           },
           "401": {
-            "description": "No bearer token was presented, or the code was refused"
+            "description": "No bearer token was presented, the code was refused, or the account may not sign in"
+          },
+          "404": {
+            "description": "No such account"
           },
           "422": {
             "content": {
@@ -8189,7 +8192,10 @@
             "description": "Successful Response"
           },
           "401": {
-            "description": "No bearer token was presented"
+            "description": "No bearer token was presented, or the account may not sign in"
+          },
+          "404": {
+            "description": "No such account"
           },
           "422": {
             "content": {
