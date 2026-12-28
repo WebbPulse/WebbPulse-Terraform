@@ -58,6 +58,11 @@ locals {
       "${method} /api/v1/workspaces/{workspace_id}/run-triggers/{trigger_id}" => { integration = "api" }
     },
     {
+      "GET /api/v1/workspaces/{workspace_id}/drift-detection"           = { integration = "api" }
+      "PUT /api/v1/workspaces/{workspace_id}/drift-detection"           = { integration = "api" }
+      "GET /api/v2/workspaces/{workspace_id}/current-assessment-result" = { integration = "api" }
+    },
+    {
       "GET /api/v1/projects"  = { integration = "api" }
       "POST /api/v1/projects" = { integration = "api" }
     },

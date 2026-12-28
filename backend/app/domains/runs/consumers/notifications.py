@@ -21,6 +21,7 @@ from app.common.composition.settings import Settings, get_settings
 from app.common.db.tables import RUNS_COLLECTION
 from app.common.notifications import delivery
 from app.common.notifications.triggers import trigger_for
+from app.common.workspaces.drift import is_drift_check
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -34,13 +35,16 @@ def notification_event(record: Mapping[str, Any]) -> tuple[dict[str, Any], str] 
     """The run image and trigger a stream record fires, or `None` when it fires nothing.
 
     Only real run rows count: the semaphore row shares the table but carries no
-    `collection`.
+    `collection`. A drift check fires nothing here, since the drift consumer reports its
+    result and a daily check would otherwise send several run notifications of its own.
     """
     event_name = str(record.get("eventName", ""))
     if event_name not in ("INSERT", "MODIFY"):
         return None
     new = deserialize_image(record, "NewImage")
     if new.get("collection") != RUNS_COLLECTION or not new.get("workspace_id") or not new.get("status"):
+        return None
+    if is_drift_check(new):
         return None
     old = deserialize_image(record, "OldImage") if event_name == "MODIFY" else {}
     old_status = str(old.get("status")) if old.get("status") else None

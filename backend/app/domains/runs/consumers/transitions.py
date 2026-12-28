@@ -61,6 +61,7 @@ TOKEN_TYPES: Final[Mapping[str, provenance.TokenType]] = {
     "github_workflow": "github_workflow",
     "run_trigger": "run_trigger",
     "aws_connect": "aws_connect",
+    "drift_detection": "drift_detection",
 }
 """Every credential type a stored provenance may name, by its stored string."""
 
