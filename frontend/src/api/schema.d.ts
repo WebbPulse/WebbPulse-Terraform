@@ -5046,7 +5046,7 @@ export interface operations {
                     "application/json": unknown;
                 };
             };
-            /** @description The assertion was refused */
+            /** @description The assertion was refused, or the account may not sign in */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -5318,7 +5318,7 @@ export interface operations {
                     "application/json": unknown;
                 };
             };
-            /** @description No bearer token was presented */
+            /** @description No bearer token was presented, or the account may not sign in */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -5938,7 +5938,7 @@ export interface operations {
                     "application/json": unknown;
                 };
             };
-            /** @description No bearer token was presented */
+            /** @description No bearer token was presented, or the account may not sign in */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -6001,8 +6001,15 @@ export interface operations {
                     "application/json": unknown;
                 };
             };
-            /** @description No bearer token was presented, or the code was refused */
+            /** @description No bearer token was presented, the code was refused, or the account may not sign in */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description No such account */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -6093,8 +6100,15 @@ export interface operations {
                     "application/json": unknown;
                 };
             };
-            /** @description No bearer token was presented */
+            /** @description No bearer token was presented, or the account may not sign in */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description No such account */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };
