@@ -18,10 +18,11 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import itertools
 import time
 from collections.abc import Iterable, Mapping
 from datetime import datetime
-from typing import TYPE_CHECKING, Any, Final, Literal
+from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple
 
 from botocore.exceptions import ClientError
 
@@ -54,6 +55,11 @@ LOG_URL_FINISHED_TTL_SECONDS: Final = 15 * 60
 LOG_URL_GRACE_SECONDS: Final = 2 * 60
 """How long after its phase ends a log URL issued before then still reads, so the CLI can
 fetch the last of the log and its end marker."""
+
+LATE_BATCH_SECONDS: Final = 5
+"""How long CloudWatch gets to show a batch written ahead of one that is already readable.
+go-tfe gives up on a finished phase that sends nothing new for 10 reads, about 11 seconds
+after its last progress, so a wait has to end well before that."""
 
 LOG_KEY_PURPOSE: Final = "tfe-log-read"
 """The HKDF purpose of the key that signs log URLs."""
@@ -409,18 +415,38 @@ def log_token_in_window(
     return (now if now is not None else time.time()) <= deadline
 
 
-def _cloudwatch_text(run_id: str, phase: Phase, settings: Settings) -> str:
-    """The phase's log as the runner's transcript reads, rebuilt from its CloudWatch stream."""
-    lines: list[str] = []
+class _PhaseLog(NamedTuple):
+    """A phase's log as far as it can be served."""
+
+    text: str
+    """The log so far."""
+
+    complete: bool
+    """Whether nothing can follow `text`, so the stream may end."""
+
+
+def _cloudwatch_events(run_id: str, phase: Phase, settings: Settings) -> list[dict[str, Any]]:
+    """Every event CloudWatch shows on the phase's stream."""
+    events: list[dict[str, Any]] = []
     after: str | None = None
     while True:
         page = service.run_logs(run_id, phase, after, limit=10_000, settings=settings)
-        lines.extend("" if event["message"] == " " else str(event["message"]) for event in page["events"])
+        events.extend(page["events"])
         following = page["next_after"]
         if not page["events"] or not following or following == after:
             break
         after = following
-    return "\n".join(lines) + ("\n" if lines else "")
+    return events
+
+
+def _event_text(events: Iterable[Mapping[str, Any]]) -> str:
+    """The log as the runner's transcript reads, rebuilt from its CloudWatch events."""
+    return "".join(f"{_blank_if_space(str(event['message']))}\n" for event in events)
+
+
+def _blank_if_space(line: str) -> str:
+    """The line as CloudWatch can tell it: the runner sends an empty one as a single space."""
+    return "" if line == " " else line
 
 
 def _stored_log(key: str, settings: Settings) -> str | None:
@@ -437,32 +463,58 @@ def _stored_log(key: str, settings: Settings) -> str | None:
     return response["Body"].read().decode("utf-8", errors="replace")
 
 
-def _phase_text(run_id: str, phase: Phase, settings: Settings, *, done: bool) -> str:
+def _phase_log(run: Mapping[str, Any], phase: Phase, settings: Settings) -> _PhaseLog:
     """The phase's log so far, always an extension of what an earlier read returned.
 
     CloudWatch can show a batch of events before the batch written ahead of it, which
     moves every later byte, so it is read only for a phase that is over and stored no
-    transcript. A runner whose token was revoked, or that was killed, stops storing its
-    live copy while its events carry on, so CloudWatch is used where it extends that copy.
+    transcript.
 
     Args:
-        run_id: The run.
+        run: The stored run.
         phase: The phase whose log is read.
         settings: The settings naming the artifacts bucket and the log group.
-        done: Whether the phase is over.
 
     Returns:
-        The text, empty for a running phase that has stored nothing yet.
+        The log, empty for a running phase that has stored nothing yet.
     """
+    run_id = str(run["run_id"])
     live_key = service.live_log_key(run_id, phase)
-    if not done:
-        return _stored_log(live_key, settings) or ""
+    if not phase_done(run, phase):
+        return _PhaseLog(_stored_log(live_key, settings) or "", complete=False)
     transcript = _stored_log(service.log_key(run_id, phase), settings)
     if transcript:
-        return transcript
+        return _PhaseLog(transcript, complete=True)
     live = _stored_log(live_key, settings) or ""
-    delivered = _cloudwatch_text(run_id, phase, settings)
-    return delivered if delivered.startswith(live) else live
+    return _extended_live_log(run, live, _cloudwatch_events(run_id, phase, settings))
+
+
+def _extended_live_log(run: Mapping[str, Any], live: str, events: list[dict[str, Any]]) -> _PhaseLog:
+    """The live copy of a phase that is over, plus what CloudWatch holds past the end of it.
+
+    A runner whose token was revoked, or that was killed, stops storing its live copy
+    while its events carry on. An event is served once it, and every event ahead of
+    it, was ingested `LATE_BATCH_SECONDS` ago, so a batch that turns up late is not
+    inserted in front of bytes already sent. Until then the log is incomplete, and so
+    is that of a run cancelled within that time, whose last events may not show yet.
+
+    Args:
+        run: The stored run, whose phase is over.
+        live: The live copy, empty when the runner stored none.
+        events: What CloudWatch shows of the phase.
+
+    Returns:
+        The live copy byte for byte, extended when CloudWatch's text starts with it.
+    """
+    cutoff = time.time() - LATE_BATCH_SECONDS
+    settled = list(itertools.takewhile(lambda event: event["ingested_at"] <= cutoff * 1000, events))
+    stored = "\n".join(_blank_if_space(line) for line in live.split("\n"))
+    delivered = _event_text(events)
+    tail = _event_text(settled)[len(stored) :] if delivered.startswith(stored) else ""
+    complete = len(settled) == len(events) or stored.startswith(delivered)
+    if (live or events) and str(run.get("status", "")) == "cancelled" and (ended := run.get("finished_at")):
+        complete = complete and datetime.fromisoformat(str(ended)).timestamp() <= cutoff
+    return _PhaseLog(live + tail, complete=complete)
 
 
 def _transcript_uploaded_at(run_id: str, phase: Phase, settings: Settings) -> float | None:
@@ -508,20 +560,21 @@ def _with_failure(text: str, summary: str | None) -> str:
 
 
 def log_window(run: Mapping[str, Any], phase: Phase, offset: int, limit: int, settings: Settings) -> bytes:
-    """`limit` bytes of the phase's log stream from `offset`, framed by STX and, once done, ETX.
+    """`limit` bytes of the phase's log stream from `offset`, framed by STX and, once complete, ETX.
 
     A running phase is read from the live copy of its log, which the runner only ever
     extends. A finished one is read from its uploaded transcript, which starts with every
     live copy, so an offset the CLI already holds names the same byte across the switch.
     A phase that ended without a transcript keeps its live copy, and whatever CloudWatch
-    holds past the end of it. An errored phase ends with the run's error, so a phase that
-    failed before the engine wrote anything, or whose task was killed, still says why.
+    holds past the end of it, whose last events are held back for a moment along with the
+    end marker in case an earlier batch is still to show. An errored phase ends with the
+    run's error, so a phase that failed before the engine wrote anything, or whose task
+    was killed, still says why.
     """
-    run_id = str(run["run_id"])
-    done = phase_done(run, phase)
-    text = _phase_text(run_id, phase, settings, done=done)
-    text = _with_failure(text, failure_summary(run, phase))
-    if phase == "apply" and (text or done):
+    text, complete = _phase_log(run, phase, settings)
+    if complete:
+        text = _with_failure(text, failure_summary(run, phase))
+    if phase == "apply" and (text or complete):
         text = APPLY_LOG_PREAMBLE + text
-    stream = STX + text.encode("utf-8") + (ETX if done else b"")
+    stream = STX + text.encode("utf-8") + (ETX if complete else b"")
     return stream[max(0, offset) : max(0, offset) + max(0, limit)]

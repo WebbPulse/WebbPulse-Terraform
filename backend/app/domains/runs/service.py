@@ -2443,9 +2443,13 @@ MAX_LOG_TAIL: Final = 10_000
 
 
 def _log_events(response: Mapping[str, Any]) -> list[dict[str, Any]]:
-    """The events of one `GetLogEvents` response as the logs route renders them."""
+    """The events of one `GetLogEvents` response, with when CloudWatch took each in, which the logs route leaves out."""
     return [
-        {"timestamp": int(event.get("timestamp", 0)), "message": str(event.get("message", ""))}
+        {
+            "timestamp": int(event.get("timestamp", 0)),
+            "message": str(event.get("message", "")),
+            "ingested_at": int(event.get("ingestionTime", event.get("timestamp", 0))),
+        }
         for event in response.get("events", [])
     ]
 
