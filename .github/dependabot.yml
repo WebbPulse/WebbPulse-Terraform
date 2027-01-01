@@ -19,11 +19,27 @@ registries:
 
 updates:
   - package-ecosystem: "uv"
-    directories:
-      - "/backend"
-      - "/runner"
+    directory: "/backend"
     registries:
       - codeartifact-python
+    target-branch: "staging"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "09:00"
+      timezone: "America/Los_Angeles"
+    open-pull-requests-limit: 10
+    cooldown:
+      default-days: 7
+      semver-major-days: 14
+    groups:
+      minor-patch:
+        applies-to: version-updates
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
+
+  - package-ecosystem: "uv"
+    directory: "/runner"
     target-branch: "staging"
     schedule:
       interval: "weekly"
