@@ -825,6 +825,11 @@ def test_a_human_scope_cannot_report_a_phase(auth_client, created_run):
     assert response.status_code == 401
 
 
+def _assert_opens_to_confirmation(run_id: str) -> None:
+    """The run awaits its confirmation once the state machine's task token lands."""
+    assert runs_service.store_confirm_task_token(run_id, TASK_TOKEN)["status"] == "awaiting_confirmation"
+
+
 def test_the_runner_reports_a_plan_result(runner_client, created_run, stepfunctions):
     """The runner's own token advances the run, and the API completes the phase's task for it."""
     response = runner_client.post(
@@ -834,7 +839,8 @@ def test_the_runner_reports_a_plan_result(runner_client, created_run, stepfuncti
     assert response.status_code == 200, response.text
     body = response.json()
     assert body["run_id"] == created_run["run_id"]
-    assert body["status"] == "awaiting_confirmation"
+    assert body["status"] == "planned"
+    _assert_opens_to_confirmation(created_run["run_id"])
     assert stepfunctions.failures == []
     (success,) = stepfunctions.successes
     assert success["taskToken"] == TASK_TOKEN
@@ -859,7 +865,8 @@ def test_the_runner_reports_a_plan_changing_only_outputs(runner_client, created_
         },
     )
     assert response.status_code == 200, response.text
-    assert response.json()["status"] == "awaiting_confirmation"
+    assert response.json()["status"] == "planned"
+    _assert_opens_to_confirmation(created_run["run_id"])
     (success,) = stepfunctions.successes
     assert json.loads(success["output"])["has_changes"] is True
 
@@ -885,7 +892,8 @@ def test_the_runner_reports_the_payload_it_actually_sends(runner_client, created
         },
     )
     assert response.status_code == 200, response.text
-    assert response.json()["status"] == "awaiting_confirmation"
+    assert response.json()["status"] == "planned"
+    _assert_opens_to_confirmation(created_run["run_id"])
     assert runs_service.get_run(created_run["run_id"]).get("error", "") == ""
 
 
@@ -1190,7 +1198,7 @@ def test_a_set_without_policies_never_clears_a_plan(auth_client, runner_client, 
 
 @pytest.mark.parametrize(
     ("reported", "status"),
-    [(PASSED_PLAN, "awaiting_confirmation"), (PASSED_PLAN | {"exit_code": 0, "changes": {}}, "planned_and_finished")],
+    [(PASSED_PLAN, "planned"), (PASSED_PLAN | {"exit_code": 0, "changes": {}}, "planned_and_finished")],
 )
 def test_passing_policy_results_let_the_plan_stand(  # noqa: PLR0913, PLR0917
     auth_client, runner_client, created_run, workspace, stepfunctions, reported, status
@@ -1205,6 +1213,8 @@ def test_passing_policy_results_let_the_plan_stand(  # noqa: PLR0913, PLR0917
     assert response.json()["status"] == status
     assert stepfunctions.failures == []
     assert len(stepfunctions.successes) == 1
+    if status == "planned":
+        _assert_opens_to_confirmation(run_id)
 
 
 def test_a_plan_is_judged_by_the_sets_its_bundle_carried(
@@ -1215,7 +1225,8 @@ def test_a_plan_is_judged_by_the_sets_its_bundle_carried(
     assert runner_client.get(f"{BASE}/{run_id}/bundle").json()["policy_sets"] == []
     _guard(auth_client, workspace, "mandatory")
     response = runner_client.post(f"{BASE}/{run_id}/phase-result", json=PASSED_PLAN)
-    assert response.json()["status"] == "awaiting_confirmation"
+    assert response.json()["status"] == "planned"
+    _assert_opens_to_confirmation(run_id)
     assert stepfunctions.failures == []
     assert runs_service.get_run(run_id)[policy_results.POLICY_SETS_ATTRIBUTE] == []
     assert policy_results.POLICY_SETS_ATTRIBUTE not in auth_client.get(f"{BASE}/{run_id}").json()

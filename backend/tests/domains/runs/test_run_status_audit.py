@@ -111,9 +111,7 @@ def _awaiting(run_id: str) -> dict[str, Any]:
     runs_service.record_phase_result(
         run_id, {"phase": "plan", "exit_code": 0, "changes": {"add": 1, "change": 0, "destroy": 0}, "error": ""}
     )
-    runs_service.store_confirm_task_token(
-        run_id, "task-token", expected_statuses=frozenset(runs_service.CONFIRMABLE_STATUSES)
-    )
+    runs_service.store_confirm_task_token(run_id, "task-token")
     return runs_service.get_run(run_id)
 
 

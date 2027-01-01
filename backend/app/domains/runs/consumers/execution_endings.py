@@ -36,6 +36,12 @@ ENDED_STATUSES: Final = frozenset({"FAILED", "TIMED_OUT", "ABORTED"})
 CANCELLED_ERROR: Final = "RunCancelled"
 """The error name an execution stopped by the API's cancel carries."""
 
+DISCARDED_ERROR: Final = "RunDiscarded"
+"""The error name an execution stopped by the API's discard carries."""
+
+STOPPED_STATUSES: Final[Mapping[str, str]] = {CANCELLED_ERROR: "cancelled", DISCARDED_ERROR: "discarded"}
+"""The run status each error name of an execution the API stopped stands for."""
+
 
 class MalformedExecutionEndingError(Exception):
     """The message body is not an execution status change this consumer can act on."""
@@ -93,11 +99,11 @@ def handle_record(record: Mapping[str, Any], *, settings: Settings | None = None
     service.release_semaphore(run_id, settings=settings)
     if str(run.get("status", "")) in service.TERMINAL_STATUSES:
         return
-    cancelled = status == "ABORTED" and error == CANCELLED_ERROR
+    stopped = STOPPED_STATUSES.get(error) if status == "ABORTED" else None
     service.finish_run(
         run_id,
-        "cancelled" if cancelled else "errored",
-        error="" if cancelled else f"The run's execution ended {status.replace('_', ' ').lower()}.",
+        stopped or "errored",
+        error="" if stopped else f"The run's execution ended {status.replace('_', ' ').lower()}.",
         settings=settings,
     )
     _log.warning(
@@ -106,4 +112,13 @@ def handle_record(record: Mapping[str, Any], *, settings: Settings | None = None
     )
 
 
-__all__ = ["CANCELLED_ERROR", "ENDED_STATUSES", "KIND", "MalformedExecutionEndingError", "handle_record", "parse_body"]
+__all__ = [
+    "CANCELLED_ERROR",
+    "DISCARDED_ERROR",
+    "ENDED_STATUSES",
+    "KIND",
+    "STOPPED_STATUSES",
+    "MalformedExecutionEndingError",
+    "handle_record",
+    "parse_body",
+]

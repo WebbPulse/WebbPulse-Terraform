@@ -12,7 +12,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from typing import Any, TypeGuard, get_args
 
-from app.common.runs.workspace_runs import RunStatus
+from app.common.runs.workspace_runs import RunStatus, reported_status
 
 from . import service
 from .schemas.run import RunWaitingOn
@@ -74,7 +74,7 @@ def _behind(ahead: str, read_run: RunReader) -> RunWaitingOn:
         The reason, with the blocker's status when its row still exists.
     """
     try:
-        status = str(read_run(ahead).get("status", ""))
+        status = reported_status(str(read_run(ahead).get("status", "")))
     except service.RunNotFoundError:
         return RunWaitingOn(
             kind="run",

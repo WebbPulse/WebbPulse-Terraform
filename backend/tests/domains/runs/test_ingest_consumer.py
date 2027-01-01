@@ -607,15 +607,16 @@ def test_a_newer_push_cancels_an_older_pending_one(settings, bind):
 
 
 @pytest.mark.usefixtures("state_machine")
-def test_a_newer_push_discards_an_older_run_awaiting_confirmation(settings, bind):
-    """Supersede: an older plan waiting on a person is discarded."""
+@pytest.mark.parametrize("status", ["planned", "awaiting_confirmation"])
+def test_a_newer_push_discards_an_older_plan_not_yet_applied(settings, bind, status):
+    """Supersede: an older plan is discarded whether or not it can be confirmed yet."""
     bind()
     first = deliver(upload(settings, claims(run_id="1"), tarball()), settings)[0]
     repositories.runs(settings).update(
         {"run_id": first},
         update_expression="SET #s = :s",
         expression_names={"#s": "status"},
-        expression_values={":s": "awaiting_confirmation"},
+        expression_values={":s": status},
     )
     deliver(upload(settings, claims(run_id="2", sha="d" * 40), tarball()), settings)
     assert runs_service.get_run(first, settings=settings)["status"] == "discarded"

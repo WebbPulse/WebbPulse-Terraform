@@ -143,3 +143,10 @@ def test_a_run_ahead_that_is_gone_is_named_without_a_status():
 def test_only_pending_runs_wait(status):
     """Every status but `pending` waits on nothing."""
     assert waiting_on({"status": status, "queued_behind": "run-ahead"}, no_runs) is None
+
+
+def test_a_run_ahead_without_its_token_reads_as_planning():
+    """The blocker is named with the status the API answers for it, not the stored `planned`."""
+    waiting = waiting_on({"status": "pending", "queued_behind": "run-ahead"}, lambda _run_id: {"status": "planned"})
+    assert waiting is not None
+    assert waiting.run_status == "planning"

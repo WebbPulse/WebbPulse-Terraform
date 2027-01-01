@@ -133,7 +133,7 @@ def test_a_plan_assumes_a_listed_reader_and_is_refused_an_unlisted_one(api: Any,
 
     _set(api, workspace_id, "reader_role_arn", listed)
     allowed = _plan(api, workspace_id, config_version_id)
-    assert allowed.get("status") in ("planned", "planned_and_finished"), (
+    assert allowed.get("status") == "planned_and_finished", (
         f"the plan could not assume the listed reader: {_describe(allowed)}"
     )
 

@@ -2,9 +2,9 @@
 
 A DynamoDB integration cannot carry a Step Functions task token, so the
 `AwaitConfirmation` state sends the token to the confirmations queue instead and
-this route stores it. Until it lands, `POST /runs/{id}/confirm` has no token to
-send success on and answers 409, so the window between the plan finishing and the
-message being consumed is the only time a planned run cannot be confirmed.
+this route stores it. Until it lands the run reads `planned` and
+`POST /runs/{id}/confirm` answers 409. Storing the token is the same write that moves
+the run to `awaiting_confirmation`, so a run in that status can always be confirmed.
 
 Raising is how a record is retried. The event source mapping runs with a batch
 size of one and `ReportBatchItemFailures`, so a raise returns that one message to
@@ -36,15 +36,6 @@ _log = logging.getLogger(__name__)
 CONFIRMATION_KIND = "run_confirmation_requested"
 """The `kind` the state machine stamps on a confirmation message. Anything else on
 this queue is not ours to act on."""
-
-STORABLE_STATUSES = frozenset({"awaiting_confirmation"})
-"""Where a run must be for a token to land on it.
-
-The plan phase result moves the run to `awaiting_confirmation` before the state
-machine reaches `AwaitConfirmation`, so that is the status the message arrives
-against. A run that was cancelled or discarded in between is in none of these and
-the record fails, which parks the message rather than reviving a finished run.
-"""
 
 
 class MalformedConfirmationError(Exception):
@@ -94,23 +85,18 @@ def parse_body(record: Mapping[str, Any]) -> tuple[str, str]:
 def handle_record(record: Mapping[str, Any], *, settings: Settings | None = None) -> None:
     """Store one confirmation's task token against its run, then auto-apply it if it may.
 
-    The write is conditional on the run still awaiting a confirmation, so a token
-    cannot land on a run that was cancelled, discarded or already confirmed while
-    the message sat on the queue. The auto-apply never raises past its own fallback,
+    The write is conditional on `service.PARKABLE_STATUSES`, so a token cannot land on
+    a run that was cancelled, discarded or already confirmed while the message sat on
+    the queue. The auto-apply never raises past its own fallback,
     so a stored token is never retried into the dead letter queue by it.
 
     Raises:
         MalformedConfirmationError: The body is not a usable confirmation.
-        RunNotFoundError: No such run, or it is no longer awaiting a confirmation.
+        RunNotFoundError: No such run, or it is past the point a token can land.
     """
     run_id, task_token = parse_body(record)
 
-    service.store_confirm_task_token(
-        run_id,
-        task_token,
-        expected_statuses=STORABLE_STATUSES,
-        settings=settings,
-    )
+    service.store_confirm_task_token(run_id, task_token, settings=settings)
     _log.info(
         "Stored a run's confirmation task token.",
         extra={"event": "runs.confirmation.stored", "run_id": run_id},
@@ -126,7 +112,6 @@ def handle_record(record: Mapping[str, Any], *, settings: Settings | None = None
 
 __all__ = [
     "CONFIRMATION_KIND",
-    "STORABLE_STATUSES",
     "MalformedConfirmationError",
     "handle_record",
     "parse_body",

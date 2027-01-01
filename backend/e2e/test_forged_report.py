@@ -73,7 +73,7 @@ def _plan(api: Any, workspace_id: str, config_version_id: str) -> dict[str, Any]
         polled = api.get(f"/api/v1/runs/{run_id}")
         assert polled.status_code == 200, polled.text[:400]
         run = dict(polled.json())
-        if run.get("status") in ("planned", "planned_and_finished", "awaiting_confirmation", "errored"):
+        if run.get("status") in (*PLAN_SUCCESS, "errored"):
             return run
         time.sleep(POLL_SECONDS)
     pytest.fail(f"run {run_id} was still {run.get('status')!r} after {PLAN_TIMEOUT_SECONDS}s")

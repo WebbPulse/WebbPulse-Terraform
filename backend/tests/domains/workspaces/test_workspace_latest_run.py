@@ -10,6 +10,7 @@ from webbpulse.dynamodb import Repository, new_ulid
 
 from app.common.db import repositories
 from app.common.db.tables import RUNS_BY_RECENCY_INDEX, RUNS_BY_WORKSPACE_INDEX, RUNS_COLLECTION, SEMAPHORE_RUN_ID
+from app.common.runs.workspace_runs import latest_run_summary
 from tests.conftest import WORKSPACE_PAYLOAD
 
 BASE = "/api/v1/workspaces"
@@ -100,3 +101,8 @@ def test_the_list_reads_runs_once_rather_than_per_workspace(auth_client, monkeyp
     assert items["third"]["latest_run"]["status"] == "applied"
     assert indexes.count(RUNS_BY_RECENCY_INDEX) == 1
     assert RUNS_BY_WORKSPACE_INDEX not in indexes
+
+
+def test_a_latest_run_without_its_token_reads_as_planning():
+    """The workspace list and the run page agree on a run that cannot be confirmed yet."""
+    assert latest_run_summary({"run_id": "run-1", "status": "planned"})["status"] == "planning"

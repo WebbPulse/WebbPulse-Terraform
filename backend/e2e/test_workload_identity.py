@@ -118,7 +118,7 @@ def test_a_plan_verifies_its_workload_identity_tokens(api: Any, e2e_env: Any, wo
     _set(api, workspace_id, "workspace_id", workspace_id, "terraform")
 
     finished = _plan(api, workspace_id, _upload(api, workspace_id))
-    assert finished.get("status") in ("planned", "planned_and_finished"), (
+    assert finished.get("status") == "planned_and_finished", (
         f"the workload identity plan did not verify: run={finished.get('run_id')} "
         f"status={finished.get('status')!r} error={finished.get('error') or 'none'!r}"
     )
