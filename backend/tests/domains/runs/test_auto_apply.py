@@ -416,7 +416,7 @@ def test_an_import_only_plan_auto_applies(auth_client, auto_workspace, uploaded_
             "error": "",
         },
     )
-    assert planned["status"] == "awaiting_confirmation"
+    assert planned["status"] == "planned"
 
     confirmations.handle_record(_record(run["run_id"]))
 

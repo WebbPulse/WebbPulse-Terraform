@@ -62,7 +62,7 @@ def _plan_and_apply(
     """Plan, confirm and apply one run, returning it once applied."""
     run_id = _create_run(api, workspace_id, config_version_id, plan_only=False, is_destroy=is_destroy)
     planned = _wait_for(api, run_id, PLAN_TERMINAL, PLAN_TIMEOUT_SECONDS)
-    _require_status(planned, ("planned", "awaiting_confirmation"), "plan")
+    _require_status(planned, ("awaiting_confirmation",), "plan")
     confirmed = step_up_again().post(f"/api/v1/runs/{run_id}/confirm")
     assert confirmed.status_code in (200, 202), confirmed.text[:400]
     applied = _wait_for(api, run_id, APPLY_TERMINAL, APPLY_TIMEOUT_SECONDS)

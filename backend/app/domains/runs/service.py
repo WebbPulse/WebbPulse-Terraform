@@ -55,7 +55,7 @@ from app.common.policies import results as policy_results
 from app.common.policies.run_policies import bundle_policy_sets
 from app.common.policies.sets import effective_policy_sets
 from app.common.runs import session_policy
-from app.common.runs.workspace_runs import TERMINAL_RUN_STATUSES
+from app.common.runs.workspace_runs import TERMINAL_RUN_STATUSES, reported_status
 from app.common.workspaces import aws_connect, run_role_check
 from app.common.workspaces import reads as workspace_reads
 from app.common.workspaces import vcs as workspace_vcs
@@ -115,6 +115,11 @@ that stands and nothing arriving later can relabel it."""
 
 CONFIRMABLE_STATUSES: Final = frozenset({"awaiting_confirmation"})
 """Only a run holding a confirm task token can be confirmed."""
+
+PARKABLE_STATUSES: Final = frozenset({"planned", "awaiting_confirmation"})
+"""Where a run must be for its confirm task token to land. `planned` is where a plan
+with changes waits for the token. `awaiting_confirmation` is included so a redelivered
+token is stored again rather than parked on the dead letter queue."""
 
 DISCARDABLE_STATUSES: Final = frozenset({"planned", "awaiting_confirmation"})
 """A discard drops a plan that was never applied. Earlier than this there is no
@@ -1647,27 +1652,55 @@ def discard_run(
     the run, so the discarded status written here survives. Any other failure on
     that wait, a confirmation nobody answered included, still reaches `MarkErrored`.
 
+    The status moves first, conditionally on `DISCARDABLE_STATUSES`, and only then is
+    the execution told. A confirm that lands first therefore wins: the discard is
+    refused and the execution carries on to its apply.
+
+    A run read before its token landed has none to fail. Its execution is stopped and
+    its semaphore released here, as `cancel_run` does, or it would wait on a token
+    nobody holds until the confirmation timed out.
+
     `moved_by`, the discarding request's provenance, is stored as `status_moved_by`.
 
     Raises:
         RunNotFoundError: No such run.
-        RunNotDiscardableError: The run has no plan awaiting a decision.
+        RunNotDiscardableError: The run has no plan awaiting a decision, or was
+            confirmed or ended while this discard was under way.
     """
     resolved = settings or get_settings()
     run = get_run(run_id, settings=resolved)
     if str(run.get("status", "")) not in DISCARDABLE_STATUSES:
         raise RunNotDiscardableError(run_id)
 
+    extra = {"decision": decision("discarded", actor, comment), **_moved_by("discarded", moved_by)}
+    try:
+        discarded = _update_run(
+            run_id,
+            _ending("discarded") | extra,
+            settings=resolved,
+            expected_statuses=DISCARDABLE_STATUSES,
+        )
+    except RunNotFoundError as error:
+        raise RunNotDiscardableError(run_id) from error
+    try:
+        _end_discarded_execution(run, settings=resolved)
+    finally:
+        _after_ending(run, discarded, settings=resolved)
+    return discarded
+
+
+def _end_discarded_execution(run: Mapping[str, Any], *, settings: Settings) -> None:
+    """Fail a discarded run's confirmation token, or stop its execution when it was read without one."""
+    run_id = str(run["run_id"])
+    cause = f"Discarded through the API for {run_id}."
     token = str(run.get("confirm_task_token", ""))
     if token:
-        _stepfunctions(resolved).send_task_failure(
-            taskToken=token,
-            error="RunDiscarded",
-            cause=f"Discarded through the API for {run_id}.",
-        )
-
-    extra = {"decision": decision("discarded", actor, comment), **_moved_by("discarded", moved_by)}
-    return finish_run(run_id, "discarded", extra=extra, settings=resolved)
+        _stepfunctions(settings).send_task_failure(taskToken=token, error="RunDiscarded", cause=cause)
+        return
+    release_semaphore(run_id, settings=settings)
+    execution_arn = str(run.get("execution_arn", ""))
+    if execution_arn:
+        _stepfunctions(settings).stop_execution(executionArn=execution_arn, error="RunDiscarded", cause=cause)
 
 
 def state_identity(workspace_id: str, *, settings: Settings | None = None) -> dict[str, Any]:
@@ -1805,6 +1838,11 @@ def _stop_runner_task(run: Mapping[str, Any], *, settings: Settings) -> None:
     )
 
 
+def _ending(status: str) -> dict[str, Any]:
+    """The fields every ending writes: its status and time, with the token and queue place cleared."""
+    return {"status": status, "finished_at": now_iso(), "confirm_task_token": None, "queued_behind": None}
+
+
 def finish_run(  # noqa: PLR0913
     run_id: str,
     status: str,
@@ -1831,12 +1869,7 @@ def finish_run(  # noqa: PLR0913
     idempotent, so a lost race cannot leave a live token or a stalled queue.
     """
     resolved = settings or get_settings()
-    updates: dict[str, Any] = {
-        "status": status,
-        "finished_at": now_iso(),
-        "confirm_task_token": None,
-        "queued_behind": None,
-    }
+    updates = _ending(status)
     if error:
         updates["error"] = error
     if changes is not None:
@@ -2065,7 +2098,9 @@ def record_phase_result(
 
     A failed plan or apply errors the run. A successful apply applies it. A
     successful plan finishes the run when it was `plan_only` or found no changes,
-    and otherwise leaves it `awaiting_confirmation` for a human.
+    and otherwise leaves it `planned`. `store_confirm_task_token` moves it on to
+    `awaiting_confirmation` once the state machine's task token arrives, so a run
+    never claims to await a confirmation it would refuse.
 
     A plan has changes when the runner says so or when it counts a resource
     change, so a plan changing only outputs applies. The verdict is stored as
@@ -2082,7 +2117,8 @@ def record_phase_result(
     confirmation holds none until the apply phase's bundle mints one.
 
     A saved plan awaiting its apply records the state identity it planned against
-    as `plan_state`, read while it still holds the queue, then releases the queue.
+    as `plan_state`, read while it still holds the queue. It releases the queue when
+    its token lands.
 
     Raises:
         RunNotFoundError: No such run.
@@ -2128,9 +2164,8 @@ def record_phase_result(
             settings=resolved,
         )
 
-    changes_update: dict[str, Any] = {"status": "awaiting_confirmation", "changes": changes, "has_changes": True}
-    saved = bool(run.get("save_plan", False))
-    if saved:
+    changes_update: dict[str, Any] = {"status": "planned", "changes": changes, "has_changes": True}
+    if bool(run.get("save_plan", False)):
         try:
             changes_update["plan_state"] = state_identity(str(run["workspace_id"]), settings=resolved)
         except Exception as error:  # noqa: BLE001
@@ -2138,15 +2173,12 @@ def record_phase_result(
                 "Could not record the state a saved plan was made against.",
                 extra={"event": "runs.saved_plan.record_failed", "run_id": run_id, "error": type(error).__name__},
             )
-    parked = _update_run(
+    return _update_run(
         run_id,
         changes_update,
         settings=resolved,
         expected_statuses=frozenset({"planning"}),
     )
-    if saved:
-        _promote_queue(str(run["workspace_id"]), settings=resolved)
-    return parked
 
 
 def _uploaded_policy_results(run_id: str, *, settings: Settings) -> bytes | None:
@@ -2219,31 +2251,40 @@ def store_confirm_task_token(
     run_id: str,
     task_token: str,
     *,
-    expected_statuses: frozenset[str] | None = None,
     settings: Settings | None = None,
 ) -> dict[str, Any]:
-    """Store the confirmation task token the state machine is waiting on.
+    """Store the task token the state machine is waiting on and open the run to a confirmation.
 
     Reached through the confirmations queue rather than by a person: the state
     machine sends the token to SQS and the consumer lands it here.
 
+    The token and `awaiting_confirmation` are one write, so a run that reads as
+    awaiting a confirmation can always be confirmed. The write is conditional on
+    `PARKABLE_STATUSES`, so a token cannot land on a run that already finished.
+
+    A saved plan stops holding its workspace's queue here, so the next run is promoted.
+
     Args:
         run_id: The run the token belongs to.
         task_token: The Step Functions task token a confirm resumes.
-        expected_statuses: Statuses the write is conditional on, so a token cannot
-            land on a run that already finished. `None` writes unconditionally.
         settings: Settings override, for the suite.
 
+    Returns:
+        The run, now awaiting its confirmation.
+
     Raises:
-        RunNotFoundError: No such run, or it is not in `expected_statuses`.
+        RunNotFoundError: No such run, or it is not in `PARKABLE_STATUSES`.
     """
     resolved = settings or get_settings()
-    return _update_run(
+    parked = _update_run(
         run_id,
-        {"confirm_task_token": task_token},
+        {"confirm_task_token": task_token, "status": "awaiting_confirmation"},
         settings=resolved,
-        expected_statuses=expected_statuses,
+        expected_statuses=PARKABLE_STATUSES,
     )
+    if is_parked_saved_plan(parked):
+        _promote_queue(str(parked["workspace_id"]), settings=resolved)
+    return parked
 
 
 def fail_phase_task(  # noqa: PLR0913
@@ -3368,7 +3409,7 @@ def record_dispatch_attempt(run_id: str, *, settings: Settings | None = None) ->
 
 
 def render_run(item: dict[str, Any]) -> dict[str, Any]:
-    """Strip the stored-only fields a run row carries.
+    """Strip the stored-only fields a run row carries, and answer its `reported_status`.
 
     The task tokens and the token hashes never leave the service: a caller holding a
     confirm task token could confirm a run it has no scope for. `collection` is the
@@ -3389,7 +3430,10 @@ def render_run(item: dict[str, Any]) -> dict[str, Any]:
         provenance.PROVENANCE_FIELD,
         provenance.MOVED_BY_FIELD,
     }
-    return {field: value for field, value in item.items() if field not in hidden}
+    rendered = {field: value for field, value in item.items() if field not in hidden}
+    if "status" in rendered:
+        rendered["status"] = reported_status(str(rendered["status"]))
+    return rendered
 
 
 __all__ = [
@@ -3420,6 +3464,7 @@ __all__ = [
     "MAX_LOG_TAIL",
     "MAX_RUN_PAGE_SIZE",
     "NON_TERMINAL_STATUSES",
+    "PARKABLE_STATUSES",
     "RECONCILE_ATTEMPTS_ATTRIBUTE",
     "REPORTED_STATUS_ATTRIBUTE",
     "RUN_ID_PREFIX",

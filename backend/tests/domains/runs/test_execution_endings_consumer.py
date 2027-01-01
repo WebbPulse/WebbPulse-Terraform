@@ -60,12 +60,14 @@ def test_a_live_run_whose_execution_failed_is_errored(events_client, created_run
 
 
 @pytest.mark.usefixtures("released")
-def test_an_execution_stopped_by_cancel_cancels_the_run(events_client, created_run):
+@pytest.mark.parametrize(("error", "ending"), sorted(execution_endings.STOPPED_STATUSES.items()))
+def test_an_execution_the_api_stopped_keeps_its_ending(events_client, created_run, error, ending):
     run_id = created_run["run_id"]
 
-    post_batch(events_client, message(run_id, "ABORTED", execution_endings.CANCELLED_ERROR))
+    post_batch(events_client, message(run_id, "ABORTED", error))
 
-    assert runs_service.get_run(run_id)["status"] == "cancelled"
+    stored = runs_service.get_run(run_id)
+    assert (stored["status"], stored.get("error", "")) == (ending, "")
 
 
 def test_a_finished_run_keeps_its_status(events_client, created_run, released):

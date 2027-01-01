@@ -73,7 +73,7 @@ NO_RUN_ROLE_REASON = "The workspace has no run role, so the runner has nothing t
 BAD_RUN_ROLE_REASON = "The workspace's run role is not an IAM role ARN, so the runner cannot assume it."
 
 SUPERSEDE_CANCEL_STATUSES = frozenset({"pending"})
-SUPERSEDE_DISCARD_STATUSES = frozenset({"awaiting_confirmation"})
+SUPERSEDE_DISCARD_STATUSES = frozenset({"planned", "awaiting_confirmation"})
 SUPERSEDE_PLAN_CANCEL_STATUSES = frozenset({"pending", "planning"})
 """A pull request plan an outdated commit started is cancelled while queued or planning,
 as HCP Terraform cancels plan only runs triggered by outdated commits."""
@@ -470,9 +470,9 @@ def _supersede(workspace_id: str, run_id: str, source: str, upload: Mapping[str,
     """End the older runs this upload replaces. Returns False when a newer one exists.
 
     An older pull request plan is marked superseded and cancelled while queued or
-    planning. Otherwise an older pending run is cancelled and an older run awaiting
-    confirmation is discarded. A run that already moved on is left alone, and one
-    that a concurrent path ended first is not an error.
+    planning. Otherwise an older pending run is cancelled and an older run that is
+    planned or awaiting confirmation is discarded. A run that already moved on is
+    left alone, and one that a concurrent path ended first is not an error.
     """
     runs = repositories.runs(settings)
     for run in iter_all(

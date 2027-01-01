@@ -42,11 +42,12 @@ or a broken run would only ever report as a timeout, but a case that presumes
 success must then say so with `_require_status` rather than carrying on.
 """
 
-PLAN_SUCCESS = ("planned", "planned_and_finished", "awaiting_confirmation")
+PLAN_SUCCESS = ("planned_and_finished", "awaiting_confirmation")
 """The statuses a plan that actually produced a plan settles on.
 
 `awaiting_confirmation` is terminal for the plan phase alone: the run is parked on
 its confirmation task token and goes no further until it is confirmed or discarded.
+`planned` is not settled: the run is about to take its token.
 """
 
 APPLY_SUCCESS = ("applied",)
@@ -247,7 +248,7 @@ class TestRunLifecycle:
         run_id = _create_run(api, workspace_id, config_version_id, plan_only=False)
 
         planned = _wait_for(api, run_id, PLAN_TERMINAL, PLAN_TIMEOUT_SECONDS)
-        _require_status(planned, ("planned", "awaiting_confirmation"), "plan")
+        _require_status(planned, ("awaiting_confirmation",), "plan")
 
         _require_delete_refused(step_up_again(), workspace_id, "WORKSPACE_HAS_ACTIVE_RUN", force=True)
 
@@ -268,7 +269,7 @@ class TestRunLifecycle:
 
         destroy_id = _create_run(api, workspace_id, config_version_id, plan_only=False, is_destroy=True)
         destroy_planned = _wait_for(api, destroy_id, PLAN_TERMINAL, PLAN_TIMEOUT_SECONDS)
-        _require_status(destroy_planned, ("planned", "awaiting_confirmation"), "destroy plan")
+        _require_status(destroy_planned, ("awaiting_confirmation",), "destroy plan")
         assert destroy_planned["is_destroy"] is True, _describe(destroy_planned)
         assert (destroy_planned.get("changes") or {}).get("destroy", 0) >= 1, _describe(destroy_planned)
 
@@ -315,7 +316,7 @@ class TestRunLifecycle:
         run_id = _create_run(api, workspace_id, config_version_id, plan_only=True)
 
         finished = _wait_for(api, run_id, PLAN_TERMINAL, PLAN_TIMEOUT_SECONDS)
-        _require_status(finished, ("planned", "planned_and_finished"), "plan-only run")
+        _require_status(finished, ("planned_and_finished",), "plan-only run")
 
     def test_workspace_list_shows_the_run_newer_than_a_settings_change(
         self, api: Any, workspace: dict[str, Any]
@@ -345,7 +346,7 @@ class TestRunLifecycle:
         run_id = _create_run(api, workspace_id, config_version_id, plan_only=False)
 
         planned = _wait_for(api, run_id, PLAN_TERMINAL, PLAN_TIMEOUT_SECONDS)
-        _require_status(planned, ("planned", "awaiting_confirmation"), "plan")
+        _require_status(planned, ("awaiting_confirmation",), "plan")
 
         discarded = api.post(f"/api/v1/runs/{run_id}/discard")
         assert discarded.status_code in (200, 202), (
@@ -366,7 +367,7 @@ class TestRunLifecycle:
             pytest.skip(f"the run was no longer cancellable: {cancelled.status_code}")
 
         final = _wait_for(api, run_id, PLAN_TERMINAL, PLAN_TIMEOUT_SECONDS)
-        _require_status(final, ("cancelled", "planned", "planned_and_finished"), "cancel")
+        _require_status(final, ("cancelled", "planned_and_finished"), "cancel")
 
     def test_runs_list_carries_this_workspace(self, api: Any, workspace: dict[str, Any]) -> None:
         """A run started for this workspace appears in the runs list, and is then ended.

@@ -71,6 +71,15 @@ def test_a_stored_token_lets_the_run_be_confirmed(events_client, auth_client, pl
     assert response.json()["status"] == "applying"
 
 
+def test_a_redelivered_confirmation_is_accepted(events_client, planned_with_changes):
+    """A second delivery of the same token stores it again rather than parking the message."""
+    run_id = planned_with_changes["run_id"]
+    for _ in range(2):
+        assert failed_ids(post_batch(events_client, message(run_id))) == set()
+    stored = runs_service.get_run(run_id)
+    assert (stored["status"], stored["confirm_task_token"]) == ("awaiting_confirmation", TASK_TOKEN)
+
+
 def test_an_unknown_run_is_a_batch_item_failure(events_client):
     """A token for a run that does not exist is retried rather than dropped."""
     record = message("run-01JQZZZZZZZZZZZZZZZZZZZZZZ")

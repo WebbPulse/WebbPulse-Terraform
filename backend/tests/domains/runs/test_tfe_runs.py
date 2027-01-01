@@ -395,6 +395,8 @@ def test_a_parked_saved_plan_releases_the_queue(auth_client, workspace):
     assert queued["queued_behind"] == saved
 
     _plan_with_changes(saved)
+    assert runs_service.get_run(queued["run_id"])["status"] == "pending"
+    runs_service.store_confirm_task_token(saved, f"token-{saved}")
 
     row = runs_service.get_run(saved)
     assert row["status"] == "awaiting_confirmation"

@@ -7,6 +7,7 @@ the status it is legal in and refused from one it is not.
 import boto3
 import pytest
 
+from app.common.composition.settings import get_settings
 from app.common.db.tables import RUNS, local_table_name
 from app.domains.runs import service as runs_service
 from tests.conftest import ENVIRONMENT, REGION
@@ -50,8 +51,24 @@ def stored_run(run_id: str) -> dict:
 def test_a_plan_with_changes_awaits_confirmation(created_run):
     """A plan that found changes stops for a human."""
     updated = runs_service.record_phase_result(created_run["run_id"], PLAN_WITH_CHANGES)
-    assert updated["status"] == "awaiting_confirmation"
+    assert updated["status"] == "planned"
     assert updated["changes"] == {"add": 2, "change": 1, "destroy": 0}
+
+
+def test_a_run_awaits_confirmation_only_once_it_can_be_confirmed(auth_client, created_run):
+    """The status and the token land together, so `awaiting_confirmation` never answers a 409."""
+    run_id = created_run["run_id"]
+    runs_service.record_phase_result(run_id, PLAN_WITH_CHANGES)
+    assert stored_run(run_id)["status"] == "planned"
+    assert auth_client.get(f"{BASE}/{run_id}").json()["status"] == "planning"
+    assert auth_client.post(f"{BASE}/{run_id}/confirm").status_code == 409
+
+    runs_service.store_confirm_task_token(run_id, "task-token")
+
+    stored = stored_run(run_id)
+    assert (stored["status"], stored["confirm_task_token"]) == ("awaiting_confirmation", "task-token")
+    assert auth_client.get(f"{BASE}/{run_id}").json()["status"] == "awaiting_confirmation"
+    assert auth_client.post(f"{BASE}/{run_id}/confirm").status_code == 200
 
 
 def test_the_recorded_changes_are_not_the_status(created_run):
@@ -76,7 +93,7 @@ def test_a_plan_with_no_changes_finishes(created_run):
 def test_a_plan_changing_only_outputs_awaits_confirmation(created_run):
     """A plan that changes outputs and no resource still has an apply to do, which writes the outputs."""
     updated = runs_service.record_phase_result(created_run["run_id"], PLAN_OUTPUTS_ONLY)
-    assert updated["status"] == "awaiting_confirmation"
+    assert updated["status"] == "planned"
     assert updated["changes"] == {"add": 0, "change": 0, "destroy": 0}
     assert stored_run(created_run["run_id"])["has_changes"] is True
 
@@ -84,7 +101,7 @@ def test_a_plan_changing_only_outputs_awaits_confirmation(created_run):
 def test_an_import_only_plan_awaits_confirmation(created_run):
     """A plan that only imports counts no add, change or destroy, yet its imports need the apply."""
     updated = runs_service.record_phase_result(created_run["run_id"], PLAN_IMPORTS_ONLY)
-    assert updated["status"] == "awaiting_confirmation"
+    assert updated["status"] == "planned"
     assert updated["changes"] == {"add": 0, "change": 0, "destroy": 0}
     assert stored_run(created_run["run_id"])["has_changes"] is True
 
@@ -145,7 +162,7 @@ def test_a_plan_exiting_two_with_changes_awaits_confirmation(created_run):
         created_run["run_id"],
         {"phase": "plan", "exit_code": 2, "changes": {"add": 2, "change": 1, "destroy": 0}, "error": ""},
     )
-    assert updated["status"] == "awaiting_confirmation"
+    assert updated["status"] == "planned"
     assert updated["changes"] == {"add": 2, "change": 1, "destroy": 0}
 
 
@@ -306,6 +323,87 @@ def test_discard_clears_the_task_token(auth_client, awaiting_confirmation):
     assert not stored_run(run_id).get("confirm_task_token")
 
 
+def test_discarding_a_plan_before_its_token_lands_stops_its_execution(auth_client, planned_with_changes):
+    """With no token to fail, the execution is stopped rather than left waiting for one."""
+    run_id = planned_with_changes["run_id"]
+    table = boto3.resource("dynamodb", region_name=REGION).Table(local_table_name(RUNS, ENVIRONMENT))
+    table.put_item(Item={"run_id": runs_service.SEMAPHORE_RUN_ID, "holders": {run_id}})
+
+    response = auth_client.post(f"{BASE}/{run_id}/discard")
+
+    assert response.status_code == 200, response.text
+    assert response.json()["status"] == "discarded"
+    execution = boto3.client("stepfunctions", region_name=REGION).describe_execution(
+        executionArn=stored_run(run_id)["execution_arn"]
+    )
+    assert execution["status"] == "ABORTED"
+    assert not stored_run(runs_service.SEMAPHORE_RUN_ID).get("holders")
+
+
+def _after_first_read(monkeypatch, land) -> None:
+    """Run `land` once, straight after the next read of a run, as a concurrent writer would."""
+    read = runs_service.get_run
+
+    def read_then_land(run_id, **options):
+        run = read(run_id, **options)
+        monkeypatch.setattr(runs_service, "get_run", read)
+        land(run_id)
+        return run
+
+    monkeypatch.setattr(runs_service, "get_run", read_then_land)
+
+
+def _execution_status(run_id: str) -> str:
+    """The state of a run's execution."""
+    client = boto3.client("stepfunctions", region_name=REGION)
+    return client.describe_execution(executionArn=stored_run(run_id)["execution_arn"])["status"]
+
+
+def test_a_confirm_that_lands_first_beats_a_discard(monkeypatch, auth_client, planned_with_changes):
+    """A discard that read the run before it was confirmed is refused and leaves the apply running."""
+    run_id = planned_with_changes["run_id"]
+
+    def confirm(target: str) -> None:
+        runs_service.store_confirm_task_token(target, "task-token")
+        runs_service._update_run(
+            target,
+            {"status": "applying", "confirm_task_token": None},
+            settings=get_settings(),
+        )
+
+    _after_first_read(monkeypatch, confirm)
+
+    assert auth_client.post(f"{BASE}/{run_id}/discard").status_code == 409
+    assert stored_run(run_id)["status"] == "applying"
+    assert _execution_status(run_id) == "RUNNING"
+
+
+def test_a_token_landing_during_a_discard_does_not_save_the_run(monkeypatch, auth_client, planned_with_changes):
+    """The run is still unconfirmed, so the discard stands and its execution is stopped."""
+    run_id = planned_with_changes["run_id"]
+    _after_first_read(monkeypatch, lambda target: runs_service.store_confirm_task_token(target, "task-token"))
+
+    assert auth_client.post(f"{BASE}/{run_id}/discard").json()["status"] == "discarded"
+    assert "confirm_task_token" not in stored_run(run_id)
+    assert _execution_status(run_id) == "ABORTED"
+
+
+def test_a_discard_is_written_before_its_execution_stops(monkeypatch, auth_client, planned_with_changes):
+    """The execution's ending always finds the run already discarded, so it cannot mark it errored."""
+    run_id = planned_with_changes["run_id"]
+    seen = []
+    end = runs_service._end_discarded_execution
+
+    def record_then_end(run, **options):
+        seen.append(stored_run(run_id)["status"])
+        end(run, **options)
+
+    monkeypatch.setattr(runs_service, "_end_discarded_execution", record_then_end)
+
+    assert auth_client.post(f"{BASE}/{run_id}/discard").status_code == 200
+    assert seen == ["discarded"]
+
+
 def test_discard_is_409_while_still_planning(auth_client, created_run):
     """Before a plan exists there is nothing to discard, so cancel is the verb."""
     assert auth_client.post(f"{BASE}/{created_run['run_id']}/discard").status_code == 409
@@ -423,7 +521,7 @@ def test_a_destroy_plan_awaits_confirmation(auth_client, workspace, uploaded_con
     """A destroy plan that found resources stops for a human like any plan."""
     run = _destroy_run(auth_client, workspace, uploaded_config_version, plan_only=False)
     updated = runs_service.record_phase_result(run["run_id"], DESTROY_PLAN)
-    assert updated["status"] == "awaiting_confirmation"
+    assert updated["status"] == "planned"
     assert updated["is_destroy"] is True
 
 
