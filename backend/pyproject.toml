@@ -19,7 +19,7 @@ e2e = ["webbpulse[e2e,tf]==0.250.0"]
 dev = [
   "webbpulse[testing]==0.250.0",
   "moto[dynamodb,s3,secretsmanager,stepfunctions,logs]>=5.2.3",
-  "boto3-stubs[dynamodb,ecs,kms,logs,s3,secretsmanager,sqs,ssm,stepfunctions,sts]>=1.40",
+  "boto3-stubs[dynamodb,ecs,kms,logs,s3,secretsmanager,sqs,ssm,stepfunctions,sts]>=1.45.8",
   "botocore-stubs>=1.40",
   "pyright>=1.1.408",
   "pytest>=9.1.1",
