@@ -7,6 +7,7 @@ the status it is legal in and refused from one it is not.
 import boto3
 import pytest
 
+from app.common.composition.settings import get_settings
 from app.common.db.tables import RUNS, local_table_name
 from app.domains.runs import service as runs_service
 from tests.conftest import ENVIRONMENT, REGION
@@ -337,6 +338,70 @@ def test_discarding_a_plan_before_its_token_lands_stops_its_execution(auth_clien
     )
     assert execution["status"] == "ABORTED"
     assert not stored_run(runs_service.SEMAPHORE_RUN_ID).get("holders")
+
+
+def _after_first_read(monkeypatch, land) -> None:
+    """Run `land` once, straight after the next read of a run, as a concurrent writer would."""
+    read = runs_service.get_run
+
+    def read_then_land(run_id, **options):
+        run = read(run_id, **options)
+        monkeypatch.setattr(runs_service, "get_run", read)
+        land(run_id)
+        return run
+
+    monkeypatch.setattr(runs_service, "get_run", read_then_land)
+
+
+def _execution_status(run_id: str) -> str:
+    """The state of a run's execution."""
+    client = boto3.client("stepfunctions", region_name=REGION)
+    return client.describe_execution(executionArn=stored_run(run_id)["execution_arn"])["status"]
+
+
+def test_a_confirm_that_lands_first_beats_a_discard(monkeypatch, auth_client, planned_with_changes):
+    """A discard that read the run before it was confirmed is refused and leaves the apply running."""
+    run_id = planned_with_changes["run_id"]
+
+    def confirm(target: str) -> None:
+        runs_service.store_confirm_task_token(target, "task-token")
+        runs_service._update_run(
+            target,
+            {"status": "applying", "confirm_task_token": None},
+            settings=get_settings(),
+        )
+
+    _after_first_read(monkeypatch, confirm)
+
+    assert auth_client.post(f"{BASE}/{run_id}/discard").status_code == 409
+    assert stored_run(run_id)["status"] == "applying"
+    assert _execution_status(run_id) == "RUNNING"
+
+
+def test_a_token_landing_during_a_discard_does_not_save_the_run(monkeypatch, auth_client, planned_with_changes):
+    """The run is still unconfirmed, so the discard stands and its execution is stopped."""
+    run_id = planned_with_changes["run_id"]
+    _after_first_read(monkeypatch, lambda target: runs_service.store_confirm_task_token(target, "task-token"))
+
+    assert auth_client.post(f"{BASE}/{run_id}/discard").json()["status"] == "discarded"
+    assert "confirm_task_token" not in stored_run(run_id)
+    assert _execution_status(run_id) == "ABORTED"
+
+
+def test_a_discard_is_written_before_its_execution_stops(monkeypatch, auth_client, planned_with_changes):
+    """The execution's ending always finds the run already discarded, so it cannot mark it errored."""
+    run_id = planned_with_changes["run_id"]
+    seen = []
+    end = runs_service._end_discarded_execution
+
+    def record_then_end(run, **options):
+        seen.append(stored_run(run_id)["status"])
+        end(run, **options)
+
+    monkeypatch.setattr(runs_service, "_end_discarded_execution", record_then_end)
+
+    assert auth_client.post(f"{BASE}/{run_id}/discard").status_code == 200
+    assert seen == ["discarded"]
 
 
 def test_discard_is_409_while_still_planning(auth_client, created_run):

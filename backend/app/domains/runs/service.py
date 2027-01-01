@@ -1652,40 +1652,55 @@ def discard_run(
     the run, so the discarded status written here survives. Any other failure on
     that wait, a confirmation nobody answered included, still reaches `MarkErrored`.
 
-    A `planned` run has no token to fail yet. Its execution is stopped and its
-    semaphore released here, as `cancel_run` does, or it would wait on a token nobody
-    holds until the confirmation timed out.
+    The status moves first, conditionally on `DISCARDABLE_STATUSES`, and only then is
+    the execution told. A confirm that lands first therefore wins: the discard is
+    refused and the execution carries on to its apply.
+
+    A run read before its token landed has none to fail. Its execution is stopped and
+    its semaphore released here, as `cancel_run` does, or it would wait on a token
+    nobody holds until the confirmation timed out.
 
     `moved_by`, the discarding request's provenance, is stored as `status_moved_by`.
 
     Raises:
         RunNotFoundError: No such run.
-        RunNotDiscardableError: The run has no plan awaiting a decision.
+        RunNotDiscardableError: The run has no plan awaiting a decision, or was
+            confirmed or ended while this discard was under way.
     """
     resolved = settings or get_settings()
     run = get_run(run_id, settings=resolved)
     if str(run.get("status", "")) not in DISCARDABLE_STATUSES:
         raise RunNotDiscardableError(run_id)
 
+    extra = {"decision": decision("discarded", actor, comment), **_moved_by("discarded", moved_by)}
+    try:
+        discarded = _update_run(
+            run_id,
+            _ending("discarded") | extra,
+            settings=resolved,
+            expected_statuses=DISCARDABLE_STATUSES,
+        )
+    except RunNotFoundError as error:
+        raise RunNotDiscardableError(run_id) from error
+    try:
+        _end_discarded_execution(run, settings=resolved)
+    finally:
+        _after_ending(run, discarded, settings=resolved)
+    return discarded
+
+
+def _end_discarded_execution(run: Mapping[str, Any], *, settings: Settings) -> None:
+    """Fail a discarded run's confirmation token, or stop its execution when it was read without one."""
+    run_id = str(run["run_id"])
+    cause = f"Discarded through the API for {run_id}."
     token = str(run.get("confirm_task_token", ""))
     if token:
-        _stepfunctions(resolved).send_task_failure(
-            taskToken=token,
-            error="RunDiscarded",
-            cause=f"Discarded through the API for {run_id}.",
-        )
-    else:
-        execution_arn = str(run.get("execution_arn", ""))
-        if execution_arn:
-            _stepfunctions(resolved).stop_execution(
-                executionArn=execution_arn,
-                error="RunDiscarded",
-                cause=f"Discarded through the API for {run_id}.",
-            )
-        release_semaphore(run_id, settings=resolved)
-
-    extra = {"decision": decision("discarded", actor, comment), **_moved_by("discarded", moved_by)}
-    return finish_run(run_id, "discarded", extra=extra, settings=resolved)
+        _stepfunctions(settings).send_task_failure(taskToken=token, error="RunDiscarded", cause=cause)
+        return
+    release_semaphore(run_id, settings=settings)
+    execution_arn = str(run.get("execution_arn", ""))
+    if execution_arn:
+        _stepfunctions(settings).stop_execution(executionArn=execution_arn, error="RunDiscarded", cause=cause)
 
 
 def state_identity(workspace_id: str, *, settings: Settings | None = None) -> dict[str, Any]:
@@ -1823,6 +1838,11 @@ def _stop_runner_task(run: Mapping[str, Any], *, settings: Settings) -> None:
     )
 
 
+def _ending(status: str) -> dict[str, Any]:
+    """The fields every ending writes: its status and time, with the token and queue place cleared."""
+    return {"status": status, "finished_at": now_iso(), "confirm_task_token": None, "queued_behind": None}
+
+
 def finish_run(  # noqa: PLR0913
     run_id: str,
     status: str,
@@ -1849,12 +1869,7 @@ def finish_run(  # noqa: PLR0913
     idempotent, so a lost race cannot leave a live token or a stalled queue.
     """
     resolved = settings or get_settings()
-    updates: dict[str, Any] = {
-        "status": status,
-        "finished_at": now_iso(),
-        "confirm_task_token": None,
-        "queued_behind": None,
-    }
+    updates = _ending(status)
     if error:
         updates["error"] = error
     if changes is not None:
