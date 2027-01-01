@@ -2,9 +2,9 @@
 
 The product tables come from `TABLE_SPECS` through `webbpulse.dynamodb.create_tables`,
 which also turns on the TTL each spec declares, as Terraform does. The identity
-module's own tables, several of which do expire, are created by Terraform in a
-deployed environment and by this script locally, so a local stack can sign a user in
-without a deploy.
+module's own tables, several of which do expire, and the limiter's `rate-limits` table are
+created by Terraform in a deployed environment and by this script locally, so a local stack
+can sign a user in, and answer a limited route, without a deploy.
 """
 
 import argparse
@@ -21,9 +21,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import contextlib
 
-from webbpulse.dynamodb import TableResolver, create_tables
+from webbpulse.dynamodb import KeyAttribute, TableResolver, TableSpec, create_tables, table_name
+from webbpulse.ratelimit import RATE_LIMIT_TABLE, TTL_ATTRIBUTE
 
 from app.common.db.tables import ALL_TABLES, TABLE_SPECS, local_prefix
+
+RATE_LIMITS: TableSpec = TableSpec(RATE_LIMIT_TABLE, partition_key=KeyAttribute("pk"), ttl_attribute=TTL_ATTRIBUTE)
 
 
 def parse_args() -> argparse.Namespace:
@@ -77,6 +80,28 @@ def create_identity_tables(prefix: str, endpoint_url: str | None, region: str) -
     return created
 
 
+def create_rate_limit_table(prefix: str, endpoint_url: str | None, region: str) -> list[str]:
+    """Create the shared limiter's table, without which every limited route answers 429.
+
+    Args:
+        prefix: The prefix the limiter is built with, which is the identity tables' own.
+        endpoint_url: The local DynamoDB endpoint, or `None` for the default one.
+        region: The region the client signs for.
+
+    Returns:
+        The physical name of the table when this call created it, else an empty list.
+    """
+    client = boto3.client("dynamodb", endpoint_url=endpoint_url, region_name=region)
+    physical = table_name(RATE_LIMIT_TABLE, prefix)
+    if not _create(client, physical, dict(RATE_LIMITS.create_table_request(prefix))):
+        return []
+    with contextlib.suppress(ClientError):
+        client.update_time_to_live(
+            TableName=physical, TimeToLiveSpecification={"Enabled": True, "AttributeName": TTL_ATTRIBUTE}
+        )
+    return [physical]
+
+
 def create_product_tables(environment: str, endpoint_url: str, region: str) -> list[str]:
     """Create any missing product table, leaving existing ones alone so reruns are safe.
 
@@ -108,6 +133,8 @@ def main() -> None:
     prefix = args.identity_table_prefix or f"webbpulse-terraform-{args.environment}"
     identity = create_identity_tables(prefix, args.endpoint_url, args.region)
     print(f"{len(identity)} identity table(s) present under {prefix}")
+    limits = create_rate_limit_table(prefix, args.endpoint_url, args.region)
+    print(f"{len(limits)} rate limit table(s) created under {prefix}")
 
 
 if __name__ == "__main__":
