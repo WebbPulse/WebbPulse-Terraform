@@ -5,7 +5,7 @@ requires-python = ">=3.13"
 license = "LicenseRef-PolyForm-Strict-1.0.0"
 dependencies = [
   "webbpulse[fastapi,dynamodb,otel,aws-otel,security,identity,passkeys,github,safe-http]==0.250.0",
-  "cryptography>=43",
+  "cryptography>=51.0.1",
   "fastapi>=0.141.1",
   "boto3>=1.43.90",
   "pydantic[email]>=2.13.5",
