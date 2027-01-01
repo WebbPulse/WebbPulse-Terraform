@@ -5,9 +5,9 @@ started by hand. Pull request and push runs are exercised in
 `WebbPulse/webbpulse-terraform-staging-e2e`, the staging end-to-end test
 repository, which carries a copy of this configuration and the upload workflow
 and which the staging GitHub App is installed on instead of this repository.
-One `random_pet` and one output: enough to prove the runner unpacks the config,
-assumes the run role, takes the state lock and writes state, without needing any
-permission beyond the state bucket.
+One `random_pet` and one output: enough to prove the runner unpacks the config, gets
+the run role's credentials, takes the state lock and writes state, with a run role that
+holds no permissions.
 
 No backend block. The runner writes `zz_webbpulse_backend_override.tf` into the
 working directory, so a config that declares its own backend would collide.
@@ -22,8 +22,9 @@ Leave the workspace's working directory empty; this config is the tarball root.
    yet, because its trust policy names this workspace's id as the external id.
    Note the `ws-` id the response returns.
 
-3. Set `example_workspace_id` to that id on the staging HCP workspace
-   (`ws-xVqd4ioXLARZhGd4`), by hand, then apply. The apply creates
+3. On the production control plane, set the `example_workspace_id` variable of the
+   `WebbPulse-Terraform-staging` workspace to that id, then start a run and let it
+   apply. The apply creates
    `webbpulse-terraform-staging-example-run-role` and returns its ARN as the
    `example_run_role_arn` output.
 
@@ -38,7 +39,7 @@ Leave the workspace's working directory empty; this config is the tarball root.
    ```
 
    The trust policy is proven by the first run rather than by a separate call:
-   the runner assumes the role at the start of every phase. After step 7,
+   the control plane assumes the role at the start of every phase. After step 7,
    `GET /api/v1/workspaces/$WS/run-role/check` answers `"status": "connected"`
    once a run got past AssumeRole, or `"failed"` with what to fix:
 
@@ -60,7 +61,7 @@ Leave the workspace's working directory empty; this config is the tarball root.
    the PUT must send each one exactly:
 
    ```bash
-   SIZE=$(stat -c %s first-run.tar.gz)
+   SIZE=$(wc -c < first-run.tar.gz | tr -d ' ')
    curl -X POST "$API/api/v1/workspaces/$WS/config-versions" \
      -H "Authorization: Bearer $TOKEN" \
      -H 'Content-Type: application/json' \

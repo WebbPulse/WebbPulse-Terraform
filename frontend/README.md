@@ -1,17 +1,25 @@
 # Frontend
 
 React 19 and TypeScript on Vite, styled with Tailwind CSS. The operator surface
-for the control plane: workspaces, variables, configuration versions and runs.
+for the control plane: workspaces, projects, runs, the registry and settings.
 
 ## Routes
 
-| Path                       | What it is                                 |
-| -------------------------- | ------------------------------------------ |
-| `/sign-in`                 | The only unauthenticated route             |
-| `/workspaces`              | The workspaces list and the create form    |
-| `/workspaces/:workspaceId` | Overview, variables, config versions, runs |
-| `/runs`                    | Every run in the environment               |
-| `/runs/:runId`             | State, plan counts, the log tail, actions  |
+`src/App.tsx` declares them, and `src/pages/workspaceRoutes.tsx` the ones inside a
+workspace.
+
+| Path                       | What it is                                                                        |
+| -------------------------- | --------------------------------------------------------------------------------- |
+| `/sign-in`                 | Sign-in, for guests only                                                          |
+| `/terms`, `/privacy`       | The legal pages, open to everyone                                                 |
+| `/oauth/authorize`         | The consent page `terraform login` opens                                          |
+| `/workspaces`              | The workspaces list, with the create form at `/workspaces/new`                    |
+| `/workspaces/:workspaceId` | Overview, runs, configuration versions, variables and settings, each its own page |
+| `/projects`                | Projects, and one project at `/projects/:projectId`                               |
+| `/runs`                    | Every run in the environment                                                      |
+| `/runs/:runId`             | State, the plan, the log tail, actions                                            |
+| `/registry`                | Modules and providers, and the forms that connect a repository                    |
+| `/settings/...`            | API keys, security, the audit log and the GitHub App                              |
 
 ## Getting started
 
@@ -25,9 +33,8 @@ npm run dev:local # :5173, proxies /api to localhost:8000
 
 ### Shared packages from CodeArtifact
 
-`@webbpulse/api-client`, `auth`, `config`, `discovery`, `tsconfig` and
-`eslint-config` are published to CodeArtifact rather than the public registry,
-all resolved at `>=0.13.0 <1` so a build picks up the newest release.
+The `@webbpulse/*` packages in `package.json` are published to CodeArtifact rather than
+the public registry, and `package-lock.json` fixes the version each build installs.
 `frontend/.npmrc` points the `@webbpulse` scope at that repository but
 deliberately holds no token. Before your first install, log npm in for 12 hours:
 
@@ -67,7 +74,7 @@ There is no `.env` file.
 | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
 | `VITE_API_BASE_URL` | API base. Defaults to `https://api.terraform.webbpulse.com/api/v1` in a production build and `http://localhost:8000/api/v1` otherwise |
 
-In local dev Vite proxies `/api/*` to `http://localhost:8000`, so neither needs
+In local dev Vite proxies `/api/*` to `http://localhost:8000`, so it does not need
 setting.
 
 ## Auth
@@ -84,7 +91,7 @@ challenge is not lost with it.
 
 ## API layer
 
-`src/api/` is the whole surface:
+`src/api/` is the whole surface. Its main files:
 
 | File              | What it holds                                                   |
 | ----------------- | --------------------------------------------------------------- |
@@ -109,14 +116,14 @@ one starts with an empty box and a save re-enters the value.
 A workspace is created from its name alone. The run role comes afterwards, on
 the workspace page, which leads with a three step checklist until the first
 plan has run: connect an AWS account, upload a configuration, run a plan. Each
-workspace response carries `run_role_setup`, the role name, the runner
-principals and the external id, and the connect step renders the trust policy
+workspace response carries `run_role_setup`, the role name, the principal to
+trust and the external id, and the connect step renders the trust policy
 and a Terraform, CloudFormation and AWS CLI snippet from those values. Saving
 the role ARN is a `PATCH` of `run_role_arn`, which is all a run needs, so the
-connect step is done and run starts are enabled once an ARN is saved. The API
-never assumes the role itself: the run role panel reads `GET
+connect step is done and run starts are enabled once an ARN is saved. The run
+role panel reads `GET
 /workspaces/{id}/run-role/check`, which answers `connected`, `failed` or
-`unverified` from the runner's own AssumeRole outcome in the newest run, and
+`unverified` from the AssumeRole outcome of the newest run, and
 its Check connection button posts the same route to record the answer as
 `run_role_checked_at` and `run_role_account_id` for the workspace list. A
 saved role no run has proven reads as Not verified, and the first plan only
@@ -171,20 +178,24 @@ Pydantic default is emitted as required, which would make an omitted
 src/
 ├── api/            types, run state gating, the run role setup, the typed client
 ├── components/     guards, the app shell, the primitives, the badge, the log viewer
-├── pages/          sign-in, workspaces, workspace detail, runs, run detail
-│   └── workspace/  the setup checklist, the connect panel, the four tabs
+├── pages/          one file per page, with the larger areas in folders
+│   ├── workspace/  a workspace's pages, the setup checklist and the connect panel
+│   ├── registry/   modules and providers
+│   ├── settings/   API keys, security, audit and the GitHub App
+│   └── legal/      terms and privacy
 ├── styles/         the Tailwind theme: the surface and brand scales, and the
 │                   semantic tokens (bg, panel, line, text, accent) built on them
+├── theme/          the dark and light preference and its toggle
 └── test-helpers/   fixtures, the fetch double, the api mock, render helpers
 ```
 
 ## UI
 
-The app is dark only. `styles/globals.css` defines the palette twice: a raw
-`surface` and `brand` scale, and semantic tokens (`bg`, `panel`, `raised`,
-`line`, `text`, `text-muted`, `text-faint`, `accent`) that every component
-uses, so a light theme is a second block of token values rather than a sweep of
-class names. `components/` holds the shell (`Layout`, a left rail with the
+The app opens in the dark theme; a person can switch to light, and the choice is
+kept in the browser (`src/theme/`). `styles/globals.css` defines semantic tokens
+(`bg`, `panel`, `raised`, `line`, `text`, `text-muted`, `text-faint`, `accent`)
+with a value per theme, and every component uses those rather than raw colours.
+`components/` holds the shell (`Layout`, a left rail with the
 sections and the session) and the primitives every page is built from:
 `PageHeader`, `Tabs`, `Table`, `Field` with `INPUT_CLASS`, `EmptyState`,
 `Button`, `Dialog`, `SegmentedControl`, `CodeBlock` and `CopyButton`. Lists
