@@ -144,9 +144,21 @@ def _ulid_part(identifier: str) -> str:
     return tail.upper() if len(tail) == _ULID_LENGTH else ""
 
 
+def reported_status(status: str) -> str:
+    """The status the API answers for a stored one.
+
+    A stored `planned` run is waiting for its confirm task token and can be neither
+    confirmed nor applied yet, so it reads `planning`, as it does over the HCP API.
+    Clients that stop polling at a planned run then only stop once it can be confirmed.
+    """
+    return "planning" if status == "planned" else status
+
+
 def latest_run_summary(run: dict[str, Any]) -> dict[str, Any]:
     """The part of a run row the workspace list shows, with `changed_at` its latest timestamp."""
     summary = {field: run[field] for field in LATEST_RUN_FIELDS if run.get(field) is not None}
+    if "status" in summary:
+        summary["status"] = reported_status(str(summary["status"]))
     summary["changed_at"] = str(run.get("updated_at") or run.get("finished_at") or run.get("created_at") or "")
     return summary
 
