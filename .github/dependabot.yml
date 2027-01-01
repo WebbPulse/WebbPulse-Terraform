@@ -28,9 +28,11 @@ updates:
     schedule:
       interval: "weekly"
       day: "monday"
+      time: "09:00"
+      timezone: "America/Los_Angeles"
     open-pull-requests-limit: 10
     cooldown:
-      default-days: 5
+      default-days: 7
       semver-major-days: 14
     groups:
       minor-patch:
@@ -46,9 +48,11 @@ updates:
     schedule:
       interval: "weekly"
       day: "monday"
+      time: "09:00"
+      timezone: "America/Los_Angeles"
     open-pull-requests-limit: 10
     cooldown:
-      default-days: 5
+      default-days: 7
       semver-major-days: 14
     ignore:
       - dependency-name: "typescript"
@@ -69,7 +73,7 @@ updates:
       day: "monday"
     open-pull-requests-limit: 5
     cooldown:
-      default-days: 5
+      default-days: 7
     groups:
       minor-patch:
         applies-to: version-updates
@@ -84,7 +88,7 @@ updates:
       day: "monday"
     open-pull-requests-limit: 5
     cooldown:
-      default-days: 5
+      default-days: 7
     groups:
       minor-patch:
         applies-to: version-updates
@@ -99,7 +103,7 @@ updates:
       day: "monday"
     open-pull-requests-limit: 5
     cooldown:
-      default-days: 5
+      default-days: 7
     groups:
       minor-patch:
         applies-to: version-updates
@@ -114,7 +118,7 @@ updates:
       day: "monday"
     open-pull-requests-limit: 5
     cooldown:
-      default-days: 5
+      default-days: 7
     groups:
       minor-patch:
         applies-to: version-updates
