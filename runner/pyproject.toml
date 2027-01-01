@@ -12,7 +12,7 @@ dependencies = [
 [dependency-groups]
 dev = [
   "boto3-stubs[iam,logs,s3,stepfunctions,sts]>=1.43.90",
-  "moto[logs,stepfunctions,sts]>=5.2.3",
+  "moto[logs,stepfunctions,sts]>=5.2.7",
   "pyright>=1.1.408",
   "pytest>=9.1.1",
   "pytest-cov>=7.1.0",
