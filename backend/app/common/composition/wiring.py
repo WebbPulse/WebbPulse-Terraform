@@ -99,6 +99,13 @@ def _workspaces_unprefixed_routers(settings: Settings) -> list[APIRouter]:
     return [build_router(settings), token_router, tfe_router, tfe_state_router]
 
 
+def _workspaces_outer_middleware(app: FastAPI, settings: Settings) -> None:  # noqa: ARG001
+    """The device login user code redaction, on the function that serves the identity routes."""
+    from app.common.identity.user_code_redaction import UserCodeSpanMiddleware  # noqa: PLC0415
+
+    app.add_middleware(UserCodeSpanMiddleware)
+
+
 def _runs_routers() -> list[APIRouter]:
     """Import and return the runs domain's routers."""
     from app.domains.runs.router import router  # noqa: PLC0415
@@ -202,6 +209,7 @@ DOMAINS: Final = DomainRegistry(
             load_routers=_workspaces_routers,
             load_unprefixed_routers=_workspaces_unprefixed_routers,
             router_tags=("workspaces",),
+            metadata={OUTER_MIDDLEWARE: _workspaces_outer_middleware},
         ),
         _row(
             "runs",
