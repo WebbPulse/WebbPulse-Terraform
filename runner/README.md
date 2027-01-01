@@ -2,7 +2,8 @@
 
 The Fargate task that executes one phase of one run. Step Functions starts it
 with `runTask.waitForTaskToken`, it fetches everything it needs from the runs
-domain, runs Terraform or OpenTofu, and reports back through the task token.
+domain, runs Terraform or OpenTofu, and posts the result back to that domain, which
+completes the Step Functions task.
 
 ## Layout
 
@@ -10,19 +11,24 @@ domain, runs Terraform or OpenTofu, and reports back through the task token.
 | --- | --- |
 | `Dockerfile` | linux/arm64 image: pinned Terraform, OpenTofu and OPA, git, the uv installed `app` package |
 | `versions.env` | the pinned engine and OPA versions, their per architecture SHA256 sums and the release key fingerprints |
+| `app/main.py` | the `python -m app.main` entrypoint |
 | `app/models.py` | the runner environment and the bundle the runs domain serves |
-| `app/api.py` | bundle fetch, presigned artifact transfers, phase result post |
-| `app/workspace.py` | config tarball unpack, the S3 backend override, the two tfvars files |
-| `app/credentials.py` | assuming the per workspace run role with the phase session policy |
+| `app/identity.py` | the signed proof of which task this is, traded for the run token |
+| `app/api.py` | the calls to the runs domain and the presigned artifact transfers |
+| `app/heartbeat.py` | the liveness beat sent every minute |
+| `app/workspace.py` | config tarball unpack, the S3 backend override, the tfvars files |
+| `app/credential_files.py`, `app/workload_identity.py` | the vended AWS sessions, and the Google and Azure identity tokens, as files the engine reads |
+| `app/refresher.py` | replacing those files before they expire |
 | `app/engine.py` | the engine subprocess, its environment, plan JSON and apply summary parsing |
+| `app/isolation.py` | running the engine as its own unprivileged user |
+| `app/install.py`, `app/engine_mirror.py` | installing the workspace's pinned engine version when the image bakes another, and keeping it in S3 |
+| `app/provider_mirror.py`, `app/provider_release.py`, `app/provider_seed.py` | the S3 provider mirror, fetching a provider from its publisher, and filling the mirror ahead of time |
 | `app/policies.py` | fetching attached policy sets and evaluating the plan against them with OPA |
-| `app/install.py` | installing the workspace's pinned engine version when the image bakes another |
+| `app/diagnostics.py` | the error diagnostics of a failed phase |
 | `app/logs.py` | redaction and the CloudWatch Logs sink |
 | `app/live_log.py` | the growing copy of the log the control plane streams to the CLI |
-| `app/callback.py` | `SendTaskSuccess` and `SendTaskFailure` |
-| `app/main.py` | the `python -m app.main` entrypoint |
 | `pyrightconfig.json` | pyright settings, strict mode |
-| `tests/` | pytest with moto for STS and Logs, an httpx mock transport and a fake engine on PATH |
+| `tests/` | pytest with moto, an httpx mock transport and a fake engine on PATH |
 
 ## Commands
 
@@ -36,14 +42,7 @@ uv run pytest                        # tests
 docker buildx build --platform linux/arm64 -t webbpulse-terraform-runner:local .
 ```
 
-`pyrightconfig.json` runs strict, including `tests`. Two rules are off, both
-because of how `boto3-stubs` shapes third party types rather than anything in
-this code: `reportUnknownMemberType`, because `boto3.client` is one large
-overload set whose unstubbed services return `Unknown`, so pyright calls the
-whole symbol partially unknown whichever branch is selected, and
-`reportTypedDictNotRequiredAccess`, because botocore's response TypedDicts mark
-keys `NotRequired` and the tests index them directly. Everything else strict
-checks, so an unannotated parameter or a wrong return type still fails.
+`pyrightconfig.json` runs strict, including `tests`.
 
 ## Protocol
 
@@ -56,11 +55,10 @@ id in the signed `x-webbpulse-run-id` header, and trades it at
 the phase, and a `RUN_TOKEN` in the environment is ignored. The runner then:
 
 1. `GET {API_BASE_URL}/api/v1/runs/{RUN_ID}/bundle` with the run token as
-   bearer, validating the response as `Bundle`: `run_id`, `workspace_id`,
-   `engine`, `engine_version`, `config_url`, the nested `backend`, `run_role`
-   and `artifacts`, `working_directory`, `is_destroy` and the three variable
-   maps. The backend also sends `phase` and `plan_only`, which the model
-   ignores: the phase comes from `PHASE`.
+   bearer, validating the response as `Bundle` in `app/models.py`. It carries the
+   engine and version, the configuration's URL, the plan options, the variables, the
+   state backend, the vended credentials and any policy sets. The phase comes from
+   `PHASE`, not from the bundle.
 2. Downloads and unpacks the config tarball, refusing members that escape the
    unpack directory, then resolves `working_directory` under it. An absolute
    value, one climbing out with `..`, or one the configuration does not carry
@@ -77,16 +75,15 @@ the phase, and a `RUN_TOKEN` in the environment is ignored. The runner then:
    value: quoting `["a", "b"]` into the JSON file would hand a `list(string)`
    variable an eight character string instead. A key is in one file or the other,
    never both, so the two auto loaded files never contend.
-4. Assumes the bundle's run role with the workspace id as the external id and the
-   phase session policy, and exports only those credentials to the engine, for
-   the providers. The state backend never uses them: the override names the
-   `webbpulse-state` profile, which Terraform and OpenTofu both prefer over
-   environment keys, and `app/state_credentials.py` writes that profile into an
-   owner only `AWS_CONFIG_FILE` as a `credential_process` fetching the runner
-   task role from the ECS container endpoint. A run role in another account
-   therefore still reads and writes the control plane's state bucket, and the
-   SDK refreshes the task credentials during a long apply. Only the profile name
-   reaches the plan file and `.terraform`.
+4. Writes the two AWS sessions the bundle carries into files outside the
+   configuration. The control plane vended both, and the runner's own task role can
+   assume neither role. The providers read the workspace's run role through
+   `AWS_PROFILE`, and the backend override names the `webbpulse-state` profile, whose
+   session reaches only the workspace's state prefix. A run role in another account
+   therefore still reads and writes the control plane's state bucket. Each profile is a
+   `credential_process`, so when `app/refresher.py` fetches fresh sessions from
+   `POST /runs/{RUN_ID}/credentials` during a long apply, the SDK picks them up. Only
+   the profile name reaches the plan file and `.terraform`.
 5. Runs the engine from the working directory: `init`, then
    `plan -out plan.tfplan -detailed-exitcode` plus `show -json`
    for the plan phase, with `-destroy` added when the bundle's `is_destroy` is
@@ -138,8 +135,11 @@ the phase, and a `RUN_TOKEN` in the environment is ignored. The runner then:
    PUTting the bytes to the returned `url` with the returned `headers` sent
    verbatim. The URL signs `Content-Type` and `Content-Length`, so a body of any
    other length is refused and nothing may be added to those headers. It then
-   posts `POST /runs/{RUN_ID}/phase-result` and sends task success with
-   `{exit_code, changes: {add, change, destroy}}` or task failure.
+   posts the outcome to `POST /runs/{RUN_ID}/phase-result`. The API completes the Step
+   Functions task from that, since the runner holds no Step Functions permission.
+
+From the moment it has its run token the runner also posts
+`POST /runs/{RUN_ID}/heartbeat` every minute.
 
 The engine comes from the bundle's `engine` field, `terraform` or `tofu`, and its
 version from `engine_version`. An empty pin, or one equal to the release the image
@@ -163,8 +163,8 @@ test keeps the `versions.env` and `app/install.py` fingerprints equal.
 ## Logging
 
 Every line passes through `app.logs.Redactor` before it reaches CloudWatch Logs,
-stdout or the uploaded log artifact. The run token, the task token, the assumed
-role credentials, the external id and every environment, terraform and HCL variable
+stdout or the uploaded log artifact. The run token, the task token, the vended
+credentials and every environment, terraform and HCL variable
 value are registered as sensitive, and an HCL value's string and heredoc
 literals are registered on their own too, since the engine can print a member
 without the rest of the expression. The engine's environment is built without the

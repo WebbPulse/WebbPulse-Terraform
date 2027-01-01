@@ -1,8 +1,8 @@
 # terraform
 
 One Terraform root for both environments of the WebbPulse Terraform control
-plane. `var.environment` is `staging` or `production` and selects everything
-else; resource names use the contract's slug, where `production` becomes `prod`.
+plane, and a second one in `stripe/` for the Stripe catalog. `var.environment`
+is `staging` or `production` and selects everything else; resource names use the contract's slug, where `production` becomes `prod`.
 
 ## Commands
 
@@ -14,9 +14,9 @@ terraform validate
 
 Runs happen on the plane itself: workspace `ws-01M3KGVRSDRW9741ADKER2B7YG`
 (`WebbPulse-Terraform-staging`) on branch `staging`, auto-apply on, and
-`ws-01M3KGVX29VCFSR9NSPKB0ST6Q` (`WebbPulse-Terraform`) on `main`, applies held
-for confirmation, working directory `terraform`. The runner writes the S3
-backend and vends the run role, so a plain local `terraform plan` has no
+`ws-01M3KGVX29VCFSR9NSPKB0ST6Q` (`WebbPulse-Terraform`) on `main`, auto-apply
+on, both with working directory `terraform`. The production plane runs both. It
+supplies the S3 backend and the credentials, so a plain local `terraform plan` has no
 backend or credentials.
 
 If the plane cannot run its own fix, `ops/break-glass/break_glass.py` plans and
@@ -29,27 +29,34 @@ applies this root locally against the same state object (see Break-glass).
 | `versions.tf` | Terraform and provider constraints |
 | `providers.tf` | The default provider, `us_east_1` for the CloudFront cert, `dns` and `parent_dns` assume-role aliases |
 | `variables.tf`, `locals.tf`, `data.tf` | Inputs, the derived names, the caller identity |
-| `dynamodb.tf` | The tables: workspaces, runs, variables, config-versions, users, github, registry, and vcs-uploads, whose ingest records expire through TTL |
-| `s3.tf` | The state bucket and the artifacts bucket, each with its own KMS key. The artifacts bucket sends EventBridge notifications and `ingest/` expires after 3 days. Published modules under `registry/modules/` never expire |
+| `dynamodb.tf` | The product tables. The root README lists them with their keys |
+| `s3.tf` | The state, artifacts and provider mirror buckets. The artifacts bucket sends EventBridge notifications and `ingest/` expires after 3 days. Published modules under `registry/modules/` never expire |
 | `ecr.tf` | `webbpulse-terraform/{workspaces,runs,github,registry,runner}`. Only `runner` is still pushed; the four domain repositories keep the retired functions' last images (PLAT-688) |
 | `app_runtime.tf` | The app's tables, queue and stream sources, per-domain grants and environment that the `-api` and `-worker` functions share. It also keeps the retired domain functions' log groups (PLAT-688) |
 | `lambda_api.tf` | The zip `-api` function (Root A behind the Lambda Web Adapter) and the `-worker` function, on the shared `lambda-api` module, their roles and the app-owned managed policies they share, the deploy role's publish grant, and one event source mapping per worker alias. Every HTTP route targets `-api` |
 | `apigateway.tf` | The HTTP API, the route keys and the JWT authorizer. The runner routes, the GitHub webhook route, the `/v1/modules/` and `/v1/providers/` registry protocol routes and `POST /v1/oauth/token` carry `authorization_type = "NONE"`, so neither the identity JWT nor the access gate applies; each verifies its own token in the function |
 | `identity.tf`, `app_secrets.tf` | The identity platform module and the single JSON `app` secret |
+| `run_credentials.tf`, `run_role_boundary.tf` | The vending role, the only principal that may assume a workspace's run role, the state role, and the permissions boundary on run roles in the plane's own account |
+| `platform_roles.tf` | The run roles WebbPulse-Platform publishes, which the vending role may also assume |
+| `aws_connect.tf` | What AWS quick setup, the connect flow's CloudFormation stack, needs |
 | `vpc.tf`, `ecs.tf`, `runner_logs.tf` | The public-only VPC, the Fargate cluster and the two phase task definitions, the runner log group |
 | `step_functions.tf`, `state_machines/run.asl.json` | The per-run state machine |
 | `sqs.tf` | The run confirmations queue the state machine's task token is sent through |
-| `vcs_ingest.tf` | The EventBridge rule on Object Created under `ingest/` in the artifacts bucket, and the queue it feeds the `runs` function as `config_ingested` messages |
-| `registry.tf` | The module registry's ingest queue: the github function sends each semantic version tag push to it as a `module_tag` message and the `registry` function consumes it |
-| `workspace_cleanup.tf` | The queue a workspace delete sends its run artifacts, config tarballs and state history purge to, consumed by the `runs` function as `workspace_cleanup` messages |
+| `github_webhooks.tf`, `vcs_reconcile.tf` | The GitHub webhook queue, and the scheduled sweep that starts stuck runs and reports missed GitHub statuses |
+| `vcs_ingest.tf` | The EventBridge rule on Object Created under `ingest/` in the artifacts bucket, and the queue it feeds the worker as `config_ingested` messages |
+| `registry.tf` | The module registry's ingest queue: each semantic version tag push goes to it as a `module_tag` message, which the worker consumes |
+| `workspace_cleanup.tf` | The queue a workspace delete sends its run artifacts, config tarballs and state history purge to, consumed by the worker as `workspace_cleanup` messages |
 | `task_failures.tf` | The EventBridge rule on runner tasks that failed to start, and the queue it feeds so a run fails without waiting out its phase heartbeat |
-| `frontend.tf`, `acm.tf`, `route53.tf` | The SPA distribution, whose `/.well-known/terraform.json` (emitted by the Vite build, `modules.v1` on the API host) is a public path past the access gate, the certificates, the staging child zone with its NS delegation, and the alias records |
+| `provider_signing.tf`, `provider_acceptance.tf` | The key and the roles the terraform-provider-webbpulse release and acceptance tests use |
+| `frontend.tf`, `acm.tf`, `route53.tf` | The SPA distribution, whose `/.well-known/terraform.json` (emitted by the Vite build, naming the login, registry and API services on the API host) is a public path past the access gate, the certificates, the staging child zone with its NS delegation, and the alias records |
 | `access_gate.tf` | The email gate in front of the site and the API, on in both environments |
 | `iam_github_actions.tf` | The deploy and CI OIDC roles |
-| `monitoring.tf`, `management.tf` | The three aggregate alarms in production, budgets |
+| `monitoring.tf`, `management.tf` | The aggregate alarms in production, budgets |
+| `stuck_runs.tf`, `security_alerts.tf` | Production only: the alarm on runs stuck pending, and email alerts on sensitive audit events |
 | `transaction_search.tf` | The shared `transaction-search` module: the X-Ray trace segment destination, the spans log resource policy and the indexing rule |
-| `oidc_issuer.tf`, `oidc_issuer/handler.py` | The control plane's OIDC issuer on `oidc.<host>`: the RSA signing keys (one per `oidc_signing_key_generations` label, the last signs, the key policy denies `kms:Sign` to anyone but the runs function role), a zip Lambda serving `/.well-known/openid-configuration` and `/.well-known/jwks.json` from the public keys Terraform reads at deploy time (no AWS call per request, since Entra times out a JWKS fetch at about five seconds), its own anonymous HTTP API with no authorizer, never behind the access gate, its certificate and alias record |
+| `oidc_issuer.tf`, `oidc_issuer/handler.py` | The control plane's OIDC issuer on `oidc.<host>`: the RSA signing keys (one per `oidc_signing_key_generations` label, the last signs, the key policy limits who may call `kms:Sign`), a zip Lambda serving `/.well-known/openid-configuration` and `/.well-known/jwks.json` from the public keys Terraform reads at deploy time (no AWS call per request, since Entra times out a JWKS fetch at about five seconds), its own anonymous HTTP API with no authorizer, never behind the access gate, its certificate and alias record |
 | `example_run_role.tf` | The run role for the first end to end run, gated on `var.example_workspace_id` |
+| `e2e_run_role.tf`, `e2e_quick_setup.tf`, `e2e_notification_receiver.tf` | Staging only: what the end-to-end suite runs against |
 | `config.tf` | The operator-owned `/<prefix>/config` SSM parameter |
 | `stripe_billing.tf` | `removed` blocks only: the Stripe catalog moved to `stripe/` (TF-330), and this root no longer declares the stripe provider or reads its key |
 | `stripe/` | Its own root and workspace (WebbPulse-Terraform-Stripe-staging) for the Stripe catalog, billing meters and customer portal on the shared `stripe-billing` module, so no other Terraform role needs the Stripe key (TF-330). The workspace never plans on a PR and its run role reads only `/<prefix>/stripe/terraform-api-key`, so review of `terraform/stripe` is the gate: a merge applies to Stripe. `env/staging.tfvars` imports the objects the main root created; production is refused until the account is activated |
@@ -105,12 +112,12 @@ writes, and Terraform cannot pre-create a name beginning with `aws/`. So an
 account applies once with `adopt_spans_log_group` false, generates one span, then
 sets the workspace variable true and applies again to adopt the group and hold it
 at 7 day retention. The `import` block stays in this root module, because
-Terraform allows `import` only there, and it targets the module's log group. Neither account has written a span yet, so both start false.
+Terraform allows `import` only there, and it targets the module's log group. It defaults to false.
 
 `/aws/application-signals/data` already exists in both accounts, so
 `adopt_application_signals_log_group` defaults true and a second root `import`
 adopts it at 30 day retention. The module's `span_sample_ratio` is 0.1 in every
-environment, and its `otel_environment_variables` merge last into each domain
+environment, and its `otel_environment_variables` merge last into each
 function's environment as `WEBBPULSE_OTEL_SAMPLE_RATIO`. A null ratio would drop
 the variable and the functions would fall back to sampling everything.
 

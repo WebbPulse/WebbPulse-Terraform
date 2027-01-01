@@ -1,38 +1,52 @@
 # WebbPulse Terraform backend
 
-The control plane's API: workspaces, variables, configuration versions and runs.
-FastAPI behind a Lambda Web Adapter, one container image per domain, DynamoDB for
-state and Step Functions for each run.
+The control plane's API: workspaces, variables, configuration versions, runs, the
+module and provider registry, policy sets and the GitHub App. FastAPI on Lambda, with
+DynamoDB for records and Step Functions for each run. It deploys as one zip with two
+functions: `-api` serves every domain's routes behind the Lambda Web Adapter, and
+`-worker` consumes the queues and streams.
 
 ## Layout
 
 ```
 app/
   common/
-    composition/   settings, the domain map and both composition roots
+    composition/   settings, the domain map and the composition roots
     core/          auth, middleware, logging, the variable cipher
     db/            table names and repositories
+    github/        App credentials, repositories, webhook parsing
+    identity/      the glue to the shared identity package
+    tfe/           what the HCP Terraform API routes share
+    notifications/, policies/, runs/, workspaces/   logic more than one domain uses
   domains/
-    workspaces/    workspaces, variables, config versions
-    runs/          runs, the runner's bundle, artifact uploads and phase results
-      consumers/   the queue consumers and the one route they share
-    registry/      the Terraform module registry protocol, modules connected to repositories, tag publishing and tag import
+    workspaces/    workspaces, projects, variables, config versions
+    runs/          runs, the runner's routes, credential vending
+      consumers/   the queue and stream consumers
+    registry/      the module and provider registry, tag publishing and tag import
+    github/        the GitHub App's setup and its webhook route
+    policies/      OPA policy sets
+  worker/          the `-worker` function's handler
 e2e/               the deployed-stage suite, extending webbpulse.e2e
-tests/
-  common/          the auth chain and every route's scope guard
-  domains/<name>/  one directory per domain, which is how CI shards
-  entrypoints/     both composition roots, and that they cannot drift
+scripts/           local setup, account creation, backfills and the OpenAPI export
+tests/             laid out like app/, one directory per domain, which is how CI shards
 ```
 
-Two composition roots are built from the same `wiring.DOMAINS` map, so they
-cannot drift. `app/common/composition/app.py` mounts every domain in one process
-for local work and the suite. `app/domains/<name>/entrypoint.py` is what that
-domain's Lambda runs, and carries only its own routes.
+`wiring.DOMAINS` is the map every composition is built from, so they cannot drift.
+`app/common/composition/app.py` mounts every domain in one process for local work
+and the suite, and `api.py` beside it does the same for the `-api` function.
+`app/domains/<name>/entrypoint.py` serves one domain's routes alone.
 
 ## Commands
 
 `webbpulse` is served from CodeArtifact, so `uv sync` and `uv lock` need
-credentials for its index. uv authenticates to CodeArtifact through the `keyrings.codeartifact` keyring backend, so no token ever appears on a command line. Once per machine: `uv tool install keyring --with keyrings.codeartifact`, and in `~/.config/python_keyring/keyringrc.cfg` set `default-keyring=keyrings.codeartifact.CodeArtifactBackend` under `[backend]` and `profile_name=WebbPulse-Artifacts/AgentToolkit` under `[codeartifact]`. The index URL in `pyproject.toml` already carries the `aws` username, so every uv command only needs `UV_KEYRING_PROVIDER=subprocess`.
+credentials for its index. uv gets them from the `keyrings.codeartifact` keyring
+backend, so no token ever appears on a command line. Once per machine, run
+`uv tool install keyring --with keyrings.codeartifact`, then in
+`~/.config/python_keyring/keyringrc.cfg` set
+`default-keyring=keyrings.codeartifact.CodeArtifactBackend` under `[backend]` and
+`profile_name=WebbPulse-Artifacts/AgentToolkit` under `[codeartifact]`. The index
+URL in `pyproject.toml` already carries the `aws` username, so every uv command
+only needs `UV_KEYRING_PROVIDER=subprocess`.
 
 ```bash
 UV_KEYRING_PROVIDER=subprocess uv sync
@@ -49,15 +63,30 @@ uv run pytest                # the whole suite, moto backed
 uv run pytest tests/domains/runs   # one domain
 ```
 
-Local DynamoDB, for running the app outside the suite:
+To run the app outside the suite, start DynamoDB Local, export the settings, then
+create the tables and an admin to sign in as:
 
 ```bash
 docker compose up -d dynamodb-local
+
+export ENVIRONMENT=local DYNAMODB_ENDPOINT_URL=http://localhost:8002
+export AWS_ACCESS_KEY_ID=local AWS_SECRET_ACCESS_KEY=local AWS_DEFAULT_REGION=us-west-2
+export IDENTITY_TABLE_PREFIX=webbpulse-terraform-local IDENTITY_ENVIRONMENT=local
+export IDENTITY_SIGNER=local IDENTITY_LOCAL_SIGNER_SEED=local-dev
+export IDENTITY_SIGNING_KEY_ARNS='["arn:aws:kms:us-west-2:000000000000:key/local"]'
+export IDENTITY_ISSUER=http://localhost:8000/api/auth
+export IDENTITY_AUDIENCE=webbpulse-terraform-local-api
+export CONTROL_PLANE_USER_PASSWORD='choose-a-local-password'
+
 uv run python scripts/create_local_tables.py
+uv run python scripts/seed_local_user.py you@example.com
 uv run uvicorn app.common.composition.app:app --reload --port 8000
 ```
 
-Each domain also runs as its own container, the way it is deployed:
+Without `DYNAMODB_ENDPOINT_URL` the app talks to real AWS, and without
+`IDENTITY_ISSUER` it mounts no sign-in routes.
+
+The workspaces and runs domains can also run as a container each:
 
 ```bash
 scripts/compose_domains.sh
@@ -78,8 +107,9 @@ uv run pytest e2e --no-cov -n auto --dist loadgroup
 ```
 
 The suite reads the `E2E_*` variables, which the reusable workflows set from the
-`staging` Environment. `e2e.yml` runs the full suite after every deploy;
-`e2e-local.yml` runs it on a stack built from source on each pull request.
+`staging` Environment. `e2e.yml` runs the full suite after every deploy, and the
+`e2e-local` job in `ci.yml` runs it on a stack built from source when a pull request
+changes the backend or frontend.
 
 Two product facts the shared plugin cannot know:
 
@@ -94,15 +124,16 @@ A person arrives with a JWT the API Gateway authorizer has already verified. An
 agent arrives with a `wpk_` API key. Both render as the same claims object, so a
 route guarded by `require_scopes` cannot tell them apart. The scopes are
 `workspaces:{read,write}`, `variables:{read,write}`, `configs:{read,write}`,
-`runs:{read,write,apply}`. A key's stored scopes are intersected on every request
+`runs:{read,write,apply}`, `state:{download,write,read-outputs}`,
+`registry:{read,write}` and `admin`. A key's stored scopes are intersected on every request
 with what its owner holds now, and a new key expires in 90 days by default, 365
 at most for a dated expiry, or never when minted with `no_expiry: true`.
 
 The runner is separate. `POST /runs/{id}/runner-token` mints a `wpk_` key scoped
 `runner` for a runner task that proves its identity, bound to that run and
-expiring after four hours, and only that token opens
-`GET /runs/{id}/bundle`, `POST /runs/{id}/artifact-uploads` and
-`POST /runs/{id}/phase-result`. The bundle carries decrypted sensitive
+expiring after four hours, and only that token opens `GET /runs/{id}/bundle` and the
+`credentials`, `heartbeat`, `artifact-uploads` and `phase-result` routes beside it. The
+bundle carries decrypted sensitive
 variables, so no human scope reaches it, and every terminal transition revokes
 the token.
 
@@ -116,14 +147,14 @@ plan-phase runner cannot target the apply transcript.
 
 ## Identity
 
-The JWTs above are issued by this same backend. The workspaces function mounts
+The JWTs above are issued by this same backend. The `-api` function mounts
 the `webbpulse.identity` router, which carries its own `/api/auth` prefix, so the
 issuer and the product API are one deployment. The router mounts only when
 `IDENTITY_ISSUER` is set, and `app/common/identity/package_glue.py` imports the
-package inside function bodies, so the runs image never carries any of it.
+package inside function bodies, so a process without an issuer never loads it.
 
 Accounts live in the `users` table, which is this repository's own. The identity
-module's ten tables are named from `IDENTITY_TABLE_PREFIX`, which Terraform sets
+module's tables are named from `IDENTITY_TABLE_PREFIX`, which Terraform sets
 to `local.prefix`. That variable is read rather than derived because the stack
 slugs production to `prod` while `ENVIRONMENT` is the word `production`.
 
@@ -172,8 +203,8 @@ native `zz_webbpulse.auto.tfvars` as `key = (<value>)` rather than into the JSON
 tfvars file, so the engine parses it. That is the only way a `list` or `map`
 typed input variable can be given a value. It is refused on an `env` variable,
 whose value is a string to the process with nothing to parse it. The value is
-checked at write time by `app/common/workspaces/hcl.py` without adding an HCL
-parser dependency. The check is also the injection boundary: its scanner mirrors
+checked at write time by `app/common/workspaces/hcl.py` without an HCL
+parser. The check is also the injection boundary: its scanner mirrors
 the engine's string, heredoc, comment and interpolation rules, so a value whose
 brackets balance outside them cannot close the wrapping parenthesis and add an
 attribute. The engine stays the authority on meaning, so a function call passes
@@ -195,22 +226,28 @@ returns a sensitive value; the run bundle is the only reader.
 A workspace's run role is optional at create and attached afterwards, because the
 role cannot exist first: its trust policy names the workspace id as the external
 id, so the id has to be handed out before the role can be written. Every workspace
-response carries `run_role_setup` with the runner task roles to trust
-(`principal_arn`, and `principal_arns` for every phase), the external id and the
-role name, which is `<prefix>-workspace-<ulid>` and has to stay inside the runner's
-AssumeRole grant.
+response carries `run_role_setup` with the principal to trust (`principal_arn`, and the
+same role in `principal_arns`), the external id and the role name, which is
+`<prefix>-workspace-<ulid>`. The principal is the control plane's credential vending
+role, `<prefix>-run-credentials`, which may assume roles of that name and the ones
+listed in `external_run_role_arns`. Runner tasks cannot assume a run role.
 
-`GET /workspaces/{id}/run-role/check` answers whether the runner can assume the
-role, from the runner's own record rather than an STS call: every run stores the
+When the runner fetches its bundle, `app/domains/runs/vending.py` assumes the vending
+role and from there the run role, with the phase's session policy and the `run_phase`,
+`organization`, `project` and `workspace` session tags. A workspace can name a separate
+plan role, which a plan uses instead. Sessions last at most an hour, and the runner asks
+for fresh ones through `POST /runs/{id}/credentials`.
+
+`GET /workspaces/{id}/run-role/check` answers whether the role can be
+assumed, from what past runs recorded rather than an STS call: every run stores the
 role ARN it was created with, and the newest run on the current ARN that got past
-the runner's AssumeRole, or failed on it, is the answer. It is `{connected, status,
+AssumeRole, or failed on it, is the answer. It is `{connected, status,
 account_id, error, run_id, checked_at}` with `status` one of `connected`, `failed`
 or `unverified`, and a role no run has tried yet is `unverified`, so a plan only
 run is the check. The GET writes nothing and needs `workspaces:read`. The POST
 gives the same answer and stamps `run_role_checked_at` and `run_role_account_id`
-on `connected`, clearing both otherwise and on any PATCH that changes the ARN. The
-API holds no `sts:AssumeRole` on run roles, so the trust policy names the runner
-task roles and nothing else. A workspace with no ARN is a 400 carrying
+on `connected`, clearing both otherwise and on any PATCH that changes the ARN. A
+workspace with no ARN is a 400 carrying
 `RUN_ROLE_MISSING`; creating a run against one is a 409 with the same code.
 
 ## Runs
@@ -219,8 +256,8 @@ Runs that can apply are serial per workspace: one created while another is
 active is stored `pending` with `queued_behind` set, and the previous run's
 terminal transition promotes the next one. Two concurrent applying executions
 would otherwise contend on the S3 state lock. A plan only run, which every pull
-request plan is, never queues and never blocks: it starts at once, limited only
-by the semaphore, and plans under `-lock=false`, as speculative plans do on HCP
+request plan is, never blocks an apply and starts at once, limited only by the
+semaphore and the workspace's `max_concurrent_speculative_plans` if it sets one, and plans under `-lock=false`, as speculative plans do on HCP
 Terraform.
 
 A run's phase comes from its stored status, never from the caller, because the
@@ -233,7 +270,7 @@ prunes holders whose runs are finished or gone, so a stuck semaphore is fixed by
 starting any run.
 
 A phase task that never starts fails its run promptly rather than waiting out the
-Plan or Apply state's six hundred second heartbeat. An EventBridge rule on the
+Plan or Apply state's heartbeat allowance. An EventBridge rule on the
 runner cluster's ECS `Task State Change` events with `stopCode` `TaskFailedToStart`
 feeds `webbpulse-terraform-<env>-run-task-failures`, and
 `app/domains/runs/consumers/task_failures.py` reads the run id and task token back
@@ -278,20 +315,16 @@ skipped.
 
 A Step Functions DynamoDB integration cannot carry a task token, so the state
 machine sends `{"kind": "run_confirmation_requested", "run_id", "task_token"}`
-to `webbpulse-terraform-<env>-run-confirmations` instead. The runs function
-consumes it through an event source mapping with a batch size of one and
-`ReportBatchItemFailures`, which makes the Lambda Web Adapter post the batch to
-`AWS_LWA_PASS_THROUGH_PATH`. The adapter posts every queue invocation to that one
-path, so `app/domains/runs/consumers/dispatch.py` mounts the single route with
-`webbpulse.events` and hands each record to the consumer its `kind` names;
-`confirmations.py` stores the token, conditionally on the run still awaiting a
-confirmation.
+to `webbpulse-terraform-<env>-run-confirmations` instead. The worker function consumes
+it through an event source mapping with a batch size of one and
+`ReportBatchItemFailures`. Each event source invokes its own alias of the worker, and
+`app/worker/handler.py` picks the consumer by that alias.
+`app/domains/runs/consumers/confirmations.py` stores the token, conditionally on the run
+still awaiting a confirmation.
 
-The route mounts at the root rather than under `/api/v1`, and the HTTP API never
-lists it, so the only way to reach it is the adapter's pass-through. A record
-that cannot be stored is returned as a batch item failure, which retries the
-message and eventually parks it rather than losing a token an execution is
-blocked on.
+No HTTP API route reaches a consumer. A record that cannot be stored is returned as a
+batch item failure, which retries the message and eventually parks it rather than losing
+a token an execution is blocked on.
 
 ## GitHub App
 
@@ -307,7 +340,9 @@ the code and state to `POST /github/app/conversions`. That spends the state,
 converts the code with `webbpulse.integrations.github.convert_manifest_code`,
 writes the `GITHUB_*` keys into the `app` secret in one version with
 `SecretStore.set_many`, and stores the slug and App id in the `github` table.
-The manifest has no webhook, so no `GITHUB_WEBHOOK_SECRET` is written.
+The manifest points the App's webhook at this API's `/api/v1/github/webhooks`, and the
+secret GitHub generates for it is stored with the other keys. With no `API_BASE_URL`
+configured the App is created without a webhook.
 The App is named `WebbPulse Terraform` in production and
 `WebbPulse Terraform (<environment>)` elsewhere, which GitHub slugs to
 `webbpulse-terraform-<environment>`. GitHub has no API to rename an App, so a

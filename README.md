@@ -1,15 +1,122 @@
-# WebbPulse-Terraform
+# WebbPulse Terraform
 
-Serverless Terraform control plane for WebbPulse. Workspaces hold variables and
-configuration versions; a run takes one configuration version through a plan and,
-once confirmed, an apply, executed by a Fargate task that Step Functions drives
-one phase at a time. The API is FastAPI behind a Lambda Web Adapter, one
-container image per domain, with DynamoDB for records, S3 for state and
-artifacts, and a React SPA in front. This file is the contract the four slices
-share. `terraform/README.md` holds the bootstrap sequence and the workspace
-variables, and the Standupless document "Terraform plane agent notes" (id
-`01M4MERJW1XV5D79VDF213GY5V`, read through the standupless MCP `get_document`
-tool) holds the design, runbooks and gotchas.
+A self-hosted Terraform control plane that runs on AWS serverless services. It
+does the job HCP Terraform does for a team: it holds workspaces, variables and
+state, runs plans and applies in isolated containers, and keeps a record of who
+changed what. It speaks enough of the HCP Terraform API that the stock Terraform
+CLI works against it with a `cloud {}` block and `terraform login`.
+
+What it does:
+
+- **Runs.** A plan, a confirmation, then an apply, for Terraform or OpenTofu at
+  the version the workspace pins. Workspaces can auto-apply, and a finished run
+  can trigger runs on other workspaces.
+- **GitHub.** A push to the tracked branch starts a run and a pull request gets a
+  speculative plan, both reported back as checks.
+- **Cloud access without stored keys.** Each phase gets short-lived credentials for
+  the workspace's own AWS run role, and a plan gets a read-only session. Google
+  Cloud and Azure are reached through workload identity.
+- **Private registry.** Modules published from Git tags and signed providers, over
+  the standard registry protocols.
+- **Policy checks.** OPA policy sets, attached through the API, are evaluated
+  against the plan.
+- **Around the runs.** Projects, notifications, state history, scoped API keys,
+  passkeys and authenticator codes, and an audit log.
+
+## Status
+
+WebbPulse uses it to run its own infrastructure, including this repository's.
+Production is at `https://terraform.webbpulse.com`. Both environments sit behind
+an access gate that admits a named list of people, and registration is disabled,
+so it is not a service you can sign up for. The source is public to read under the
+[PolyForm Strict License](LICENSE), which allows noncommercial use only and does
+not permit changes or redistribution.
+
+## How it works
+
+The API is FastAPI, deployed as two Lambda functions: `-api` serves every HTTP
+route and `-worker` consumes the queues and streams. A React single page app sits
+in front on CloudFront. DynamoDB holds the records and S3 holds state and
+artifacts. Each run is one Step Functions execution, and each plan or apply is one
+Fargate task that exits when the phase ends. State locking is Terraform's native S3
+lockfile, which is why the engine floor is 1.11.
+
+## Repository layout
+
+| Path | Holds |
+| --- | --- |
+| `backend/` | The FastAPI domains, the worker and the end-to-end suite |
+| `frontend/` | The Vite React app |
+| `runner/` | The Fargate task that executes one phase of one run |
+| `terraform/` | The Terraform root for both environments, and a separate root for the Stripe catalog in `terraform/stripe` |
+| `ops/break-glass/` | Applies the control plane's own Terraform when the control plane cannot |
+| `examples/` | Configurations for driving the control plane by hand, starting with `first-run` |
+
+`backend/`, `frontend/`, `runner/`, `terraform/` and `examples/first-run/` each
+carry a README with their layout and commands. `terraform/README.md` also holds the
+bootstrap sequence, the workspace variables and the break-glass procedure. The
+Standupless document "Terraform plane agent notes" (id
+`01M4MERJW1XV5D79VDF213GY5V`, read through the standupless MCP `get_document` tool)
+holds the internal design, runbooks and gotchas.
+
+## Run it locally
+
+You need Python 3.13, [uv](https://docs.astral.sh/uv/), Node 22 and Docker. The
+`webbpulse` and `@webbpulse/*` packages come from a private CodeArtifact
+repository, so installing needs WebbPulse AWS access; `backend/README.md` and
+`frontend/README.md` have the login steps.
+
+The backend, on port 8000 against a local DynamoDB:
+
+```bash
+cd backend
+UV_KEYRING_PROVIDER=subprocess uv sync
+docker compose up -d dynamodb-local
+
+export ENVIRONMENT=local DYNAMODB_ENDPOINT_URL=http://localhost:8002
+export AWS_ACCESS_KEY_ID=local AWS_SECRET_ACCESS_KEY=local AWS_DEFAULT_REGION=us-west-2
+export IDENTITY_TABLE_PREFIX=webbpulse-terraform-local IDENTITY_ENVIRONMENT=local
+export IDENTITY_SIGNER=local IDENTITY_LOCAL_SIGNER_SEED=local-dev
+export IDENTITY_SIGNING_KEY_ARNS='["arn:aws:kms:us-west-2:000000000000:key/local"]'
+export IDENTITY_ISSUER=http://localhost:8000/api/auth
+export IDENTITY_AUDIENCE=webbpulse-terraform-local-api
+export CONTROL_PLANE_USER_PASSWORD='choose-a-local-password'
+
+uv run python scripts/create_local_tables.py
+uv run python scripts/seed_local_user.py you@example.com
+uv run uvicorn app.common.composition.app:app --reload --port 8000
+```
+
+The frontend, on port 5173, in a second shell:
+
+```bash
+cd frontend
+npm install
+npm run dev:local
+```
+
+Sign in with the address and password you seeded. Runs do not execute locally: they
+need Step Functions, Fargate and S3.
+
+## Test and ship
+
+| Slice | Lint and format | Types | Tests |
+| --- | --- | --- | --- |
+| `backend/`, `runner/` | `uv run ruff check . && uv run ruff format --check .` | `uv run pyright` | `uv run pytest` |
+| `frontend/` | `npm run lint && npm run format:check` | `npm run build` | `npm run test:run` |
+| `terraform/` | `terraform fmt -check -recursive` | `terraform validate` | none |
+
+`ci.yml` runs the checks for what a pull request touches, plus the end-to-end suite
+on a stack built from source when the backend or frontend changes.
+`all-checks-passed` gathers them into one check.
+
+Work branches from `staging` and merges back there by pull request. A merge deploys
+what changed to staging, and `e2e.yml` then runs the suite against it. A release is
+a `staging` to `main` pull request, which deploys the same way to production. The
+control plane plans and auto-applies its own infrastructure, in the workspaces
+`WebbPulse-Terraform-staging` and `WebbPulse-Terraform`.
+
+The rest of this file is reference: the contract the slices share.
 
 ## Environments
 
@@ -35,104 +142,80 @@ default `execute-api` endpoint is disabled, so the API answers only on its host.
 With the access gate on, `identity_jwt_mode` must be `gate`, since a route takes
 one authorizer and the gate's already holds the slot. Production refuses `off`,
 and `gate` without a working access gate, since neither enforces anything there.
-
-## Repository layout
-
-| Path | Slice |
-| --- | --- |
-| `terraform/` | The single Terraform root for both environments |
-| `backend/` | The FastAPI domains, one Lambda container image each |
-| `frontend/` | The Vite React SPA on CloudFront and S3 |
-| `runner/` | The Fargate task that executes one phase of one run |
-| `examples/` | Configurations for driving the control plane by hand, starting with `first-run` |
-
-Each slice carries its own README with its layout and commands.
+`native` and `lambda` are for production without the gate.
 
 ## Storage
 
-Two buckets, each with its own KMS key, both created by the platform
-`s3-bucket` module.
+Three buckets, all created by the platform `s3-bucket` module.
 
 | Bucket | Holds | Lifecycle |
 | --- | --- | --- |
 | `webbpulse-terraform-<slug>-state` | Workspace state at `workspaces/<workspace_id>/terraform.tfstate` | Noncurrent versions expire after 365 days, 10 kept |
-| `webbpulse-terraform-<slug>-artifacts` | Config tarballs under `configs/`, plan artifacts and phase logs under `runs/`, VCS ingest tarballs under `ingest/` | `configs/` and `runs/` expire after `var.artifact_retention_days`, default 90; `ingest/` after three days |
+| `webbpulse-terraform-<slug>-artifacts` | Config tarballs under `configs/`, plan artifacts and phase logs under `runs/`, VCS ingest tarballs under `ingest/`, published modules and providers under `registry/`, policy bundles under `policy-sets/` | `configs/` and `runs/` expire after `var.artifact_retention_days`, default 90; `ingest/` after three days |
+| `webbpulse-terraform-<slug>-provider-mirror` | Provider packages and engine releases the runner reuses | Both expire after `var.provider_mirror_retention_days`, default 90 |
 
 The artifacts bucket allows CORS `PUT` from the frontend origin so a
-configuration version uploads straight to S3 over a presigned URL. The runner
-never holds bucket credentials: every artifact transfer is presigned.
-
-State locking is Terraform's native S3 lockfile, which is why the engine floor is
-1.11.
+configuration version uploads straight to S3 over a presigned URL. The runner's own
+role reaches only the provider mirror: every artifact transfer is presigned, and
+state goes through a vended session narrowed to the workspace.
 
 ## DynamoDB
 
-Six tables, prefixed `webbpulse-terraform-<slug>-`, with point in time recovery
-on and deletion protection in production.
+`terraform/dynamodb.tf` declares the tables, prefixed `webbpulse-terraform-<slug>-`,
+with deletion protection in production.
 
 | Table | Key | Index |
 | --- | --- | --- |
 | `workspaces` | `workspace_id` | `by_name` on `name`, `by_vcs_repo` on `vcs_repo_key`, `by_vcs_repository_id` on `vcs_repository_id` |
-| `runs` | `run_id` | `by_workspace` on `workspace_id`, range `created_at` |
+| `projects` | `project_id` | `by_name` on `name_key` |
+| `runs` | `run_id` | `by_workspace` on `workspace_id`, range `created_at`; `by_recency` on `collection`, range `run_id` |
 | `variables` | `workspace_id`, range `key` | none |
 | `config-versions` | `config_version_id` | `by_workspace` on `workspace_id`, range `created_at` |
 | `users` | `id` | `email_lower-index` on `email_lower` |
 | `vcs-uploads` | `upload_id` | none, TTL on `expires_at` |
+| `registry` | `pk`, range `sk` | none, TTL on `expires_at` |
+| `github` | `pk`, range `sk` | none, TTL on `expires_at` |
+| `notification-configurations` | `workspace_id`, range `notification_id` | none |
+| `policy-sets` | `pk`, range `sk` | `by_version` on `policy_set_version_id` |
+| `rate-limits` | `pk` | none, TTL on `expires_at` |
+| `audit` | `tenant_id`, range `event_id` | `target_key-event_id-index` on `target_key`, range `event_id`; TTL on `expires_at` |
 
 The `runs` table also holds the concurrency semaphore as a single item with
 `run_id` of `run-semaphore`, whose `holders` string set the state machine adds to
 and removes from. `var.run_concurrency_cap`, default 25, is the size it is
 condition checked against. It is an abuse limit, not a queue: 25 one vCPU runner
 tasks sit under the 30 vCPU Fargate On-Demand quota in both accounts. Runs that
-can apply on one workspace stay serial whatever the cap; plan only runs do not queue.
+can apply on one workspace stay serial whatever the cap. Plan only runs do not queue
+unless the workspace caps its concurrent speculative plans.
 
-The `workspaces` domain owns `workspaces`, `variables`, `config-versions` and
-`users`, and reads `runs`; the `runs` domain owns `runs` and `vcs-uploads` and
-reads the other four. VCS ingest is described in `backend/README.md`. The identity module creates ten tables of its own beside these, for
-credentials, refresh tokens, second factors and the rest, and `users` is the only
-account row this control plane keeps.
+VCS ingest is described in `backend/README.md`. The identity module creates tables
+of its own beside these, for credentials, refresh tokens, second factors and the
+rest, and `users` is the only account row this control plane keeps.
 
 ## Backend
 
-Every route is mounted under `/api/v1` and reached through the HTTP API. Every
-product route is marked `require_identity_jwt`. A person arrives with a JWT the
-gateway authorizer verified. An agent arrives with a `wpk_` API key, which the
-gateway authorizer (the access gate, or the `lambda` mode REQUEST authorizer where
-the gate is off) passes through by prefix, behind the gate's origin header or signed cookies, (`identity_jwt.api_key_prefixes`) and
-`claims_or_api_key` verifies in process, reloading the owner on every request so a
-disabled or demoted owner's keys lose their scopes at once. Both render as the same claims, so a
-scope guard cannot tell them apart. The two runner routes carry no gateway
-authorizer and are gated in the application on a run token bound to the run in
-the path. API Gateway's native JWT authorizer refuses any non-JWT bearer, so
-`native` mode cannot admit agent keys on product routes, which is why production
-uses `lambda`.
+The product API is mounted under `/api/v1`, and `frontend/src/api/openapi.json` is
+its generated reference. Other paths sit beside it:
 
-| Route | Scope |
-| --- | --- |
-| `GET /workspaces` | `workspaces:read` |
-| `POST /workspaces` | `workspaces:write` |
-| `GET /workspaces/{workspace_id}` | `workspaces:read` |
-| `PATCH /workspaces/{workspace_id}` | `workspaces:write` |
-| `DELETE /workspaces/{workspace_id}` | `workspaces:write` |
-| `GET /workspaces/{workspace_id}/variables` | `variables:read` |
-| `GET /workspaces/{workspace_id}/variables/{key}` | `variables:read` |
-| `PUT /workspaces/{workspace_id}/variables/{key}` | `variables:write` |
-| `DELETE /workspaces/{workspace_id}/variables/{key}` | `variables:write` |
-| `POST /workspaces/{workspace_id}/config-versions` | `configs:write` |
-| `GET /workspaces/{workspace_id}/config-versions` | `configs:read` |
-| `GET /workspaces/{workspace_id}/config-versions/{config_version_id}` | `configs:read` |
-| `POST /api-keys` | signed-in person |
-| `GET /api-keys` | authenticated |
-| `DELETE /api-keys/{key_id}` | authenticated |
-| `POST /runs` | `runs:write` |
-| `GET /runs` | `runs:read` |
-| `GET /runs/{run_id}` | `runs:read` |
-| `POST /runs/{run_id}/confirm` | `runs:apply` |
-| `POST /runs/{run_id}/cancel` | `runs:write` |
-| `POST /runs/{run_id}/discard` | `runs:write` |
-| `GET /runs/{run_id}/logs` | `runs:read` |
-| `GET /runs/{run_id}/bundle` | run token |
-| `POST /runs/{run_id}/phase-result` | run token |
+| Path | Serves | Credential |
+| --- | --- | --- |
+| `/api/v1` | Workspaces, projects, variables, configuration versions, runs, registry, GitHub App, audit | A session JWT or a `wpk_` API key |
+| Runner routes under `/api/v1/runs/{run_id}/` | One run's bundle, credentials, heartbeats, uploads and results | The run token, or the task's signed identity for the token exchange |
+| `/api/v1/github/webhooks` | GitHub deliveries | The webhook signature |
+| `/api/v2` | The HCP Terraform API the CLI and `go-tfe` call | A `wpk_` API key |
+| `/v1/modules`, `/v1/providers` | The Terraform registry protocols | A `wpk_` API key |
+| `/v1/oauth/token` | The code exchange behind `terraform login` | A one-time code |
+| `/api/auth` | Sign-in, sessions and second factors, from the shared identity package | Varies by route |
+
+Every other product route in `terraform/apigateway.tf` is marked
+`require_identity_jwt`. A person arrives with a JWT the gateway authorizer verified.
+An agent arrives with a `wpk_` key, which the gateway authorizer passes through by
+prefix (`identity_jwt.api_key_prefixes`), behind the gate's origin header or signed
+cookies. `claims_or_api_key` then verifies it in process, reloading the owner on
+every request so a disabled or demoted owner's keys lose their scopes at once. Both
+render as the same claims, so a scope guard cannot tell them apart. API Gateway's
+native JWT authorizer refuses any bearer that is not a JWT, so `native` mode cannot
+admit agent keys on product routes.
 
 `runs:apply` exists so confirming an apply can be granted separately from
 creating or cancelling a run. Applying from the CLI is ordinary, as with an HCP
@@ -163,8 +246,7 @@ anyway and leave those resources unmanaged. Either mode is a 409 carrying
 delete removes the workspace's finished runs, its current state object (the
 versioned bucket keeps the history behind a delete marker), its variables and
 then the workspace row, so a failure part way leaves the workspace in place for a
-retry. Config versions are left to the artifacts bucket lifecycle. The identity routes under `/api/auth` come from the
-shared identity module and are served by the `workspaces` function.
+retry. Config versions are left to the artifacts bucket lifecycle.
 
 ### Agent API keys
 
@@ -191,15 +273,15 @@ intersected with what its owner holds now (`auth.key_owner_scopes`, read from th
 `users` table), so a demoted admin's keys fall to the read scopes and a disabled,
 unverified or deleted owner's keys hold nothing.
 
-The confirmations queue consumer is mounted outside `/api/v1`, on the Lambda Web
-Adapter's pass-through path, so the HTTP API never routes it.
+Queue and stream batches go to the `-worker` function, one alias per event source,
+so the HTTP API never routes them.
 
 ### Identity
 
 `/api/auth` is the shared `webbpulse.identity` package's own router, mounted by
-the `workspaces` function with no prefix because it already carries the issuer's
+the `-api` function with no prefix because it already carries the issuer's
 path. The glue lives in `backend/app/common/identity/`, is imported only when
-`IDENTITY_ISSUER` is set, and reads the identity module's ten tables plus the
+`IDENTITY_ISSUER` is set, and reads the identity module's tables plus the
 `users` table through `IdentityHooks`, where `is_admin` becomes an `admin` entry
 in the `roles` claim and the `scope` claim an admin's token carries: an admin
 holds every scope, anyone else the read scopes only.
@@ -230,32 +312,32 @@ terminal. Only `awaiting_confirmation` is confirmable; `planned` and
 `awaiting_confirmation` are discardable.
 
 One execution per run, named for the run id, started by the runs domain with
-`run_id`, `workspace_id`, `plan_only` and `run_token`. Every state writes
-`ResultPath` as `null` or into its own key and none sets `OutputPath`, so the
-input survives to the apply task, which is what lets both container overrides
-read `RUN_TOKEN` from `$.run_token`. The execution input is the only place the
-token plaintext is written; the state machine runs with `include_execution_data`
-off, so it never reaches the execution log. The states in order:
+`run_id`, `workspace_id` and `plan_only`. No run token is in the input or passed to
+a task, so none reaches the execution history. Every state keeps the input on the
+state path so the apply task still sees the run id. The states in order:
 
 1. `AcquireSemaphore` adds the run to the `holders` set, condition checked
    against the cap, retrying every 15 seconds up to 240 times.
 2. `Plan` runs the plan task definition with `runTask.waitForTaskToken`, timing
-   out at `var.plan_timeout_seconds`, default 1800, with a heartbeat of
-   `var.task_heartbeat_seconds`, default 1800. The runner sends no heartbeats, so
-   the heartbeat is the budget for the task to start and finish.
-3. `PlanOutcome` chooses: a plan only run, or one whose add, change and destroy
-   counts are all zero, goes straight to `MarkPlannedAndFinished`; anything else
-   goes to `AwaitConfirmation`.
+   out at `var.plan_timeout_seconds`, default 7200. The runner beats through the API
+   every minute once it has its run token, and a phase that goes
+   `var.task_heartbeat_seconds`, default 1200, without a beat is stopped. That
+   allowance mostly covers a slow Fargate placement.
+3. `PlanOutcome` chooses: a plan only run, or one with no changes, goes straight to
+   `MarkPlannedAndFinished`; anything else goes to `AwaitConfirmation`.
 4. `AwaitConfirmation` uses `sqs:sendMessage.waitForTaskToken` to put a
    `run_confirmation_requested` message carrying the run id and the task token on
    the confirmations queue, timing out at `var.confirmation_timeout_seconds`,
    which defaults to null and lets the environment decide: 86400 in production,
    7200 in staging.
 5. `Apply` runs the apply task definition the same way, timing out at
-   `var.apply_timeout_seconds`, default 7200.
+   `var.apply_timeout_seconds`, default 14400.
 6. `MarkApplied` or `MarkPlannedAndFinished` then `ReleaseSemaphore`; any failure
    catches to `MarkErrored` then `ReleaseSemaphoreAfterFailure` then `Failed`. A
-   failure before the semaphore was taken goes to `MarkErroredWithoutSemaphore`.
+   failure before the semaphore was taken goes to `MarkErroredWithoutSemaphore`, and a
+   discard releases the semaphore without marking the run. A phase that goes silent or
+   outruns its budget has its task stopped, and the run errors with a message saying
+   which.
 
 A Step Functions task token cannot travel through a DynamoDB integration, so the
 confirmation path is indirect. The state machine sends the token to the queue,
@@ -294,55 +376,30 @@ takes `admin`, and turning it on also the step-up.
 
 ## Runner
 
-A linux/arm64 image on Fargate, one task per phase, launched into the public
-subnets of the runner VPC. The task definition supplies `TF_IN_AUTOMATION`,
-`ENVIRONMENT`, `AWS_REGION_NAME`, `PHASE` and `RUNNER_LOG_GROUP`; the state
-machine's container overrides add `RUN_ID`, `WORKSPACE_ID`, `PHASE`,
-`TASK_TOKEN` and `API_BASE_URL`. `RunnerEnv` requires `RUN_ID`, `PHASE`,
-`TASK_TOKEN`, `API_BASE_URL` and `RUNNER_LOG_GROUP`. The run token comes only from
-the runner token exchange; a failed exchange fails the phase.
+A linux/arm64 image on Fargate, one task per phase, launched into the public subnets
+of the runner VPC. `runner/README.md` covers the protocol in detail. In outline:
 
-The runner fetches `GET /api/v1/runs/{run_id}/bundle` with the run token as
-bearer. The bundle is the only response in the API carrying decrypted variable
-values, which is why it is gated on the run token rather than on scopes. Its
-shape is `Bundle` in `runner/app/models.py`, which the backend serves exactly:
+1. The runner signs an STS `GetCallerIdentity` with its task role and trades it at
+   `POST /runs/{run_id}/runner-token` for the run token. A refused exchange fails the
+   phase.
+2. It fetches `GET /runs/{run_id}/bundle`, the only response in the API carrying
+   decrypted variable values, which is why it is gated on the run token rather than on
+   scopes. Its shape is `Bundle` in `runner/app/models.py`.
+3. The bundle carries short-lived AWS sessions the runs domain vended: one for the
+   workspace's run role, which the providers use, and one narrowed to the workspace's
+   state prefix, which the S3 backend uses. A plan gets a read-only session and an
+   apply gets the role as it is. The runner's own task role cannot assume a run role.
+   The runner asks for fresh sessions before they expire.
+4. It unpacks the configuration, writes the backend override and the variable files,
+   and runs the engine as a separate user without the runner's tokens.
+5. A plan is judged against any attached policy sets.
+6. Output is redacted, streamed to the `<run_id>/<phase>` stream in the runner log
+   group and uploaded. The result goes to `POST /runs/{run_id}/phase-result`, and the
+   API completes the Step Functions task, since the runner holds no Step Functions
+   permission.
 
-| Field | Holds |
-| --- | --- |
-| `run_id`, `workspace_id` | The run and its workspace |
-| `phase` | Derived from the run's status, never taken from the caller |
-| `plan_only` | Whether the run stops after the plan |
-| `is_destroy` | Whether the plan phase runs `plan -destroy`; the apply applies the saved plan either way |
-| `engine`, `engine_version` | `terraform` or `tofu`, and the pinned version |
-| `working_directory` | Directory within the configuration to run the engine from, empty for the root |
-| `config_url` | Presigned GET for the config tarball |
-| `backend` | `bucket`, `key`, `region`, `kms_key_id`, the last holding the key ARN |
-| `run_role` | `role_arn`, `external_id` (the workspace id), `session_policy`, `duration_seconds` |
-| `terraform_variables`, `environment_variables` | Decrypted values |
-| `artifacts` | `plan_put_url`, `plan_json_put_url`, `plan_get_url`, `log_put_url` |
-
-The session policy is read only for a plan and unrestricted for an apply. The
-runner models the nested objects, `engine_version`, `working_directory` and
-`is_destroy`, and ignores `phase` and `plan_only`, which state what the API
-served rather than instructing it: the runner takes its phase from `PHASE`.
-
-Presigned URLs live for one hour and all four objects sit under `runs/<run_id>/`
-in the artifacts bucket, which is the prefix the bucket's lifecycle rule expires.
-The log key is `runs/<run_id>/<phase>.log`, so a plan and an apply keep separate
-transcripts. The runner unpacks the tarball refusing members
-that escape the unpack directory, resolves `working_directory` under it, refusing
-one that is absolute, climbs out or is not in the configuration, writes the S3
-backend override and an auto loaded tfvars file there, assumes the run role with
-the workspace id as the external id and the phase session policy, and exports
-only those credentials to the engine.
-It streams the engine's output to the `<run_id>/<phase>` stream in the runner log
-group, uploads the plan artifacts and the log over the presigned URLs, posts
-`POST /runs/{run_id}/phase-result`, then sends task success with the exit code
-and the change counts or task failure. The plan runs under `-detailed-exitcode`,
-so the engine exits 2 when it found changes; the runner reports 0 for a
-successful plan either way and the change counts alone say whether there were
-changes. Every line passes through the redactor
-first, and the engine's environment is built without the runner's own tokens.
+A run's artifacts sit under `runs/<run_id>/` in the artifacts bucket, the prefix the
+bucket's lifecycle rule expires. A plan and an apply keep separate logs.
 
 ## Run identity
 
@@ -359,12 +416,11 @@ confirmation task token is ever rendered to a caller.
 
 ## First run
 
-`examples/first-run` is the configuration the first end to end staging run uses:
-a `random_pet` and an output, no AWS resources, no backend block. Its run role is
-`terraform/example_run_role.tf`, created only when `var.example_workspace_id`
-holds the workspace's `ws-` id, trusted by both runner task roles with the
-workspace id as the external id, and allowed nothing but that workspace's state
-object, its lock, the state bucket listing and the state KMS key. The steps, from
+`examples/first-run` is a configuration for proving staging end to end by hand: a
+`random_pet` and an output, no AWS resources, no backend block. Its run role is
+`terraform/example_run_role.tf`, created only when `var.example_workspace_id` holds
+the workspace's `ws-` id. It trusts only the control plane's credential vending role,
+with the workspace id as the external id, and holds no permissions. The steps, from
 creating the workspace to confirming the apply, are in
 `examples/first-run/README.md`.
 
@@ -375,10 +431,7 @@ workflow. The staging GitHub App is installed there and not on this repository, 
 
 ## Pins
 
-`webbpulse` and `@webbpulse/*` float to the newest release at build time rather
-than being pinned. The backend's floor is `webbpulse>=0.42.0`; the frontend takes
-`>=0.13.0 <1` for each `@webbpulse/*` package. Platform modules are `~> 2.33` from
-the plane's registry, with a higher floor on a module that needs a later release
-(`http-api` and `staging-access-gate` take `~> 2.43` for the access log identity
-fields). Terraform is `>= 1.11`, and the runner
-image pins its own engine versions in `runner/versions.env`.
+Python packages resolve through `backend/uv.lock` and `runner/uv.lock`, and npm
+packages through `frontend/package-lock.json`. Platform modules are pinned to exact
+versions from the control plane's own registry. Terraform is `>= 1.11`, and the
+runner image pins its engine and OPA versions in `runner/versions.env`.
