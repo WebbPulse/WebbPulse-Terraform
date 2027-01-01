@@ -18,8 +18,10 @@ import time
 import warnings
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
+from urllib.parse import urlsplit
 
 import pytest
+from webbpulse.e2e import register_trace_secret
 from webbpulse.e2e.ephemeral import create_ephemeral_user, describe_delete_failure
 from webbpulse.e2e.identity import login, logout
 from webbpulse.identity import totp
@@ -75,6 +77,11 @@ def _next_code(user: EnrolledUser) -> str:
 
     user.last_step = _next_step(totp, user.last_step)
     return str(totp.generate_code(user.seed, step=user.last_step))
+
+
+def _is_password_leg(response: Any) -> bool:
+    """Whether a browser response answers the password leg of a sign-in."""
+    return bool(response.request.method == "POST" and urlsplit(response.url).path == LOGIN_PATH)
 
 
 def _set_cookie_names(response: Any) -> list[str]:
@@ -152,18 +159,27 @@ def test_the_sign_in_page_asks_for_the_code(
     enrolled_user: EnrolledUser,
     console_errors: Any,
 ) -> None:
-    """The deployed form stops on the second factor step, and a code completes the sign-in."""
+    """The deployed form stops on the second factor step, and a code completes the sign-in.
+
+    This module's user is not the run's own, so its password, sign-in ticket and code are
+    registered here, which keeps them out of a failed case's uploaded trace.
+    """
+    register_trace_secret(page, enrolled_user.password)
     timeout = e2e_env.browser_timeout_ms
     page.goto(login_form.path, wait_until="domcontentloaded")
     page.fill(login_form.email, enrolled_user.email)
     page.fill(login_form.password, enrolled_user.password)
-    page.click(login_form.submit)
+    with page.expect_response(_is_password_leg, timeout=timeout) as answered:
+        page.click(login_form.submit)
+    register_trace_secret(page, str(answered.value.json().get("mfa_ticket") or ""))
 
     page.wait_for_selector(SECOND_FACTOR_HEADING, state="visible", timeout=timeout)
     assert page.locator(login_form.signed_in_marker).count() == 0, "the app opened before a code was entered"
     assert page.locator(CODE_INPUT).is_visible(), "the second factor step shows no code field"
 
-    page.fill(CODE_INPUT, _next_code(enrolled_user))
+    code = _next_code(enrolled_user)
+    register_trace_secret(page, code)
+    page.fill(CODE_INPUT, code)
     page.click(VERIFY_BUTTON)
     page.wait_for_selector(login_form.signed_in_marker, state="visible", timeout=timeout)
     assert not console_errors, f"signing in with a code logged console errors: {console_errors.summary()}"
