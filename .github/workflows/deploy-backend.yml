@@ -34,6 +34,7 @@ jobs:
       environment: ${{ steps.values.outputs.environment }}
       enabled: ${{ steps.values.outputs.enabled }}
       deploy-targets: ${{ steps.values.outputs.deploy-targets }}
+      api-function: ${{ steps.values.outputs.api-function }}
     steps:
       - name: Resolve the environment values
         id: values
@@ -75,6 +76,7 @@ jobs:
             echo "environment=${ENVIRONMENT}"
             echo "enabled=${ENABLED}"
             echo "deploy-targets=${DEPLOY_TARGETS}"
+            echo "api-function=${PREFIX}-api"
           } >> "$GITHUB_OUTPUT"
 
   zip:
@@ -113,4 +115,5 @@ jobs:
       s3-object-version: ${{ needs.zip.outputs.s3-object-version }}
       source-code-hash: ${{ needs.zip.outputs.source-code-hash }}
       deploy-targets: ${{ needs.zip-gate.outputs.deploy-targets }}
+      smoke-invoke-function: ${{ needs.zip-gate.outputs.api-function }}
       aws-region: us-west-2
