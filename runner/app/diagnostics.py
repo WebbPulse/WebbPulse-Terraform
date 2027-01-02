@@ -210,4 +210,22 @@ def parse_diagnostics(lines: Sequence[str]) -> list[Diagnostic]:
     return parser.found[:MAX_DIAGNOSTICS]
 
 
-__all__ = ["ELLIPSIS", "ENDING_BLANK_LINES", "parse_diagnostics"]
+def control_plane_diagnostic(summary: str, detail: str, lines: Sequence[str]) -> Diagnostic:
+    """The diagnostic of a call the control plane refused or never answered.
+
+    Args:
+        summary: What the runner was asking for.
+        detail: The API's answer, already redacted.
+        lines: The phase's transcript so far, whose last line the diagnostic points at.
+
+    Returns:
+        A diagnostic within the API's bounds.
+    """
+    return Diagnostic(
+        summary=_bounded(summary, DIAGNOSTIC_SUMMARY_MAX_LENGTH),
+        detail=_bounded(detail, DIAGNOSTIC_DETAIL_MAX_LENGTH),
+        log_line=max(len(lines), 1),
+    )
+
+
+__all__ = ["ELLIPSIS", "ENDING_BLANK_LINES", "control_plane_diagnostic", "parse_diagnostics"]

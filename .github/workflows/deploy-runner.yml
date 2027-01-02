@@ -97,10 +97,21 @@ jobs:
     secrets:
       role-to-assume: ${{ needs.resolve-env.outputs.role-arn }}
 
+  plane-apply:
+    needs: resolve-env
+    if: github.event_name == 'push'
+    permissions:
+      contents: read
+      checks: read
+    uses: WebbPulse/.github/.github/workflows/plane-apply-wait.yml@v3
+    with:
+      plane-check-name: webbpulse-terraform
+      workspace: ${{ github.ref_name == 'main' && 'WebbPulse-Terraform' || 'WebbPulse-Terraform-staging' }}
+
   move-environment-tag:
     name: Move the environment tag
-    needs: [resolve-env, build-image]
-    if: needs.build-image.result == 'success'
+    needs: [resolve-env, build-image, plane-apply]
+    if: ${{ !cancelled() && needs.build-image.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     environment: ${{ needs.resolve-env.outputs.name }}
@@ -166,7 +177,7 @@ jobs:
   report:
     name: Report the pushed image
     needs: [resolve-env, build-image, move-environment-tag]
-    if: needs.move-environment-tag.result == 'success'
+    if: ${{ !cancelled() && needs.move-environment-tag.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
