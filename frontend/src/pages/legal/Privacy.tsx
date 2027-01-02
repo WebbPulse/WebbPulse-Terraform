@@ -1,5 +1,5 @@
 /**
- * The privacy policy, version 2026-12-09. The wording mirrors the Standupless
+ * The privacy policy, version 2026-12-28. The wording mirrors the Standupless
  * document drafted under TF-262; a change to it is a new version in
  * `legalDocuments.ts` and `backend/app/common/legal.py`.
  */
@@ -48,10 +48,10 @@ export function Privacy(): React.ReactElement {
     >
       <DocumentSection heading="1. Who runs WebbPulse Terraform">
         <p>
-          WebbPulse Terraform is operated by Tyler Webb, an individual doing
-          business as WebbPulse, in California, United States. This policy has
-          not been reviewed by a lawyer; it is an honest description of how the
-          service handles data. Questions go to <Contact />.
+          WebbPulse Terraform is operated by WebbPulse, in California, United
+          States. This policy has not been reviewed by a lawyer; it is an honest
+          description of how the service handles data. Questions go to{' '}
+          <Contact />.
         </p>
       </DocumentSection>
       <DocumentSection heading="2. What we collect">

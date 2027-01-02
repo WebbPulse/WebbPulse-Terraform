@@ -1,5 +1,5 @@
 /**
- * The terms of service, version 2026-12-09. The wording mirrors the
+ * The terms of service, version 2026-12-28. The wording mirrors the
  * Standupless document drafted under TF-262; a change to it is a new version
  * in `legalDocuments.ts` and `backend/app/common/legal.py`.
  */
@@ -58,11 +58,10 @@ export function Terms(): React.ReactElement {
       </p>
       <DocumentSection heading="1. Who we are">
         <p>
-          WebbPulse Terraform is operated by Tyler Webb, an individual doing
-          business as WebbPulse, in California, United States
-          (&ldquo;WebbPulse&rdquo;, &ldquo;we&rdquo;, &ldquo;us&rdquo;).
-          WebbPulse is not a company. These terms have not been reviewed by a
-          lawyer. Questions go to <Contact />.
+          WebbPulse Terraform is operated by WebbPulse, in California, United
+          States (&ldquo;WebbPulse&rdquo;, &ldquo;we&rdquo;, &ldquo;us&rdquo;).
+          These terms have not been reviewed by a lawyer. Questions go to{' '}
+          <Contact />.
         </p>
       </DocumentSection>
       <DocumentSection heading="2. What the service does">

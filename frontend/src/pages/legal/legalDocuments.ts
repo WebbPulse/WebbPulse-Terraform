@@ -13,18 +13,18 @@ export type LegalDocument = 'terms' | 'privacy';
 
 /** The version of each document in force. */
 export const LEGAL_VERSIONS = {
-  terms: '2026-12-09',
-  privacy: '2026-12-09',
+  terms: '2026-12-28',
+  privacy: '2026-12-28',
 } as const satisfies Record<LegalDocument, string>;
 
 /** The address for legal, privacy and account questions. */
-export const LEGAL_CONTACT_EMAIL = 'tyler@webbpulse.com';
+export const LEGAL_CONTACT_EMAIL = 'support@terraform.webbpulse.com';
 
 /** The day the current wording took effect, as a page shows it. */
-export const LEGAL_EFFECTIVE_DATE = 'December 9, 2026';
+export const LEGAL_EFFECTIVE_DATE = 'December 28, 2026';
 
 /** The day the current wording took effect, as `YYYY-MM-DD` for machines. */
-export const LEGAL_EFFECTIVE_DATE_TIME = '2026-12-09';
+export const LEGAL_EFFECTIVE_DATE_TIME = '2026-12-28';
 
 /** Where each document is served. */
 export const LEGAL_PATHS = {

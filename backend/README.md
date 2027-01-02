@@ -188,7 +188,7 @@ ENVIRONMENT=staging \
 IDENTITY_TABLE_PREFIX=webbpulse-terraform-staging \
 USERS_TABLE=webbpulse-terraform-staging-users \
 CONTROL_PLANE_USER_PASSWORD='...' \
-  uv run python scripts/create_user.py --environment staging tyler@webbpulse.com
+  uv run python scripts/create_user.py --environment staging <owner email>
 ```
 
 `IDENTITY_TABLE_PREFIX` is passed explicitly here because a shell is not the

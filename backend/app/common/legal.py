@@ -21,8 +21,8 @@ LEGAL_DOCUMENTS: Final[tuple[LegalDocument, ...]] = get_args(LegalDocument)
 """Every legal document, in the order a page lists them."""
 
 CURRENT_LEGAL_VERSIONS: Final[Mapping[LegalDocument, str]] = {
-    "terms": "2026-12-09",
-    "privacy": "2026-12-09",
+    "terms": "2026-12-28",
+    "privacy": "2026-12-28",
 }
 """The version of each document a person must have accepted. Mirrors the frontend's
 `LEGAL_VERSIONS`, which `tests/common/test_legal.py` holds it to."""

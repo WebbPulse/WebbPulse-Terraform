@@ -311,7 +311,7 @@ locals {
       IDENTITY_ENVIRONMENT       = var.environment
       IDENTITY_RP_NAME           = var.identity_rp_name
       IDENTITY_PRODUCT_NAME      = "WebbPulse Terraform"
-      IDENTITY_SUPPORT_EMAIL     = "tyler@webbpulse.com"
+      IDENTITY_SUPPORT_EMAIL     = "support@terraform.webbpulse.com"
       IDENTITY_FRONTEND_BASE_URL = "https://${local.host}"
 
       IDENTITY_REGISTRATION_ENABLED = "false"
