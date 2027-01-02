@@ -519,6 +519,41 @@ def _store_live_log(run_id: str, text: str, phase: Phase = "plan") -> None:
     )
 
 
+def _wait_for_late_batches(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Move the clock past the time CloudWatch gets to show an earlier batch."""
+    later = time.time() + tfe_runs.LATE_BATCH_SECONDS + 5
+    monkeypatch.setattr(time, "time", lambda: later)
+
+
+class ReadableEvents:
+    """A CloudWatch Logs client whose readable events a test chooses, each with its age."""
+
+    def __init__(self) -> None:
+        """Start with nothing readable."""
+        self.events: list[dict[str, object]] = []
+
+    def show(self, *batches: tuple[list[str], float]) -> None:
+        """Make only these batches readable, each a list of messages and how many seconds ago it was ingested."""
+        now = time.time()
+        self.events = [
+            {"timestamp": 0, "message": message, "ingestionTime": int((now - age) * 1000)}
+            for messages, age in batches
+            for message in messages
+        ]
+
+    def get_log_events(self, **kwargs: object) -> dict[str, object]:
+        """Every readable event, then the stream's end."""
+        return {"events": [] if kwargs.get("nextToken") else self.events, "nextForwardToken": "f/end"}
+
+
+@pytest.fixture
+def readable(monkeypatch: pytest.MonkeyPatch) -> ReadableEvents:
+    """The events CloudWatch shows, in place of the runner's stream."""
+    events = ReadableEvents()
+    monkeypatch.setattr(runs_service, "_logs", lambda _settings: events)
+    return events
+
+
 def _poll(client: TestClient, path: str, received: bytes, limit: int = 65536) -> bytes:
     """What the CLI holds after one more read at its own offset, as go-tfe's `LogReader` polls."""
     response = client.get(path, params={"limit": limit, "offset": len(received)})
@@ -564,7 +599,7 @@ def test_a_log_batch_that_becomes_readable_late_does_not_corrupt_the_stream(
 
 @pytest.mark.usefixtures("runner_log_group")
 def test_a_plan_that_failed_without_a_transcript_keeps_its_live_log(
-    auth_client: TestClient, client: TestClient, created_run: dict[str, Any]
+    auth_client: TestClient, client: TestClient, created_run: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A failed plan uploads no transcript, so the stream ends from the live copy it began with."""
     run_id = created_run["run_id"]
@@ -573,12 +608,16 @@ def test_a_plan_that_failed_without_a_transcript_keeps_its_live_log(
     url = auth_client.get(f"{API}/plans/{tfe_runs.plan_id(run_id)}").json()["data"]["attributes"]["log-read-url"]
     received = _poll(client, _log_path(url), b"")
     _errored(run_id, None)
+    _wait_for_late_batches(monkeypatch)
     assert _poll(client, _log_path(url), received) == b"\x02Initializing...\nError: bad\n\x03"
 
 
 @pytest.mark.usefixtures("runner_log_group")
 def test_a_cancelled_apply_ends_with_what_it_logged_after_its_live_log_stopped(
-    auth_client: TestClient, client: TestClient, awaiting_confirmation: dict[str, Any]
+    auth_client: TestClient,
+    client: TestClient,
+    awaiting_confirmation: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Cancelling revokes the runner's token, so the rest of the apply is only in CloudWatch."""
     run_id = awaiting_confirmation["run_id"]
@@ -596,18 +635,88 @@ def test_a_cancelled_apply_ends_with_what_it_logged_after_its_live_log_stopped(
         expression_names={"#status": "status"},
         expression_values={":status": "cancelled"},
     )
+    _wait_for_late_batches(monkeypatch)
     received = _poll(client, _log_path(url), received)
     assert received == preamble + b"Creating...\nInterrupt received.\nApply cancelled.\n\x03"
 
 
 @pytest.mark.usefixtures("runner_log_group")
+def test_a_batch_readable_after_the_one_that_followed_it_never_shifts_a_finished_log(
+    client: TestClient, applying_run: str, readable: ReadableEvents
+) -> None:
+    """What lies past the live copy is held back, with the end marker, until an earlier batch has had time to show."""
+    path = _apply_log_path(applying_run)
+    _store_live_log(applying_run, "one\n", "apply")
+    runs_service.finish_run(applying_run, "errored", extra={"error": "RunnerStopped"})
+    live = b"\x02" + tfe_runs.APPLY_LOG_PREAMBLE.encode() + b"one\n"
+
+    readable.show((["one"], 60), (["four", "five"], 1))
+    received = _poll(client, path, b"")
+    assert received == live
+
+    readable.show((["one"], 60), (["two", "three"], 10), (["four", "five"], 1))
+    received = _poll(client, path, received)
+    assert received == live + b"two\nthree\n"
+
+    readable.show((["one"], 60), (["two", "three"], 20), (["four", "five"], 10))
+    received = _poll(client, path, received)
+    assert received == live + b"two\nthree\nfour\nfive\nError: RunnerStopped\n\x03"
+
+
+@pytest.mark.usefixtures("runner_log_group")
+def test_a_failed_phase_whose_live_log_is_whole_ends_at_once(
+    client: TestClient, applying_run: str, readable: ReadableEvents
+) -> None:
+    """CloudWatch lagging behind the live copy does not hold up the end marker."""
+    _store_live_log(applying_run, "one\nError: bad\n", "apply")
+    runs_service.finish_run(applying_run, "errored")
+    readable.show((["one"], 0))
+    assert _poll(client, _apply_log_path(applying_run), b"").endswith(b"one\nError: bad\n\x03")
+
+
+@pytest.mark.usefixtures("runner_log_group")
+def test_a_run_cancelled_just_now_holds_its_end_marker_for_events_still_to_show(
+    client: TestClient, applying_run: str, readable: ReadableEvents
+) -> None:
+    """A cancelled runner cannot finish its live copy, so its log is not over because CloudWatch shows no more."""
+    path = _apply_log_path(applying_run)
+    _store_live_log(applying_run, "one\n", "apply")
+    readable.show((["one"], 60))
+    runs_service.finish_run(applying_run, "cancelled")
+    received = _poll(client, path, b"")
+    assert received.endswith(b"one\n")
+
+    _set_finished_at(applying_run, time.time() - 30)
+    readable.show((["one"], 60), (["Apply cancelled."], 20))
+    assert _poll(client, path, received) == received + b"Apply cancelled.\n\x03"
+
+
+@pytest.mark.usefixtures("runner_log_group")
+@pytest.mark.parametrize("status", ["cancelled", "errored"])
+def test_a_line_of_one_space_does_not_hide_what_follows_the_live_log(
+    client: TestClient, applying_run: str, readable: ReadableEvents, status: str
+) -> None:
+    """CloudWatch cannot tell such a line from an empty one, and the bytes already sent stay as they were."""
+    path = _apply_log_path(applying_run)
+    _store_live_log(applying_run, "one\n \n\ntwo\n", "apply")
+    received = _poll(client, path, b"")
+    assert received.endswith(b"one\n \n\ntwo\n")
+
+    runs_service.finish_run(applying_run, status)
+    _set_finished_at(applying_run, time.time() - 30)
+    readable.show((["one", " ", " ", "two", " ", "three"], 20))
+    assert _poll(client, path, received) == received + b"\nthree\n\x03"
+
+
+@pytest.mark.usefixtures("runner_log_group")
 def test_a_finished_log_with_nothing_stored_reads_from_cloudwatch(
-    auth_client: TestClient, client: TestClient, created_run: dict[str, Any]
+    auth_client: TestClient, client: TestClient, created_run: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A phase whose runner stored nothing still shows what it logged."""
     run_id = created_run["run_id"]
     write_events(run_id, "plan", ["Initializing...", " ", "stopped"])
     _errored(run_id, None)
+    _wait_for_late_batches(monkeypatch)
     url = auth_client.get(f"{API}/plans/{tfe_runs.plan_id(run_id)}").json()["data"]["attributes"]["log-read-url"]
     assert _poll(client, _log_path(url), b"") == b"\x02Initializing...\n\nstopped\n\x03"
 
@@ -770,6 +879,12 @@ def _read_log(client: TestClient, run_id: str, phase: Phase, *, issued: float) -
     )
     token = tfe_runs.log_token(identifier, get_settings(), now=issued)
     return client.get(f"{API}/{kind}/{identifier}/logs/{token}", params={"limit": 65536, "offset": 0})
+
+
+def _apply_log_path(run_id: str) -> str:
+    """The path of a run's apply log, signed now."""
+    identifier = tfe_runs.apply_id(run_id)
+    return f"{API}/applies/{identifier}/logs/{tfe_runs.log_token(identifier, get_settings())}"
 
 
 def _set_finished_at(run_id: str, moment: float) -> None:
