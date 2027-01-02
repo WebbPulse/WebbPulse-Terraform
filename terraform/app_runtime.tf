@@ -274,6 +274,8 @@ locals {
       GITHUB_APP_SLUG = var.github_app_slug
       API_BASE_URL    = "https://${local.api_host}"
 
+      REGISTRY_STREAM_ID = aws_lambda_function_url.registry_downloads.url_id
+
       IDENTITY_TABLE_PREFIX = local.prefix
 
       STATE_BUCKET      = module.state.bucket

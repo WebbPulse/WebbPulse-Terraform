@@ -136,6 +136,10 @@ class Settings(BaseServiceSettings):
     template carries no custom resource and the link needs the account id."""
     API_BASE_URL: str = ""
     """The API's public origin, which the App's webhook URL is built on."""
+    REGISTRY_STREAM_ID: str = ""
+    """The function URL id of the function that streams registry files too large for this one.
+    Only the id, to keep the function's environment under its size limit. Unset, those files
+    are answered with presigned URLs."""
     ORIGIN_VERIFY_PARAMETER: str = ""
     """The access gate's SSM SecureString holding the `x-origin-verify` value, set on the
     runs function only. A run API token travels with it so the WebbPulse provider gets past
@@ -343,6 +347,13 @@ class Settings(BaseServiceSettings):
     def run_credentials_duration_seconds(self) -> int:
         """The vended session length, within what STS accepts for a chained role."""
         return max(900, min(3600, self.RUN_CREDENTIALS_DURATION_SECONDS))
+
+    @property
+    def registry_stream_host(self) -> str | None:
+        """The host of the function that streams registry files, or `None` before it exists."""
+        if not self.REGISTRY_STREAM_ID:
+            return None
+        return f"{self.REGISTRY_STREAM_ID}.lambda-url.{self.AWS_REGION_NAME}.on.aws"
 
     @property
     def dynamodb_endpoint_url(self) -> str | None:

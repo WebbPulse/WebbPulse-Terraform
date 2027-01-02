@@ -1,4 +1,4 @@
-"""Module archive downloads whose URL is worthless once Terraform has used it.
+"""Registry downloads whose URL is worthless once Terraform has used it.
 
 Terraform prints the location it was given whenever fetching a module fails, so
 whatever that location holds ends up in CI logs. It sends no bearer to the location
@@ -12,7 +12,14 @@ archive with its own role and answers with the bytes, never with a redirect, bec
 Terraform prints the URL of a redirect that fails too.
 
 A function response is capped at 6 MB after base64, so an archive over
-`MAX_SERVED_BYTES` still gets a presigned URL, live for `service.DOWNLOAD_URL_TTL`.
+`MAX_SERVED_BYTES` and every provider file come from a second function that streams
+them, at `Settings.registry_stream_host`. It redeems a ticket of its own kind, bound to
+one object; its code is `terraform/registry_downloads/handler.py`. Terraform's provider
+installer leaves the password out of a failed request it prints, so a provider location
+carries the ticket there. A module location is printed raw, so there it is a query
+parameter and only its single use protects it.
+
+A deployment without that function yet answers those files with presigned URLs.
 """
 
 from __future__ import annotations
@@ -21,7 +28,7 @@ import logging
 import secrets
 import time
 from typing import TYPE_CHECKING, Final
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 
 from webbpulse.identity.storage import hash_token
 
@@ -37,6 +44,10 @@ _log = logging.getLogger(__name__)
 
 TICKET_PK_PREFIX: Final = "DOWNLOAD#"
 TICKET_SK: Final = "DOWNLOAD"
+STREAM_PK_PREFIX: Final = "STREAM#"
+"""Kept apart from `DOWNLOAD#` so the streaming function can be allowed to delete only its own tickets."""
+STREAM_USER: Final = "ticket"
+PROVIDER_CONTENT_TYPE: Final = "application/octet-stream"
 TICKET_BYTES: Final = 32
 TICKET_TTL: Final = 60
 """Seconds between Terraform being handed the location and starting to fetch it."""
@@ -49,9 +60,45 @@ class InvalidTicketError(Exception):
     """The ticket is unknown, spent, expired or was issued for another module version."""
 
 
-def _ticket_key(ticket: str) -> dict[str, str]:
+def _ticket_key(ticket: str, prefix: str = TICKET_PK_PREFIX) -> dict[str, str]:
     """The key of one ticket's row, which holds only the ticket's hash."""
-    return {"pk": TICKET_PK_PREFIX + hash_token(ticket), "sk": TICKET_SK}
+    return {"pk": prefix + hash_token(ticket), "sk": TICKET_SK}
+
+
+def _stream_ticket(key: str, content_type: str, settings: Settings) -> str:
+    """Issue a ticket the streaming function redeems for one stored object."""
+    ticket = secrets.token_urlsafe(TICKET_BYTES)
+    repositories.registry(settings).put(
+        {
+            **_ticket_key(ticket, STREAM_PK_PREFIX),
+            "object_key": key,
+            "content_type": content_type,
+            "expires_at": int(time.time()) + TICKET_TTL,
+        }
+    )
+    return ticket
+
+
+def provider_file_location(key: str, *, settings: Settings) -> str:
+    """Where Terraform fetches one stored provider file from, the ticket as the URL's password.
+
+    Args:
+        key: The file's object key.
+        settings: The settings naming the streaming function's host.
+
+    Returns:
+        A location that works once, within `TICKET_TTL`.
+    """
+    ticket = _stream_ticket(key, PROVIDER_CONTENT_TYPE, settings)
+    filename = quote(key.rpartition("/")[2])
+    return f"https://{STREAM_USER}:{ticket}@{settings.registry_stream_host}/{filename}"
+
+
+def _module_stream_location(key: str, settings: Settings) -> str:
+    """Where Terraform fetches a module archive too large for this function to answer with."""
+    ticket = _stream_ticket(key, service.MODULE_CONTENT_TYPE, settings)
+    query = urlencode({"archive": "tar.gz", "token": ticket})
+    return f"https://{settings.registry_stream_host}/{quote(key.rpartition('/')[2])}?{query}"
 
 
 def location(namespace: str, name: str, provider: str, version: str, *, settings: Settings | None = None) -> str:
@@ -67,14 +114,17 @@ def location(namespace: str, name: str, provider: str, version: str, *, settings
         settings: The settings to use in place of the process's own.
 
     Returns:
-        A location relative to the download route, or a presigned URL for an archive
-        too large for the function to answer with.
+        A location relative to the download route, or one on the streaming function for
+        an archive too large to answer with here.
 
     Raises:
         RegistryModuleNotFoundError: The version does not exist or is not published.
     """
     resolved = settings or get_settings()
     size = service.archive_size(namespace, name, provider, version, settings=resolved)
+    if size > MAX_SERVED_BYTES and resolved.registry_stream_host:
+        key = service.published_key(namespace, name, provider, version, settings=resolved)
+        return _module_stream_location(key, resolved)
     if size > MAX_SERVED_BYTES:
         _log.warning(
             "module archive is too large to serve, answering with a presigned url",
@@ -145,9 +195,11 @@ def redeem(  # noqa: PLR0913
 
 __all__ = [
     "MAX_SERVED_BYTES",
+    "STREAM_PK_PREFIX",
     "TICKET_PK_PREFIX",
     "TICKET_TTL",
     "InvalidTicketError",
     "location",
+    "provider_file_location",
     "redeem",
 ]

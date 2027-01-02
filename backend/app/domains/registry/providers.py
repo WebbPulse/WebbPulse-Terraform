@@ -17,7 +17,7 @@ Rows share the registry table with modules under `PROVIDER#<namespace>/<type>`
 lowercased: the provider row at sort key `PROVIDER` and one row per version at
 `VERSION#<version>`, moving from `pending` to `published` or `failed`. Artifacts
 live under `registry/providers/` in the artifacts bucket and are served through
-short lived presigned URLs.
+single-use locations; see `downloads`.
 """
 
 from __future__ import annotations
@@ -40,7 +40,7 @@ from app.common.composition.settings import Settings, get_settings
 from app.common.db import repositories
 from app.common.github import repositories as github_repositories
 
-from . import service
+from . import downloads, service
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping
@@ -269,8 +269,10 @@ def published_versions(namespace: str, type_: str, *, settings: Settings | None 
     ]
 
 
-def _presign(key: str, settings: Settings) -> str:
-    """A short lived presigned GET for one stored file."""
+def _file_url(key: str, settings: Settings) -> str:
+    """A single-use location for one stored file, or a presigned GET with nowhere to stream from."""
+    if settings.registry_stream_host:
+        return downloads.provider_file_location(key, settings=settings)
     return presigned_get(
         settings.ARTIFACTS_BUCKET,
         key,
@@ -304,9 +306,9 @@ def download(  # noqa: PLR0913
         "os": os_,
         "arch": arch,
         "filename": str(platform["filename"]),
-        "download_url": _presign(str(platform["key"]), resolved),
-        "shasums_url": _presign(str(row["shasums_key"]), resolved),
-        "shasums_signature_url": _presign(str(row["signature_key"]), resolved),
+        "download_url": _file_url(str(platform["key"]), resolved),
+        "shasums_url": _file_url(str(row["shasums_key"]), resolved),
+        "shasums_signature_url": _file_url(str(row["signature_key"]), resolved),
         "shasum": str(platform["shasum"]),
         "signing_keys": {
             "gpg_public_keys": [
