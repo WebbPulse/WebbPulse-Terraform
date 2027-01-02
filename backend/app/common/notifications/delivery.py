@@ -93,12 +93,14 @@ def run_notification(  # noqa: PLR0913
     trigger: str,
     status: str,
     updated_at: str | None,
+    summary: str | None = None,
     settings: Settings,
 ) -> payloads.Notification:
     """What a delivery about one run transition says.
 
     The status is the one the transition entered, not the run's current one, so a
     delivery retried after the run moved on still describes the event that fired it.
+    `summary` replaces the plan counts, which say nothing about a refresh-only plan's drift.
     """
     raw_vcs = run.get("vcs")
     vcs: Mapping[str, Any] = raw_vcs if isinstance(raw_vcs, Mapping) else {}
@@ -125,7 +127,7 @@ def run_notification(  # noqa: PLR0913
         branch=branch or None,
         commit=sha[:8] or None,
         repository=str(vcs.get("repo") or "") or None,
-        counts=payloads.counts_line(as_of),
+        counts=summary or payloads.counts_line(as_of),
     )
 
 
@@ -278,6 +280,7 @@ def handle_message(message: Mapping[str, Any], *, settings: Settings | None = No
         trigger=trigger,
         status=status,
         updated_at=message.get("updated_at"),
+        summary=message.get("summary"),
         settings=resolved,
     )
     result = send(configuration, notification, settings=resolved)

@@ -51,6 +51,7 @@ def _workspaces_routers() -> list[APIRouter]:
     """
     from app.domains.workspaces.api_keys_router import router as api_keys_router  # noqa: PLC0415
     from app.domains.workspaces.audit_router import router as audit_router  # noqa: PLC0415
+    from app.domains.workspaces.drift_router import router as drift_router  # noqa: PLC0415
     from app.domains.workspaces.legal_router import router as legal_router  # noqa: PLC0415
     from app.domains.workspaces.notifications_router import router as notifications_router  # noqa: PLC0415
     from app.domains.workspaces.outputs_router import router as outputs_router  # noqa: PLC0415
@@ -67,6 +68,7 @@ def _workspaces_routers() -> list[APIRouter]:
         login_router,
         notifications_router,
         run_triggers_router,
+        drift_router,
         audit_router,
         legal_router,
     ]
@@ -87,16 +89,17 @@ def _workspaces_unprefixed_routers(settings: Settings) -> list[APIRouter]:
     body for the same reason every loader's is: the runs image must never reach
     these modules.
     """
+    from app.domains.workspaces.drift_router import tfe_router as tfe_drift_router  # noqa: PLC0415
     from app.domains.workspaces.terraform_login_router import token_router  # noqa: PLC0415
     from app.domains.workspaces.tfe_router import router as tfe_router  # noqa: PLC0415
     from app.domains.workspaces.tfe_state_router import router as tfe_state_router  # noqa: PLC0415
 
     if not settings.IDENTITY_ISSUER:
-        return [token_router, tfe_router, tfe_state_router]
+        return [token_router, tfe_router, tfe_state_router, tfe_drift_router]
 
     from app.common.identity.package_glue import build_router  # noqa: PLC0415
 
-    return [build_router(settings), token_router, tfe_router, tfe_state_router]
+    return [build_router(settings), token_router, tfe_router, tfe_state_router, tfe_drift_router]
 
 
 def _runs_routers() -> list[APIRouter]:

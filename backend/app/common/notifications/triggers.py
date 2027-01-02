@@ -24,6 +24,12 @@ RUN_APPLYING: Final = "run:applying"
 RUN_COMPLETED: Final = "run:completed"
 RUN_ERRORED: Final = "run:errored"
 
+ASSESSMENT_DRIFTED: Final = "assessment:drifted"
+"""Fired when a drift check finds a workspace newly drifted, spelled as HCP spells it."""
+
+ASSESSMENT_FAILED: Final = "assessment:failed"
+"""Fired when a workspace's drift checks start failing, spelled as HCP spells it."""
+
 VERIFICATION: Final = "verification"
 """The trigger a test delivery carries, as HCP's verify action sends it."""
 
@@ -69,8 +75,17 @@ TITLES: Final[Mapping[str, str]] = {
 """The headline each notification carries, worded as HCP words them."""
 
 
+ASSESSMENT_TITLES: Final[Mapping[str, str]] = {
+    ASSESSMENT_DRIFTED: "Drift Detected",
+    ASSESSMENT_FAILED: "Drift Check Failed",
+}
+"""The headline a drift check's notification carries, whatever status its run ended in."""
+
+
 def title_for(trigger: str, status: str) -> str:
-    """The headline for one notification: `Run Created` for a new run, else the status's own."""
+    """The headline for one notification: a drift check's own, `Run Created` for a new run, else the status's."""
+    if trigger in ASSESSMENT_TITLES:
+        return ASSESSMENT_TITLES[trigger]
     if trigger == RUN_CREATED:
         return TITLES["pending"]
     return TITLES.get(status, f"Run {status.replace('_', ' ').title()}")
@@ -91,6 +106,9 @@ def trigger_for(event_name: str, old_status: str | None, new_status: str) -> str
 
 __all__ = [
     "ALL_TRIGGERS",
+    "ASSESSMENT_DRIFTED",
+    "ASSESSMENT_FAILED",
+    "ASSESSMENT_TITLES",
     "NOTIFYING_STATUSES",
     "RUN_APPLYING",
     "RUN_COMPLETED",

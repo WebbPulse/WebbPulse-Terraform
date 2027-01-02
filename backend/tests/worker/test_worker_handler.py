@@ -125,6 +125,22 @@ def test_a_scheduled_event_runs_both_sweeps(monkeypatch: pytest.MonkeyPatch, set
     assert swept == [("dispatch", settings), ("reconcile", settings)]
 
 
+def test_the_drift_schedule_runs_only_the_drift_sweep(monkeypatch: pytest.MonkeyPatch, settings: Settings) -> None:
+    """The input the drift rule sends reaches the drift sweep, and neither of the other two."""
+    counts = {"due": 1, "started": 1, "skipped": 0, "failed": 0, "deferred": 0}
+
+    def unexpected(**_kwargs: Any) -> dict[str, int]:
+        """Fail a sweep the drift schedule must not run."""
+        pytest.fail("the drift schedule ran another sweep")
+
+    monkeypatch.setattr(worker.drift_sweep, "sweep", lambda **_kwargs: counts)
+    monkeypatch.setattr(worker.dispatch_sweep, "sweep", unexpected)
+    monkeypatch.setattr(worker.reconcile, "sweep", unexpected)
+    event = {"source": "aws.events", "detail-type": "drift-sweep"}
+
+    assert worker.dispatch(event, f"{FUNCTION_ARN}:vcs-run-reconcile", settings=settings) == counts
+
+
 def test_a_failed_dispatch_sweep_still_reconciles(monkeypatch: pytest.MonkeyPatch, settings: Settings) -> None:
     """The VCS sweep runs and the invocation still fails when the dispatch sweep raises."""
     reconciled: list[Settings] = []

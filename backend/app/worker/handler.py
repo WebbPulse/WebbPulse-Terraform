@@ -5,8 +5,8 @@ Adapter's single pass-through path, one `/events` route per function. Put in one
 process, those routes would collide on that path, so the worker takes the raw batch
 instead and hands it to the same `consume_batch` each route calls today.
 
-Every event source mapping targets its own alias of the worker, and so does the
-schedule that runs the dispatch and VCS reconcile sweeps, so the qualifier of
+Every event source mapping targets its own alias of the worker, and so do the
+schedules that run the dispatch, VCS reconcile and drift sweeps, so the qualifier of
 `context.invoked_function_arn` names the consumer and nothing in the environment has
 to. An invocation through any other qualifier, `live` and `$LATEST` included, or one
 whose records come from a different kind of source than its alias expects, or a
@@ -32,7 +32,7 @@ from webbpulse.events import event_records
 from app.common.composition.settings import Settings, get_settings
 from app.common.composition.wiring import SERVICE_NAME_TEMPLATE
 from app.domains.registry.consumers import dispatch as registry_dispatch
-from app.domains.runs import dispatch_sweep, reconcile
+from app.domains.runs import dispatch_sweep, drift_sweep, reconcile
 from app.domains.runs.consumers import dispatch as runs_dispatch
 
 _log = logging.getLogger(__name__)
@@ -96,19 +96,20 @@ def _registry(event: Mapping[str, Any], settings: Settings) -> Mapping[str, Any]
 
 
 def _reconcile(event: Mapping[str, Any], settings: Settings) -> Mapping[str, Any]:
-    """Run one dispatch sweep and one VCS reconcile sweep for a scheduled event.
+    """Run the drift sweep for its own scheduled event, and the dispatch and VCS reconcile sweeps for any other.
 
     The VCS sweep runs even when the dispatch sweep raises, and the invocation then
     still fails, so the error reaches the Lambda error alarm.
 
     Args:
-        event: The EventBridge scheduled event, which carries nothing the sweeps read.
+        event: The EventBridge scheduled event, whose `detail-type` names the drift sweep.
         settings: The worker's settings.
 
     Returns:
-        The VCS sweep's counts, with the dispatch sweep's under `dispatch`.
+        The drift sweep's counts, or the VCS sweep's with the dispatch sweep's under `dispatch`.
     """
-    del event
+    if event.get("detail-type") == drift_sweep.DETAIL_TYPE:
+        return dict(drift_sweep.sweep(settings=settings))
     try:
         dispatched = dispatch_sweep.sweep(settings=settings)
     finally:

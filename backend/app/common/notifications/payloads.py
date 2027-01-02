@@ -16,7 +16,14 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Final
 
-from .triggers import RUN_COMPLETED, RUN_ERRORED, RUN_NEEDS_ATTENTION, VERIFICATION
+from .triggers import (
+    ASSESSMENT_DRIFTED,
+    ASSESSMENT_FAILED,
+    RUN_COMPLETED,
+    RUN_ERRORED,
+    RUN_NEEDS_ATTENTION,
+    VERIFICATION,
+)
 
 ORGANIZATION_NAME: Final = "webbpulse"
 """The organization every payload names. The plane has one tenant, which HCP calls an organization."""
@@ -34,6 +41,8 @@ COLOURS: Final[Mapping[str, int]] = {
     RUN_COMPLETED: 0x2EB67D,
     RUN_ERRORED: 0xE01E5A,
     RUN_NEEDS_ATTENTION: 0xECB22E,
+    ASSESSMENT_DRIFTED: 0xECB22E,
+    ASSESSMENT_FAILED: 0xE01E5A,
     VERIFICATION: 0x5865F2,
 }
 """The Discord embed colour per trigger; anything else in progress is neutral blue."""

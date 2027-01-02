@@ -47,7 +47,15 @@ DEVICE_GRANT_VALUE: Final = "device"
 """The `grant` claim a device login's access token carries."""
 
 TokenType = Literal[
-    "api_key", "run_token", "session", "device_grant", "github_webhook", "github_workflow", "run_trigger", "aws_connect"
+    "api_key",
+    "run_token",
+    "session",
+    "device_grant",
+    "github_webhook",
+    "github_workflow",
+    "run_trigger",
+    "aws_connect",
+    "drift_detection",
 ]
 """The kind of credential a principal presented, or the system path that acted for none."""
 

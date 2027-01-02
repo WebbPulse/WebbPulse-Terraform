@@ -39,6 +39,7 @@ from app.common.workspaces import cleanup
 from . import (
     aws_connect,
     confirmations,
+    drift,
     endings,
     execution_endings,
     ingest,
@@ -110,8 +111,8 @@ HANDLERS: dict[str, Handler] = {
 def route_record(record: Mapping[str, Any], *, settings: Settings | None = None) -> None:
     """Hand one record to the consumer its `kind` names.
 
-    A stream record goes to reports, endings, notifications, transitions and run triggers, and a
-    CloudFormation request to the connect consumer.
+    A stream record goes to reports, endings, notifications, transitions, run triggers and
+    drift, and a CloudFormation request to the connect consumer.
 
     Raises:
         UnknownRecordKindError: The body names no consumer, so the record is retried and
@@ -123,6 +124,7 @@ def route_record(record: Mapping[str, Any], *, settings: Settings | None = None)
         notifications.handle_record(record, settings=settings)
         transitions.handle_record(record, settings=settings)
         run_triggers.handle_record(record, settings=settings)
+        drift.handle_record(record, settings=settings)
         return
     if aws_connect.is_connect_request(record):
         aws_connect.handle_record(record, settings=settings)
